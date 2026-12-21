@@ -114,6 +114,11 @@ void main() {
     final now = DateTime(2026, 10, 4, 8);
     final day = now.subtract(const Duration(days: 1));
     try {
+      // The archived summary must still have its original source on retry.
+      await (await db.database).insert('relationship_events', {
+        'id': 'm', 'kind': 'discussion', 'summary': '用户讨论AI自主性',
+        'created_at': day.millisecondsSinceEpoch,
+      });
       await db.upsertDailyContinuityIfBrainOwned(localDay: '2026-10-03', windowStart: day,
         windowEnd: now, sharedMomentsJson: jsonEncode([{'id': 'm', 'label': '讨论',
           'summary': '用户讨论AI自主性', 'created_at': day.millisecondsSinceEpoch}]),

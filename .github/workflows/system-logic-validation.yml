@@ -38,6 +38,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R13 memory order, restored proposals, diary, dreams and index lifetime
+        working-directory: app
+        run: |
+          flutter test --timeout 150s --reporter expanded \
+            test/r13_*_test.dart test/r11_events_test.dart test/learning_lifecycle_v042104_test.dart test/r11_scene_test.dart test/post_turn_suspension_v610_test.dart \
+            test/diary_retry_repository_v04269_test.dart test/long_review_v608_test.dart \
+            test/thread_closure_v592_test.dart test/turn_context_v609_test.dart \
+            test/dream_source_continuity_test.dart test/nightly_dream_test.dart test/deep_reflection_test.dart \
+            test/memory_repair_v606_test.dart test/memory_v6_retention_test.dart test/original_recall_test.dart \
+            test/qq_memory_foundation_v042136_test.dart
       - name: Private recording backup, playback and snapshot round trip
         working-directory: app
         run: >

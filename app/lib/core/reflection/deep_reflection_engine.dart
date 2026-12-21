@@ -208,8 +208,10 @@ current_self_understanding仅供参考她目前的理解，不是新的事件或
       return usedRefs.every((r) => live[r['id']]?.fingerprint == r['fingerprint']);
     });
     final dreamPrompt = DreamContract.prompt(used);
-    manifest.add({'dream_state_hash': sha256.convert(utf8.encode(dreamRaw)).toString(),
-      'dream_enabled': dreamEnabled, 'dream_start': dreamStart,
+    // A quiet pass can advance the dream cursor and completion time with
+    // identical reviewer inputs. Hash only the live dependencies and prompt.
+    // Keep the full raw state comparison above as an in-flight write fence.
+    manifest.add({'dream_enabled': dreamEnabled, 'dream_start': dreamStart,
       'prompt_hash': sha256.convert(utf8.encode(dreamPrompt)).toString()});
     return _ReflectionMaterialBatch(sources: sources, dreamPrompt: dreamPrompt,
       manifest: manifest, guards: guards);

@@ -72,6 +72,14 @@ understanding/choice写能带往其他场景的理解，不写具体历史人名
   static String day(DateTime at) =>
       '${at.year}-${at.month.toString().padLeft(2, '0')}-${at.day.toString().padLeft(2, '0')}';
 
+  // Compare presentation only. Quotes and source fingerprints must still
+  // match the unmodified originals when validating or saving evidence.
+  static final _punctuation = RegExp(r'[\p{P}\s]+', unicode: true);
+  static bool _sameText(Object? a, Object? b) =>
+      a == b ||
+      (a is String && b is String &&
+          a.replaceAll(_punctuation, '') == b.replaceAll(_punctuation, ''));
+
   /// Reject the whole proposed update if any mutation is unverifiable. This
   /// preserves the cursor for a retry instead of silently losing a revision.
   static Map<String, dynamic>? apply({
@@ -157,12 +165,9 @@ understanding/choice写能带往其他场景的理解，不写具体历史人名
           !_text(c['uncertainty'], 0, 120))
         return null;
       final sameMeaning = old != null &&
-          [
-            'understanding',
-            'choice',
-            'uncertainty',
-            'domain',
-          ].every((key) => old[key] == c[key]);
+          old['domain'] == c['domain'] &&
+          ['understanding', 'choice', 'uncertainty']
+              .every((key) => _sameText(old[key], c[key]));
       var addedSupport = false;
       if (sameMeaning) {
         final oldEvidence = records(old['evidence']);
@@ -187,7 +192,7 @@ understanding/choice写能带往其他场景的理解，不写具体历史人名
             final source = available[ref['id']]!;
             return source.fresh && source.kind == 'user_text' && ref['role'] == 'support' &&
                 source.at > number(old['updated_at']) && !source.conditioned &&
-                !oldEvidence.any((r) => r['id'] == source.id || r['quote'] == ref['quote']);
+                !oldEvidence.any((r) => r['id'] == source.id || _sameText(r['quote'], ref['quote']));
           });
           if (!addedSupport) continue;
           final missing = oldEvidence.where((r) => !verified.any((v) => v['id'] == r['id'])).toList();
@@ -200,11 +205,14 @@ understanding/choice写能带往其他场景的理解，不写具体历史人名
       }
       var stance = sameMeaning ? old['stance'] : c['stance'];
       if (addedSupport && stance == 'tentative' && c['stance'] == 'considered') stance = 'considered';
-      final independent = evidence.any(
-        (r) =>
-            r['role'] == 'support' &&
-            available[r['id']]!.kind != 'assistant_text',
-      );
+      // A fresh counterexample is a reason to reconsider, never the
+      // corroboration needed to promote an old view (even after a rewrite).
+      final independent = evidence.any((r) {
+        final source = available[r['id']]!;
+        return r['role'] == 'support' &&
+            source.kind != 'assistant_text' &&
+            (sameMeaning || source.fresh);
+      });
       if (stance == 'considered' &&
           (!independent || (!sameMeaning && c['basis'] == 'reinterpretation'))) {
         stance = 'tentative';

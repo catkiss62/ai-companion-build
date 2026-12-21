@@ -86,23 +86,14 @@ class MemoryMaintenanceEngine {
         final checkedAt = item.retentionCheckedAt ?? item.updatedAt;
         final elapsedDays =
             max(0.0, now.difference(checkedAt).inMinutes / 1440.0);
-        if (!force && elapsedDays < 0.75) continue;
+        if (now.isBefore(checkedAt) || (!force && elapsedDays < 0.75)) continue;
 
         final halfLife = _halfLifeDays(item);
         final decay = pow(0.5, elapsedDays / halfLife).toDouble();
-        var retention =
+        // Recall already advances retentionCheckedAt and lengthens the
+        // half-life. Polling must never reward the same observation again.
+        final retention =
             (item.retentionScore * decay).clamp(0.0, 1.0).toDouble();
-
-        // Rehearsal makes a memory harder to lose. Recent recall matters more
-        // than a large lifetime counter by itself.
-        if (item.lastRecalledAt != null) {
-          final sinceRecall =
-              max(0.0, now.difference(item.lastRecalledAt!).inHours / 24.0);
-          final recentRecall = exp(-sinceRecall / 45.0);
-          retention +=
-              recentRecall * min(0.12, 0.025 + item.recallCount * 0.006);
-        }
-        retention = retention.clamp(0.0, 1.0).toDouble();
 
         final contentAgeDays =
             max(0.0, now.difference(item.updatedAt).inHours / 24.0);

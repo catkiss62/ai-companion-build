@@ -8,7 +8,9 @@ import '../mood/mood_service.dart';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
@@ -480,53 +482,11 @@ class SimulatedPhoneRepository {
     )) throw const BrainWorkInvalidated();
   }
 
-  Future<void> _refreshDiary(DateTime now) async {
-    final lastAttempt = int.tryParse(await db.getSetting(_diaryAttemptAtKey) ?? '') ?? 0;
-    if (now.millisecondsSinceEpoch - lastAttempt < const Duration(hours: 6).inMilliseconds) return;
-    final yesterday = SimulatedPhonePolicy.previousLocalDay(now);
-    final entries = await _readList(_diaryKey);
-    final pending = <String, dynamic>{};
-    try {
-      final decoded = jsonDecode(await db.getSetting(_diaryPendingKey) ?? '{}');
-      if (decoded is Map<String, dynamic>) pending.addAll(decoded);
-    } catch (_) {}
-    bool due(String day) {
-      final item = pending[day];
-      return item is! Map || ((item['next_at'] as num?)?.toInt() ?? 0) <= now.millisecondsSinceEpoch;
-    }
-    // Only the recent 14 continuity records are eligible for unsolicited
-    // repairs. Explicit pending retries keep their own source and schedule.
-    final continuity = await db.latestDailyContinuity(limit: 14);
-    bool needsRepair(SimulatedPhoneEntry entry) =>
-        entry.metadata['generation_mode'] == 'factual_fallback' ||
-        (entry.metadata.isEmpty && SimulatedDiaryQuality.forbiddenBoilerplate.any(entry.body.contains));
-    final repairAt = int.tryParse(await db.getSetting(_diaryRepairAtKey) ?? '') ?? 0;
-    final repairDue = now.millisecondsSinceEpoch - repairAt >= const Duration(hours: 6).inMilliseconds;
-    final candidates = <String>[
-      if (!entries.any((entry) => entry.localDay == yesterday)) yesterday,
-      ...pending.keys,
-      if (repairDue) ...entries.where(needsRepair).map((entry) => entry.localDay),
-    ].toSet();
-    String? target;
-    for (final day in candidates) {
-      if (!due(day)) continue;
-      if (pending[day] is Map || continuity.any((record) => record.localDay == day && record.isFinalized)) {
-        target = day; break;
-      }
-    }
-    if (target == null) return;
-    final day = target;
-    final existing = entries.where((entry) => entry.localDay == day).firstOrNull;
-    final record=await db.dailyContinuityForDay(day);
-    if(record!=null && !record.isFinalized) return;
-    final cached = pending[day] is Map ? Map<String, dynamic>.from(pending[day] as Map) : <String, dynamic>{};
-    if (record == null && cached['material'] is! Map) return;
+  static SimulatedDiaryMaterial _diaryMaterial(DailyContinuityRecord record) {
     String clean(String value) => value.trim();
-    final material = cached['material'] is Map && record == null
-        ? SimulatedDiaryMaterial.fromJson(Map<String, dynamic>.from(cached['material'] as Map))
-        : SimulatedDiaryMaterial(
-      localDay: day,
-      sharedMoments: record!.sharedMoments
+    return SimulatedDiaryMaterial(
+      localDay: record.localDay,
+      sharedMoments: record.sharedMoments
           .map((item) => clean(item.summary))
           .where((item) => item.isNotEmpty)
           .take(3)
@@ -536,7 +496,7 @@ class SimulatedPhoneRepository {
           .where((item) => item.isNotEmpty)
           .take(2)
           .toList(growable: false),
-      carriedThreads: record.diaryThreads
+      carriedThreads: record.carriedThreads
           .map(
             (item) => [
               clean(item.title),
@@ -553,13 +513,86 @@ class SimulatedPhoneRepository {
           .toList(growable: false),
       messageCount: record.messageCount,
       relationshipEventCount: record.relationshipEventCount,
-      quietDay: record.sharedMoments.isEmpty && record.cares.isEmpty && record.diaryThreads.isEmpty,
+      quietDay: record.sharedMoments.isEmpty && record.cares.isEmpty && record.carriedThreads.isEmpty,
     );
+  }
+
+  Future<void> _refreshDiary(DateTime now) async {
+    final lastAttempt = int.tryParse(await db.getSetting(_diaryAttemptAtKey) ?? '') ?? 0;
+    if (now.millisecondsSinceEpoch - lastAttempt < const Duration(hours: 6).inMilliseconds) return;
+    final yesterday = SimulatedPhonePolicy.previousLocalDay(now);
+    final entries = await _readList(_diaryKey);
+    final pending = <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(await db.getSetting(_diaryPendingKey) ?? '{}');
+      if (decoded is Map<String, dynamic>) pending.addAll(decoded);
+    } catch (_) {}
+    bool due(String day) {
+      final item = pending[day];
+      return item is! Map || ((item['next_at'] as num?)?.toInt() ?? 0) <= now.millisecondsSinceEpoch;
+    }
+    final sql = await db.database;
+    final switchAt = int.tryParse(await db.getSetting('simulated_phone_switch_changed_at') ?? '') ?? 0;
+    final floor = DateTime(now.year, now.month, now.day - 14).millisecondsSinceEpoch;
+    final rows = await sql.query('daily_continuity', columns: ['local_day'],
+        where: 'window_start>=? AND local_day<=? AND finalized_at IS NOT NULL',
+        whereArgs: [max(floor, switchAt), yesterday], orderBy: 'window_start DESC', limit: 14);
+    final recent = {for (final row in rows) row['local_day'] as String};
+    bool needsRepair(SimulatedPhoneEntry entry) =>
+        entry.metadata['generation_mode'] == 'factual_fallback' ||
+        (entry.metadata.isEmpty && SimulatedDiaryQuality.forbiddenBoilerplate.any(entry.body.contains));
+    final repairAt = int.tryParse(await db.getSetting(_diaryRepairAtKey) ?? '') ?? 0;
+    final repairDue = now.millisecondsSinceEpoch - repairAt >= const Duration(hours: 6).inMilliseconds;
+    // Recover one missing, evidenced day at a time. Never replay a cached
+    // prompt if the sealed record or its dependencies have disappeared.
+    final written = entries.map((entry) => entry.localDay).toSet();
+    final candidates = <String>{
+      if (recent.contains(yesterday) && !written.contains(yesterday)) yesterday,
+      ...pending.keys,
+      ...recent.where((day) => !written.contains(day)),
+      if (repairDue) ...entries.where(needsRepair).map((entry) => entry.localDay).where(recent.contains),
+    };
+    DailyContinuityRecord? target;
+    late final DiarySources selected;
+    late final SimulatedDiaryMaterial material;
+    var pruned = false;
+    for (final day in candidates) {
+      if (!due(day) || day.compareTo(yesterday) > 0) continue;
+      final live = await db.phoneContinuityForDay(sql, day, diary: true);
+      if (live == null) {
+        if (pending.remove(day) != null) pruned = true;
+        continue;
+      }
+      if (!written.contains(day) && await PhoneHistoryStore.contains(sql, 'diary', 'diary:$day')) {
+        if (pending.remove(day) != null) pruned = true;
+        continue;
+      }
+      final base = _diaryMaterial(live);
+      final catchUp = day != yesterday && !written.contains(day) && !pending.containsKey(day);
+      if (catchUp && base.concreteItemCount == 0 && base.messageCount == 0) continue;
+      final sources = await DiarySources.collect(sql, base, record: live);
+      if (catchUp && sources.material.concreteItemCount == 0) continue;
+      target = live;
+      material = base;
+      selected = sources;
+      break;
+    }
+    if (target == null) {
+      if (pruned) await _writeRefreshSetting(_diaryPendingKey, jsonEncode(pending));
+      return;
+    }
+    final day = target.localDay;
+    final existing = entries.where((entry) => entry.localDay == day).firstOrNull;
+    final original = jsonEncode(material.toPromptJson());
+    Future<bool> current(DatabaseExecutor tx) async {
+      if (!await selected.matches(tx)) return false;
+      final latest = await db.phoneContinuityForDay(tx, day, diary: true);
+      return latest != null && jsonEncode(_diaryMaterial(latest).toPromptJson()) == original;
+    }
     final recentBodies = entries.where((entry) => entry.localDay.compareTo(day)<0)
         .map((entry) => entry.body.trim()).where((body) => body.isNotEmpty)
         .take(7).toList(growable: false);
-    final provenance = record!=null ? 'daily_continuity:${record.id}' :
-        (cached['provenance']?.toString() ?? 'daily_continuity:$day');
+    final provenance = 'daily_continuity:${target.id}';
     // Persist the material and cooldown before any network work. Process death
     // cannot turn a refresh loop into unbounded generation attempts.
     pending[day] = {
@@ -569,13 +602,11 @@ class SimulatedPhoneRepository {
     await _writeRefreshSetting(_diaryPendingKey, jsonEncode(pending));
     await _writeRefreshSetting(_diaryAttemptAtKey, now.millisecondsSinceEpoch.toString());
     if (existing != null) await _writeRefreshSetting(_diaryRepairAtKey, now.millisecondsSinceEpoch.toString());
-    final sql=await db.database;
-    final selected=await DiarySources.collect(sql,material,record:record);
     final result = await SimulatedDiaryAttempt.run(_diaryGenerator,
       material: selected.material, recentBodies: recentBodies,
       valid:() async => _refreshFence!=null && await _refreshFence!.matches(sql) &&
           await BrainWorkFence.value(sql,enabledKey)==_enabledGuard[enabledKey] &&
-          await selected.matches(sql));
+          await current(sql));
     final generated = result.draft;
     final diagnostic=jsonEncode({
       'day': day, 'at': now.millisecondsSinceEpoch, 'attempts': result.attempts,
@@ -613,7 +644,7 @@ class SimulatedPhoneRepository {
       _diaryPendingKey: jsonEncode(pending),
       _diaryDiagnosticKey: diagnostic,
       if (job != null) job.key: jsonEncode(job.initial()),
-    }, workFence: fence, expectedSettings: _enabledGuard,sourceGuard:selected.matches)) {
+    }, workFence: fence, expectedSettings: _enabledGuard,sourceGuard: current)) {
       throw const BrainWorkInvalidated();
     }
     if (job != null) IllustrationWorker(db).start();
@@ -706,25 +737,23 @@ class SimulatedPhoneRepository {
     }
     final noteSlot = SimulatedPhonePolicy.noteSlotIndex(now)!;
     final continuity = await db.latestDailyContinuity(limit: 30);
-    final candidates = <({DailyContinuityRecord record, int index, String item})>[];
+    final candidates = <({DailyContinuityRecord record, String key, String item})>[];
+    final used = {for (final entry in entries) entry.metadata['source_item_key']};
     for (final record in continuity.where((item) => item.isFinalized)) {
-      final sourceItems = _noteItems(record);
-      for (var index = 0; index < sourceItems.length; index++) {
-        final sourceKey = '${record.id}:$index';
-        if (entries.any((entry) =>
-            entry.metadata['source_item_key'] == sourceKey ||
-            (index == 0 &&
-                entry.metadata['source_item_key'] == null &&
-                entry.metadata['source_continuity_id'] == record.id))) {
-          continue;
-        }
-        candidates.add((record: record, index: index, item: sourceItems[index]));
+      for (final source in _noteItems(record)) {
+        if (used.contains(source.key)) continue;
+        candidates.add((record: record, key: source.key, item: source.item));
       }
     }
     if (candidates.isEmpty) return;
     await _writeNoteAttemptSlots(day, <int>{...attemptedSlots, noteSlot});
     final selected = candidates[_noteIndexPicker(candidates.length)];
     final record = selected.record;
+    Future<bool> current(DatabaseExecutor tx) async {
+      final live = await db.phoneContinuityForDay(tx, record.localDay, diary: false);
+      return live != null && _noteItems(live).any((source) => source.key == selected.key);
+    }
+    if (!await current(await db.database)) return;
     final material = SimulatedNoteMaterial(
       localDay: record.localDay,
       items: [selected.item],
@@ -760,7 +789,7 @@ class SimulatedPhoneRepository {
       provenance: 'random_daily_continuity:${record.id}',
       metadata: {
         'source_continuity_id': record.id,
-        'source_item_key': '${record.id}:${selected.index}',
+        'source_item_key': selected.key,
         'source_local_day': record.localDay,
         'generation_mode': 'deepseek_random',
         'day_slot': noteSlot,
@@ -770,22 +799,38 @@ class SimulatedPhoneRepository {
     if (fence == null || !await db.setSettingsAtomically({
       ...PhoneHistoryStore.values(next.toJson()),
       _notesKey: jsonEncode([next, ...entries].take(300).map((e) => e.toJson()).toList()),
-    }, workFence: fence, expectedSettings: _enabledGuard)) {
+    }, workFence: fence, expectedSettings: _enabledGuard, sourceGuard: current)) {
       throw const BrainWorkInvalidated();
     }
   }
 
-  static List<String> _noteItems(DailyContinuityRecord record) => <String>[
-        ...record.sharedMoments.map((item) => item.summary.toString().trim()),
-        ...record.cares.map((item) => item.text.toString().trim()),
-        ...record.carriedThreads.map(
-          (item) => [item.title, item.detail]
-              .map((part) => part.toString().trim())
-              .where((part) => part.isNotEmpty)
-              .join('：'),
-        ),
-        ...record.awarenessSummaries.map((item) => item.toString().trim()),
-      ].where((item) => item.isNotEmpty).take(8).toList(growable: false);
+  // A legacy position cannot identify a source once an earlier item has
+  // been withdrawn. Keep old notes but never transfer their slot to a new
+  // subject. A revised source earns a new opportunity, a moved one does not.
+  static Iterable<({String key, String item})> _noteItems(DailyContinuityRecord record) {
+    final items = <({String key, String item})>[];
+    void add(String kind, String id, String value) {
+      final item = value.trim();
+      if (item.isEmpty || items.length >= 8) return;
+      final identity = jsonEncode([record.id, kind, id, item]);
+      final key = 'v2:${sha256.convert(utf8.encode(identity))}';
+      if (!items.any((source) => source.key == key)) items.add((key: key, item: item));
+    }
+    for (final moment in record.sharedMoments) {
+      add('moment', moment.id, moment.summary);
+    }
+    for (final care in record.cares) {
+      add('care', care.id, care.text);
+    }
+    for (final thread in record.carriedThreads) {
+      add('thread', thread.id, [thread.title, thread.detail]
+          .map((part) => part.trim()).where((part) => part.isNotEmpty).join('：'));
+    }
+    for (final summary in record.awarenessSummaries) {
+      add('awareness', '', summary);
+    }
+    return items;
+  }
 
   Future<void> _refreshWishes(DateTime now) async {
     // UI refresh only migrates/project states. Model work belongs exclusively

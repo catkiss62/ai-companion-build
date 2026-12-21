@@ -12,6 +12,7 @@ import '../autonomy/web_read_failure.dart';
 import 'cedar_media_schema.dart';
 import '../memory/memory_admission_policy.dart';
 import 'automatic_memory_permit.dart';
+import 'post_turn_reextract.dart';
 import 'qq_archive_schema.dart';
 import 'qq_context_evidence.dart';
 import 'qq_share_contract.dart';
@@ -10675,16 +10676,33 @@ class AppDatabase {
   Future<List<PersonalityLearningCandidate>>
       personalityLearningCandidatesForExtraction({
     required String contextKey,
+    String personalText = '',
     int limit = 16,
   }) async {
     final db = await database;
-    final rows = await db.query(
-      'personality_learning_candidates',
-      where: 'status != ? AND context_key = ?',
-      whereArgs: ['retired', contextKey],
-      orderBy: 'last_observed_at DESC',
-      limit: limit.clamp(1, 200).toInt(),
-    );
+    final count = limit.clamp(1, 200).toInt();
+    // Reserve four prompt slots for older preferences. Rank in SQLite before
+    // limiting, so age alone cannot hide an explicit correction. Matching
+    // only supplies candidates; the normal evidence/target gates still apply.
+    final sample = personalText.length <= 256 ? personalText :
+        '${personalText.substring(0, 128)} ${personalText.substring(personalText.length - 128)}';
+    final tokens = MemoryRetrievalPolicy.tokensFor(sample).toList();
+    final terms = tokens.length <= 16 ? tokens : [...tokens.take(8), ...tokens.skip(tokens.length - 8)];
+    const live = "status != 'retired' AND context_key = ?";
+    const recent = 'last_observed_at DESC, rowid DESC';
+    final ranked = terms.isNotEmpty && count >= 4;
+    final score = List.filled(terms.length,
+        "(instr(lower(proposition || ' ' || subject_key), ?) > 0)").join(' + ');
+    final priority = ranked ? """
+      CASE WHEN id IN (
+        SELECT id FROM personality_learning_candidates WHERE $live
+        ORDER BY $recent LIMIT ?
+      ) THEN ${2 * terms.length + 2} ELSE 2 * ($score) + (status = 'established') END DESC,
+    """ : '';
+    final rows = await db.rawQuery("""
+      SELECT * FROM personality_learning_candidates WHERE $live
+      ORDER BY $priority $recent LIMIT ?
+    """, [contextKey, if (ranked) ...[contextKey, count - 4, ...terms], count]);
     return rows
         .map(PersonalityLearningCandidate.fromDb)
         .toList(growable: false);
@@ -17709,10 +17727,30 @@ class AppDatabase {
           .toLowerCase();
       List<Map<String, Object?>> matches;
       if (topicKey.isNotEmpty) {
+        // A valid historical event still contributes its own emotional pulse.
+        // Do not feed an older plan into a newer one, or duplicate a thought
+        // already settled by this turn's explicit conversation projection.
+        final alreadyCovered = await txn.rawQuery("""
+          SELECT 1 FROM thoughts
+          JOIN derived_source_links l ON l.owner_kind='thought' AND l.owner_id=thoughts.id
+          JOIN messages previous ON previous.id=l.source_id
+          JOIN messages incoming ON incoming.id=?
+          WHERE thoughts.drive_key=? AND thoughts.topic_key=? AND l.dependency_role='user_basis'
+            AND (thoughts.source=? OR thoughts.source GLOB 'conversation_turn:*')
+            AND ${TurnContextSource.thought}
+            AND (previous.created_at > incoming.created_at OR
+              (previous.created_at = incoming.created_at AND previous.source_ingest_seq > incoming.source_ingest_seq) OR
+              (previous.id=incoming.id AND thoughts.source GLOB 'conversation_turn:*'))
+          LIMIT 1
+        """, [currentEvent.sourceMessageId, thoughtDrive.name, topicKey, 'relationship/${currentEvent.kind}']);
+        if (alreadyCovered.isNotEmpty) {
+          await _markRelationshipGroup(txn, groups.single.ids, nowMs);
+          return true;
+        }
         matches = await txn.query(
           'thoughts',
-          where: 'drive_key = ? AND topic_key = ? AND ${TurnContextSource.thought}',
-          whereArgs: [thoughtDrive.name, topicKey],
+          where: 'drive_key = ? AND topic_key = ? AND source = ? AND ${TurnContextSource.thought}',
+          whereArgs: [thoughtDrive.name, topicKey, 'relationship/${currentEvent.kind}'],
           orderBy: 'updated_at DESC',
           limit: 1,
         );
@@ -17754,9 +17792,11 @@ class AppDatabase {
         await TurnContextSource.inherit(txn, 'relationship_event', currentEvent.id, thoughtId);
       } else {
         final thought = CompanionThought.fromDb(matches.first);
-        final fed = thought.fedCount + 1;
-        final nextStrength =
-            (thought.strength * 0.88 + thoughtStrength * 0.55 + 0.06)
+        final revised = thought.text != thoughtText.trim();
+        final fed = revised ? 1 : thought.fedCount + 1;
+        final nextStrength = revised
+            ? thoughtStrength.clamp(0.08, 0.70).toDouble()
+            : (thought.strength * 0.88 + thoughtStrength * 0.55 + 0.06)
                 .clamp(0.0, 1.0)
                 .toDouble();
         final fixation = fed >= 3 || nextStrength >= 0.68;
@@ -17765,15 +17805,25 @@ class AppDatabase {
           {
             'strength': nextStrength,
             'fed_count': fed,
-            'kind': fixation ? 'fixation' : thought.kind,
+            if (revised) ...{
+              'text': thoughtText.trim(),
+              'residual_strength': 0.0,
+              'last_outbound_message_id': null,
+              'last_satisfied_at': null,
+            },
+            'kind': fixation ? 'fixation' : revised ? 'flit' : thought.kind,
             'lifecycle_state': fixation ? 'fixation' : 'active',
             'last_fed_at': nowMs,
             'updated_at': nowMs,
-            if (thought.topicKey.isEmpty && topicKey.isNotEmpty) 'topic_key': topicKey,
           },
           where: 'id = ?',
           whereArgs: [thought.id],
         );
+        // Transfer the wording and its provenance in the same transaction.
+        // Even an identical later confirmation advances the source clock.
+        await txn.delete('derived_source_links',
+            where: "owner_kind='thought' AND owner_id=?", whereArgs: [thought.id]);
+        await TurnContextSource.inherit(txn, 'relationship_event', currentEvent.id, thought.id);
       }
 
       await _markRelationshipGroup(txn, groups.single.ids, nowMs);
@@ -19681,25 +19731,13 @@ class AppDatabase {
     return shortest;
   }
 
-  Future<int> retryFailedPostTurnJobsManually() async {
+  Future<int> retryFailedPostTurnJobsManually({bool reextractExpired = false}) async {
     final db = await database;
     final now = DateTime.now().millisecondsSinceEpoch;
     return db.transaction<int>((txn) async {
-      final settingsRows = await txn.query(
-        'settings',
-        columns: ['key', 'value'],
-        where: 'key IN (?, ?)',
-        whereArgs: const ['active_brain', 'transfer_lock'],
-      );
-      final settings = <String, String>{
-        for (final row in settingsRows)
-          if (row['key'] is String)
-            row['key'] as String: row['value'] as String? ?? '',
-      };
-      if (settings['transfer_lock'] == '1' || settings['active_brain'] == '0') {
-        return 0;
-      }
-      return txn.update(
+      if (!await BrainWorkFence.workAllowed(txn)) return 0;
+      final requested = reextractExpired ? await PostTurnReextract.request(txn, now) : 0;
+      return requested + await txn.update(
         'post_turn_jobs',
         {
           'status': 'retry_wait',
@@ -19708,7 +19746,8 @@ class AppDatabase {
           'last_error': '',
           'updated_at': now,
         },
-        where: "status = 'failed'",
+        where: "status = 'failed' AND last_error <> ?",
+        whereArgs: [PostTurnReextract.expired],
       );
     });
   }
@@ -19716,9 +19755,13 @@ class AppDatabase {
   Future<Map<String, int>> postTurnJobStats() async {
     final db = await database;
     final rows = await db.rawQuery(
-      'SELECT status, COUNT(*) AS c FROM post_turn_jobs GROUP BY status',
+      "SELECT status, COUNT(*) AS c, SUM(CASE WHEN last_error=? THEN 1 ELSE 0 END) AS expired "
+      "FROM post_turn_jobs GROUP BY status", [PostTurnReextract.expired],
     );
     return {
+      for (final row in rows)
+        if (row['status'] == 'failed' && row['expired'] != 0)
+          PostTurnReextract.expired: row['expired'] as int,
       for (final row in rows)
         row['status'] as String: (row['c'] as num?)?.toInt() ?? 0,
     };
@@ -20028,12 +20071,14 @@ class AppDatabase {
     String continuityNote = '',
     String? sourceMessageId,
     TurnContextSource? turnSource,
+    BrainWorkFence? workFence,
   }) async {
     if (!const {'open', 'update', 'end'}.contains(action)) return;
     const kinds = {'roleplay', 'intimacy', 'roleplay_intimacy'};
     if (!kinds.contains(kind)) kind = 'roleplay';
     final db = await database;
     await db.transaction((txn) async {
+      if (workFence != null && !await workFence.matches(txn)) return;
       if (action != 'end' &&
           await BrainWorkFence.value(txn, 'session_tracking_enabled') == '0') return;
       // The proposed change came from this exact pair. Once committed it
@@ -20041,20 +20086,44 @@ class AppDatabase {
       if (turnSource != null && (sourceMessageId != turnSource.user.id ||
           !await turnSource.current(txn))) return;
       final owner = sourceMessageId?.isNotEmpty == true ? sourceMessageId : null;
+      // Completion time is not conversation order. Keep an independent
+      // cursor even for an end with no active row, and across undo/restore.
+      const cursorKey = 'interaction_decision_seq_v1';
+      final cursor = int.tryParse(await BrainWorkFence.value(txn, cursorKey)) ?? 0;
       int? revision;
+      int sequence;
       if (owner != null) {
-        final rows = await txn.query('messages', columns: ['source_revision', 'created_at'],
+        final rows = await txn.query('messages', columns: ['source_revision', 'created_at', 'source_ingest_seq'],
             where: "id=? AND role='user'", whereArgs: [owner]);
         if (rows.isEmpty) return;
         final reset = int.tryParse(await BrainWorkFence.value(txn, 'conversation_context_reset_at'));
         if (reset != null && (rows.single['created_at'] as int) < reset) return;
         revision = rows.single['source_revision'] as int;
+        sequence = rows.single['source_ingest_seq'] as int;
+        if (sequence <= 0 || sequence < cursor) return;
+      } else {
+        // A manual stop also outranks pending work not yet extracted.
+        sequence = max(cursor, int.tryParse(await BrainWorkFence.value(
+            txn, ConversationSourceStore.sequenceKey)) ?? 0);
       }
       final active = (await txn.query('interaction_sessions',
           where: "status='active'", orderBy: 'updated_at DESC', limit: 1)).firstOrNull;
       // Manually activated role cards own their own continuity. A delayed
       // ordinary extraction cannot take over a subsequently activated card.
       if (owner != null && active != null && active['source_reference_document_id'] != '') return;
+      if (owner != null && sequence == cursor &&
+          (action != 'end' || active?['source_message_id'] != owner)) return;
+      if (owner != null && cursor == 0) {
+        // A pre-upgrade session may have no decision cursor yet.
+        final previous = (await txn.rawQuery(
+          'SELECT s.status, m.source_ingest_seq AS seq FROM interaction_sessions s '
+          'JOIN messages m ON m.id=s.source_message_id '
+          'ORDER BY s.updated_at DESC, s.rowid DESC LIMIT 1')).firstOrNull;
+        final prior = previous?['seq'] as int? ?? 0;
+        if (sequence < prior || (sequence == prior && previous?['status'] == 'ended')) return;
+      }
+      await txn.insert('settings', {'key': cursorKey, 'value': '$sequence'},
+          conflictAlgorithm: ConflictAlgorithm.replace);
       final now = DateTime.now().millisecondsSinceEpoch;
       final opening = action == 'open' &&
           (owner == null || active == null || active['source_message_id'] != owner);
@@ -20747,10 +20816,27 @@ class AppDatabase {
       orderBy: 'window_start DESC',
       limit: limit.clamp(1, 14).toInt(),
     );
-    final records = rows.map(DailyContinuityRecord.fromDb).toList();
-    // Read the archived record unchanged for the diary, but only offer
-    // currently supported material to today's conversation. Check the actual
-    // thought IDs even on days with no carried thread (no top-N sampling).
+    return _projectContinuity(db, rows.map(DailyContinuityRecord.fromDb).toList());
+  }
+
+  // Re-read exactly one day on the caller's connection, including when
+  // committing a generated draft. Sealing a day does not freeze its sources.
+  Future<DailyContinuityRecord?> phoneContinuityForDay(
+      DatabaseExecutor db, String day, {required bool diary}) async {
+    final rows = await db.query('daily_continuity',
+        where: 'local_day=? AND finalized_at IS NOT NULL', whereArgs: [day], limit: 1);
+    if (rows.isEmpty) return null;
+    return (await _projectContinuity(db, [DailyContinuityRecord.fromDb(rows.single)],
+        includeFinishedThreads: diary)).single;
+  }
+
+  Future<List<DailyContinuityRecord>> _projectContinuity(
+      DatabaseExecutor db, List<DailyContinuityRecord> records,
+      {bool includeFinishedThreads = false}) async {
+    // Chat and notes require an open thread. Diaries can also use a genuine,
+    // dated event which has since ended, but never an invalidated source.
+    // Only carriedThreads is the verified projection. additionalDiaryThreads
+    // remains the original archive for callers that display its history.
     final ids = {
       for (final record in records) ...record.carriedThreads.map((t) => t.id),
       for (final record in records) ...record.additionalDiaryThreads.map((t) => t.id),
@@ -20761,8 +20847,9 @@ class AppDatabase {
     String slots(Set<String> keys) => List.filled(keys.length, '?').join(',');
     final threads = <String, UnfinishedThread>{};
     if (ids.isNotEmpty) {
+      final status = includeFinishedThreads ? "status IN ('active','closed')" : "status='active'";
       final rows = await db.query('unfinished_threads',
-          where: "status='active' AND id IN (${slots(ids)}) AND ${TurnContextSource.thread}",
+          where: "$status AND id IN (${slots(ids)}) AND ${TurnContextSource.thread}",
           whereArgs: ids.toList());
       for (final item in rows.map(UnfinishedThread.fromDb)) {
         threads[item.id] = item;

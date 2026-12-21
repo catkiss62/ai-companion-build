@@ -20,6 +20,7 @@ import '../wishes/wish_store.dart';
 import '../database/conversation_summary_store.dart';
 import '../database/brain_work_fence.dart';
 import '../database/automatic_memory_permit.dart';
+import '../database/post_turn_reextract.dart';
 import '../continuity/daily_continuity_engine.dart';
 import '../desire/desire_core_policy.dart';
 import '../desire/desire_engine.dart';
@@ -301,11 +302,22 @@ class MemoryExtractor {
     BrainWorkFence? originalTimeFence;
     AutomaticMemoryPermit? automaticPermit;
     final originalTimeSources = <String, Object?>{};
-    if (job == null || job.resultJson.trim().isEmpty) {
+    final checkpoint = job != null && job.hasProposal
+        ? Map<String, dynamic>.from(jsonDecode(job.resultJson) as Map) : null;
+    final requested = checkpoint?.containsKey(PostTurnReextract.requestKey) == true;
+    if (checkpoint == null || requested) {
       await (await db.database).transaction((txn) async {
         originalTimeFence = await db.captureBrainWorkFenceInTransaction(txn,
           settingKeys: const ['conversation_context_reset_at', 'conversation_context_reset_count']);
         if (originalTimeFence == null) return;
+        if (requested) {
+          final retry = AutomaticMemoryPermit.decode(checkpoint![PostTurnReextract.requestKey]);
+          if (retry == null || retry.feature != 'auto_memory' || !await retry.matches(txn)) {
+            throw PostTurnReextract.expired;
+          }
+          if (!await PostTurnReextract.currentPair(txn, checkpoint[PostTurnReextract.sourcesKey],
+              user.id, assistant.id)) throw StateError('post_turn_checkpoint_source_changed');
+        }
         automaticPermit = await AutomaticMemoryPermit.capture(txn, 'auto_memory');
         final collected = <ConversationSourceMaterial>[];
         for (final input in [user, assistant]) {
@@ -398,11 +410,12 @@ ${previousAssistant.content}
       final learningCandidates =
           await db.personalityLearningCandidatesForExtraction(
         contextKey: learningContext.contextKey,
-        limit: 40,
+        personalText: personalText,
+        limit: 16,
       );
       final learningCandidateContext = learningCandidates.isEmpty
           ? '当前作用域没有既有学习候选。'
-          : learningCandidates.take(16).map((candidate) {
+          : learningCandidates.map((candidate) {
               return '- id=${candidate.id} | scope=${candidate.scope.key} | '
                   'subject_key=${candidate.subjectKey} | status=${candidate.status.key} | '
                   '${candidate.proposition}';
@@ -435,8 +448,8 @@ ${previousAssistant.content}
                   '${MemoryGroundingPolicy.formatForPrompt(m, now: user.createdAt)}';
             }).join('\n');
       Map<String, dynamic> result;
-      if (job != null && job.resultJson.trim().isNotEmpty) {
-        result = Map<String, dynamic>.from(jsonDecode(job.resultJson) as Map);
+      if (checkpoint != null && !requested) {
+        result = checkpoint;
         // Checkpoints predating source stamps retain their existing policy.
         // Validate newer ones before *any* derived effect is replayed.
         if (result.containsKey('_local_memory_time_sources_v1')) {
@@ -466,6 +479,9 @@ ${previousAssistant.content}
               }
               return true;
             });
+        if (requested && !await automaticPermit!.matches(await db.database)) {
+          throw PostTurnReextract.expired;
+        }
         if (stillCurrent != true) throw const _RetryablePostTurnException('post_turn_source_changed');
         final localMemorySnapshots = {
           for (final memory in memoryCandidates)
@@ -533,7 +549,8 @@ ${CedarGameArrangementStore.instruction}
    看到 PINNED 条目时不得 replace；可以 reinforce，但不要制造冲突的另一个 current_fact。
 11. 不要因为一次模糊措辞就把旧事实 replace。拿不准是否真的改变时，用 inference + append。AI提出的澄清问题不是用户证据；用户未回答、换话题或继续聊天都不表示确认。只有本轮真实回答明确消除了歧义，才沿用target_id/subject_key和证据校验修订事实或learning_signals，不创建另一套人格结论。
 12. relationship_events 只记录真正影响长期关系连续性的事件，不要每轮都生成。允许 kind：closeness / trust / conflict / repair / promise / milestone / intimacy / boundary / roleplay / support / shared_discovery。
-12.1 对 threads 与 relationship_events，若用户本轮亲口表达的内容足以单独证明整条事项，填 user_evidence_quote，逐字引用足够的用户原话。若还依赖助手回复、共同互动、他人转述，留空。
+12.1 对同一具体约定的改期或更正，沿用原关系事件的 kind 和 topic_key，summary 写明最新有效安排。不同事项不要共用 topic_key。
+12.2 对 threads 与 relationship_events，若用户本轮亲口表达的内容足以单独证明整条事项，填 user_evidence_quote，逐字引用足够的用户原话。若还依赖助手回复、共同互动、他人转述，留空。
 13. session_update 用于“临时互动层”：roleplay、intimacy 或 roleplay_intimacy。只有对话明确进入/改变/结束临时场景时才返回 open/update/end；普通聊天返回 action=none。临时 Session 永远不把 AI 本体改写成现实人类。
 13.1 每条 memory 还必须保留最小实体与时态绑定：
    - actor 只能是 user / ai / shared / external / unknown，表示谁在行动或持有该事实；不能因为省略主语而猜成另一方。
@@ -670,6 +687,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         );
         // Replace any model-supplied value: this authority belongs exclusively
         // to the pre-request local read, including on durable worker replay.
+        result.remove(PostTurnReextract.requestKey);
         result['_local_video_discussion'] = video;
         result['_local_wish_ids'] = openWishes.map((w) => w['id']).toList();
         result['_local_game_arrangements_v1'] = gameArrangements?.toJson() ?? const {};
@@ -692,6 +710,12 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       automaticPermit = AutomaticMemoryPermit.decode(result['_local_automatic_memory_permit_v1']);
       memoryEnabled = automaticPermit != null && await automaticPermit!.matches(await db.database);
       final permitForWrite = automaticPermit;
+      // The desire receipt is written only after the memory phase. Do not
+      // replay a committed phase, or report success for an uncommitted one.
+      if (job != null && job.desireAppliedAt == null &&
+          permitForWrite?.enabled == true && !memoryEnabled) {
+        throw PostTurnReextract.expired;
+      }
       // A quoted completion or refusal is not the owner's answer. For a
       // mixed turn resolve only on independent explicit owner evidence.
       final ownerOnly = personalText != user.content;
@@ -783,7 +807,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           await _applyRelationshipEvents(result['relationship_events'], user.id, turnSource, personalText);
         }
         await _guardPostTurnJob(job);
-        await _applySessionUpdate(result['session_update'], turnSource);
+        await _applySessionUpdate(result['session_update'], turnSource, job?.workFence ?? originalTimeFence);
         await _guardPostTurnJob(job);
         if ((await db.getSetting('personality_learning_enabled')) != '0') {
           await _applyPersonalityLearningSignals(
@@ -807,6 +831,10 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         if (memoryEnabled) await _applyPulses(result['desire_pulses']);
         await _applyOrdinaryDesireOutcome(ordinaryDesireOutcome);
       } else {
+        if (memoryEnabled && job.desireAppliedAt == null &&
+            !await permitForWrite!.matches(await db.database)) {
+          throw PostTurnReextract.expired;
+        }
         final pulses = memoryEnabled
             ? _parsePulses(result['desire_pulses'])
             : const <DriveKey, double>{};
@@ -1941,7 +1969,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     }
   }
 
-  Future<void> _applySessionUpdate(Object? raw, TurnContextSource source) async {
+  Future<void> _applySessionUpdate(Object? raw, TurnContextSource source, BrainWorkFence? fence) async {
     if (raw is! Map) return;
     final item = raw.cast<String, dynamic>();
     final action = item['action'] as String? ?? 'none';
@@ -1962,6 +1990,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       continuityNote: item['continuity_note'] as String? ?? '',
       sourceMessageId: source.user.id,
       turnSource: source,
+      workFence: fence,
     );
   }
 

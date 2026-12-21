@@ -16,6 +16,7 @@ import '../history/conversation_history_reader.dart';
 import '../models/chat_message.dart';
 import 'conversation_recall_policy.dart';
 import 'local_semantic_index.dart';
+import 'original_index_lease.dart';
 import 'original_policy.dart';
 import 'spoken_scope.dart';
 import 'recall_provider.dart';
@@ -150,6 +151,9 @@ class OriginalRecall {
       required Set<String> factSources, required Set<String> alreadyQuoted}) async {
     if(_exam!=db.isSimulation || query.trim().isEmpty) return '';
     _clock.start();
+    OriginalIndexLease? lease;
+    var discard = false;
+    var open = false;
     try{
       _settings=_exam ? RecallSettings(enabled:true,cloud:request.exam!) : await RecallSettings.read();
       if(!_settings.enabled) return '';
@@ -160,20 +164,29 @@ class OriginalRecall {
           _fence.expectedSettings,LocalSemanticIndex.modelIdentity,QwenRecallClient.embedding,
           QwenRecallClient.dimensions]))).toString();
       _path=request.cachePath??'${(await cacheDirectory()).path}/ordinary-$scope.sqlite';
+      if (!_exam) {
+        lease = await OriginalIndexLease.acquire(db, _fence, _path);
+        if (lease == null) throw const RecallFailure('资料已切换');
+      }
       _cache=await openDatabase(_path,singleInstance:false,version:1,onCreate:(tx,_) async{
         await tx.execute('CREATE TABLE postings(k TEXT PRIMARY KEY,terms BLOB,stamp TEXT,kind TEXT,'
             'due INTEGER,stop INTEGER,bge BLOB,qwen BLOB)');
       });
+      open = true;
       try{
         return await _retrieve(query,now,recent,excluded,factSources,alreadyQuoted);
       }finally{
         await _cache.close();
+        open = false;
       }
     } catch(error){
       request.check?.call();
       _stats['error']=error is RecallFailure?error.message:'检索不可用';
       if(error is DatabaseException || error is FormatException){
-        try{await deleteDatabase(_path);}catch(_){}
+        discard = true;
+        if (_exam) {
+          try{await deleteDatabase(_path);}catch(_){}
+        }
       }
       if(_exam) {
         if(error is RecallFailure) rethrow;
@@ -181,6 +194,8 @@ class OriginalRecall {
       }
       return '';
     }finally{
+      // A failed close keeps the pin until process exit.
+      if (!open) await lease?.release(discard: discard);
       if(_stats.isNotEmpty) trace.originalStatus={..._stats,
         'elapsed_ms':_clock.elapsedMilliseconds,
         if(_api!=null) ...{'qwen_calls':_api!.calls,'qwen_tokens':_api!.tokens,

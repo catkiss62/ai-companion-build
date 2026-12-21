@@ -90,6 +90,15 @@ class DailyContinuityEngine {
       );
       if (todayResult.changed) changed += 1;
 
+      // Skipping an entire day can strand a provisional snapshot forever.
+      // Seal at most one recent gap locally; this never runs the diary model.
+      final gap = await _unfinishedDay(yesterday);
+      if (gap != null && await _stillOwn()) {
+        final sealed = await _refreshDay(gap, finalized: true, now: current);
+        if (sealed.changed) changed += 1;
+        if (sealed.finalizedNow) finalized += 1;
+      }
+
       if (await _stillOwn()) {
         await db.setSetting(
           'last_daily_continuity_refresh_at',
@@ -255,6 +264,30 @@ class DailyContinuityEngine {
       changed: saved.changed,
       finalizedNow: saved.finalizedNow,
     );
+  }
+
+  Future<DateTime?> _unfinishedDay(DateTime yesterday) async {
+    if (await db.getSetting('simulated_phone_enabled') == '0') return null;
+    final since = int.tryParse(await db.getSetting('simulated_phone_switch_changed_at') ?? '') ?? 0;
+    // Calendar boundaries are computed in Dart, including DST. The indexed
+    // EXISTS covers a missed first snapshot without scanning old messages.
+    final bounds = <Object>[];
+    for (var i = 1; i <= 13; i++) {
+      final start = DateTime(yesterday.year, yesterday.month, yesterday.day - i);
+      if (start.millisecondsSinceEpoch < since) break;
+      final end = DateTime(start.year, start.month, start.day + 1);
+      bounds.addAll([_dayKey(start), start.millisecondsSinceEpoch, end.millisecondsSinceEpoch]);
+    }
+    if (bounds.isEmpty) return null;
+    final slots = List.filled(bounds.length ~/ 3, '(?,?,?)').join(',');
+    final rows = await (await db.database).rawQuery('''
+      WITH days(day,lo,hi) AS (VALUES $slots)
+      SELECT d.day FROM days d LEFT JOIN daily_continuity c ON c.local_day=d.day
+      WHERE c.finalized_at IS NULL AND (c.id IS NOT NULL OR EXISTS (
+        SELECT 1 FROM messages WHERE created_at>=d.lo AND created_at<d.hi AND role='user'))
+      ORDER BY d.day DESC LIMIT 1
+    ''', bounds);
+    return rows.isEmpty ? null : DateTime.parse(rows.single['day'] as String);
   }
 
   Future<bool> _stillOwn() async {

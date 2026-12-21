@@ -409,7 +409,7 @@ class _SystemPageState extends State<SystemPage> with WidgetsBindingObserver {
       note = '正在重新排队失败的记忆整理任务…';
     });
     try {
-      final count = await db.retryFailedPostTurnJobsManually();
+      final count = await db.retryFailedPostTurnJobsManually(reextractExpired: true);
       if (count == 0) {
         note = '没有需要重新排队的记忆整理任务，或当前设备没有写入权限。';
       } else {
@@ -447,6 +447,7 @@ class _SystemPageState extends State<SystemPage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final s = status;
     final failedPostTurns = postTurnJobs['failed'] ?? 0;
+    final notApplied = postTurnJobs['post_turn_memory_not_applied'] ?? 0;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -792,6 +793,8 @@ class _SystemPageState extends State<SystemPage> with WidgetsBindingObserver {
                   'running=${postTurnJobs['running'] ?? 0} · '
                   'retry=${postTurnJobs['retry_wait'] ?? 0} · failed=$failedPostTurns',
                 ),
+                if (notApplied > 0)
+                  Text('其中 $notApplied 条整理授权已失效，未确认写入。手动重试会在自动记忆开启时重新核对原话，并提交给模型重新整理。'),
                 if (failedPostTurns > 0) ...[
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
