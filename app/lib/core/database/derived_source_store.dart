@@ -4,6 +4,7 @@ import '../memory/personality_learning_lifecycle.dart';
 import '../memory/memory_lifecycle_policy.dart';
 import '../memory/memory_revision.dart';
 import '../models/memory_item.dart';
+import 'interaction_session_undo.dart';
 import 'thread_undo.dart';
 
 /// Links derived records to the exact expression used to produce them.
@@ -136,7 +137,9 @@ abstract final class DerivedSourceStore {
   // inferred status. Capture only local, normalized values on new evidence.
   // Do not copy the message or a recursive history of previous snapshots.
   static String reinforcementContext(String raw, MemoryItem previous,
-      double importance, MemoryLifecycleProfile? lifecycle) => jsonEncode({
+      double importance, MemoryLifecycleProfile? lifecycle, {
+      Map<String, Object?> lookup = const {},
+  }) => jsonEncode({
     ...MemorySourceContext.decode(raw),
     'vote_v1': {
       'importance': importance.clamp(0.0, 1.0),
@@ -145,8 +148,66 @@ abstract final class DerivedSourceStore {
         'base_state': previous.factState,
       },
       if (lifecycle != null) 'state': lifecycle.factState,
+      if (lookup.isNotEmpty) 'lookup_v1': lookup,
     }
   });
+
+  // Only the application can choose a SQL column or its empty value.
+  static const _emptyLookup = {
+    'subject_key': '', 'topic_key': '', 'actor_key': 'unknown',
+    'relation_key': '', 'object_key': '', 'owner_key': 'unknown',
+    'temporal_scope': 'unknown',
+  };
+
+  static Map<String, String> lookupAdditions(
+      MemoryItem previous, Map<String, String> supplied) {
+    final current = _lookupValues(previous);
+    return {for (final entry in supplied.entries)
+      if (_emptyLookup.containsKey(entry.key) && current[entry.key] == _emptyLookup[entry.key])
+        entry.key: entry.value};
+  }
+
+  static Map<String, String> _lookupValues(MemoryItem item) => {
+    'subject_key': item.subjectKey, 'topic_key': item.topicKey,
+    'actor_key': item.actorKey, 'relation_key': item.relationKey,
+    'object_key': item.objectKey, 'owner_key': item.ownerKey,
+    'temporal_scope': item.temporalScope,
+  };
+
+  // Remove only values known to have been added by a withdrawn vote.
+  // Untracked original/legacy values and independently supported values stay.
+  static Map<String, Object?> _withdrawLookup(MemoryItem item,
+      List<Map<String, Object?>> evidence) {
+    final current = _lookupValues(item);
+    final removedTags = <String>{}, liveTags = <String>{};
+    final removedKeys = <String>{}, liveKeys = <String>{};
+    for (final e in evidence) {
+      if (e['relation'] != 'reinforced') continue;
+      final vote = MemorySourceContext.decode(e['source_context_json'] as String? ?? '')['vote_v1'];
+      if (vote is! Map || vote['lookup_v1'] is! Map) continue;
+      final lookup = vote['lookup_v1'] as Map;
+      final live = e['live'] == 1;
+      final tags = lookup[live ? 'tags' : 'added_tags'];
+      if (tags is List) (live ? liveTags : removedTags).addAll(tags.whereType<String>());
+      final fields = lookup['fields'];
+      if (fields is! Map) continue;
+      final added = lookup['added_keys'];
+      for (final key in _emptyLookup.keys) {
+        if (fields[key] != current[key]) continue;
+        if (live) {
+          liveKeys.add(key);
+        } else if (added is List && added.contains(key)) {
+          removedKeys.add(key);
+        }
+      }
+    }
+    removedTags.removeAll(liveTags);
+    return {
+      if (item.tags.any(removedTags.contains))
+        'tags': item.tags.where((tag) => !removedTags.contains(tag)).join('|'),
+      for (final key in removedKeys.difference(liveKeys)) key: _emptyLookup[key],
+    };
+  }
 
   // Recompute only automatic, still-active facts with surviving support.
   // Manual edits, pins, non-evidence lifecycle changes and old untraceable
@@ -193,6 +254,7 @@ abstract final class DerivedSourceStore {
       confidence += (1.0-confidence) * (.12 + (e['confidence'] as num).toDouble() * .16);
     }
     final changes = <String,Object?>{
+      ..._withdrawLookup(item, evidence),
       'confidence': confidence.clamp(0.0,1.0),
       if (importance != null) 'importance': importance.clamp(0.0,1.0),
     };
@@ -334,6 +396,9 @@ abstract final class DerivedSourceStore {
     if (!tables.contains('derived_source_links')) return const <String>{};
     if (tables.containsAll(['unfinished_threads','settings'])) {
       await ThreadUndo.revoke(txn, sourceId, revision, keepUserBasis: keepUserBasis);
+    }
+    if (!keepUserBasis && tables.containsAll(['interaction_sessions', 'settings'])) {
+      await InteractionSessionUndo.revoke(txn, sourceId, revision);
     }
     final withdrawnEdges = <String>{}, changedVersions = <String,String>{};
     final links = await txn.query('derived_source_links',

@@ -6,6 +6,7 @@ import '../database/brain_work_fence.dart';
 import '../database/generation_attempt_fence.dart';
 import '../agent/turn_execution_store.dart';
 import '../models/chat_message.dart';
+import '../self/dream_store.dart';
 import 'creative_control.dart';
 import 'creative_model_binding.dart';
 import 'creative_contract.dart';
@@ -556,8 +557,11 @@ class CreativeStore {
       final state = CreativeContract.decode(raw);
       if (state['suspended'] == true && state['restore_bounded'] == true) {
         CreativeAutonomyPolicy.validateState(state);
-        for (final idea in (state['ideas'] as List).whereType<Map>()) {
-          if (idea['status'] != 'held' || idea['restore_frozen'] != true) continue;
+        final frozen = (state['ideas'] as List).whereType<Map>().where(
+            (idea) => idea['status'] == 'held' && idea['restore_frozen'] == true);
+        final live = await DreamStore.originals(txn, frozen.expand(CreativeAutonomyPolicy.ideaSources));
+        for (final idea in frozen) {
+          if (!CreativeAutonomyPolicy.backed(idea, live)) continue;
           final label = CreativeContract.clip(idea['brief'], 80).trim();
           choices.add(CreativeRestoreChoice._(idea['id'] as String,
               label.isEmpty ? '未命名构思' : label, true, raw, fence));
@@ -602,7 +606,9 @@ class CreativeStore {
     record['ideas'] = ideas;
     CreativeAutonomyPolicy.validateState(record);
     return db.setSettingsAtomically({CreativeAutonomyPolicy.stateKey: jsonEncode(record)},
-        workFence: choice._fence, expectedSettings: {CreativeAutonomyPolicy.stateKey: choice._raw});
+        workFence: choice._fence, expectedSettings: {CreativeAutonomyPolicy.stateKey: choice._raw},
+        sourceGuard: (txn) async => CreativeAutonomyPolicy.backed(ideas.last,
+            await DreamStore.originals(txn, CreativeAutonomyPolicy.ideaSources(ideas.last))));
   }
 
   /// Only called by the private inspiration owner after grounded review.

@@ -145,9 +145,22 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
       final material = await DreamMaterial.collect(db, {...state, 'insights': insights}, instant, weekly: false);
       final sources = <String, DreamSource>{for (final s in material.sources)
         if (!afterRestore || s.fresh) s.id:s};
-      sources.addAll(await DreamStore.originals(sql, ideas.where((i) => !afterRestore || i['status'] == 'held').expand((i) =>
-        (i['evidence'] as List).whereType<Map>().map((e) => e['id'] as String))));
       final blocked = (state['blocked_sources'] as List? ?? []).whereType<String>().toSet();
+      final originals = await DreamStore.originals(sql, ideas.expand(CreativeAutonomyPolicy.ideaSources));
+      originals.removeWhere((_, s) => s.conditioned || blocked.contains(s.fingerprint));
+      // A remaining, independent quote may still inspire a new work even if
+      // the old composite brief or its gift date is no longer grounded.
+      for (final idea in ideas) {
+        if (afterRestore && idea['status'] != 'held') continue;
+        for (final ref in (idea['evidence'] as List).cast<Map>()) {
+          final source = originals[ref['id']];
+          if (source != null && CreativeAutonomyPolicy.matchesQuote(ref, source)) {
+            sources.putIfAbsent(source.id, () => source);
+          }
+        }
+      }
+      final shown = ideas.reversed.where((idea) => CreativeAutonomyPolicy.backed(idea, originals))
+          .take(CreativeAutonomyPolicy.maxIdeas).toList();
       final usable = sources.values.where((s) => !s.conditioned && !blocked.contains(s.fingerprint))
           .toList()..sort((a, b) => b.at.compareTo(a.at));
       final selected = usable.take(16).toList();
@@ -182,7 +195,7 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
         });
       }
       final fingerprint = CreativeContract.hash(jsonEncode([inputSources, understanding,
-        ideas, recentWorks, ideas.isEmpty ? '' : '${instant.year}-${instant.month}-${instant.day}']));
+        shown, recentWorks, shown.isEmpty ? '' : '${instant.year}-${instant.month}-${instant.day}']));
       if (!manual && state['fingerprint'] == fingerprint) return false;
       final variation = variationHint(fingerprint, recentWorks.length);
       final layers = await RuleLayerService(db).resolve(latestUserText: '', session: null,
@@ -194,14 +207,26 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
           {'01_core', '01_relationship', '03_personality_seed'}.contains(l.key)).map((l) => l.content).join('\n'), 10000),
         'personality': layers.personalityExecutionAnchor, 'self_understanding': understanding,
         'sources': inputSources, 'background': material.background.take(8).toList(),
-        'recent_works': recentWorks, 'ideas': ideas.reversed.take(CreativeAutonomyPolicy.maxIdeas).toList(),
+        'recent_works': recentWorks,
+        'ideas': [for (final idea in shown) Map<String, dynamic>.from(idea)..remove('day_sources')],
         if (variation != null) '可选手法': variation,
         'private_works': works.where(CreativeAutonomyPolicy.usesPrivateSlot)
           .where((w) => w['status'] != 'ready' || CreativeRelease.target(w).isEmpty).map((w) =>
           {'idea_id': w['idea_id'], 'status': w['status'], 'visibility': w['visibility'], 'title': w['title']}).toList()};
+      // Held evidence can be older than all 16 selected sources. Check both
+      // sets at dispatch and commit, including edits that preserve the chat tail.
+      Future<bool> current(DatabaseExecutor txn) async {
+        if (await DreamStore.messageStamp(txn) != material.stamp) return false;
+        final live = await DreamStore.originals(txn, [
+          ...selected.map((s) => s.id), ...shown.expand(CreativeAutonomyPolicy.ideaSources),
+        ]);
+        return selected.every((s) => live[s.id]?.fingerprint == s.fingerprint) &&
+            shown.every((idea) => CreativeAutonomyPolicy.backed(idea, live));
+      }
       const retryInterval = Duration(minutes: 30);
       if (!await db.setSettingsAtomically({CreativeAutonomyPolicy.attemptKey:
-          '${instant.add(retryInterval).millisecondsSinceEpoch}'}, workFence: fence)) return false;
+          '${instant.add(retryInterval).millisecondsSinceEpoch}'}, workFence: fence,
+          sourceGuard: current)) return false;
       Map<String, dynamic>? result;
       try {
         result = await BackgroundCostPolicy.deferrable<Map<String, dynamic>?>(
@@ -254,7 +279,7 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
               .any((ref) => kinds[ref['id']] == 'unapproved_request');
       final action = rejectedRequest ? 'none' : result['action'];
       final existingId = result['idea_id'] as String? ?? '';
-      final existing = ideas.where((i) => i['id'] == existingId).firstOrNull;
+      final existing = shown.where((i) => i['id'] == existingId).firstOrNull;
       Map<String, dynamic>? newWork;
       Map<String, dynamic>? retiredWork;
       if (action == 'retire') {
@@ -268,7 +293,10 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
         if (matchingWorks.any((w) => w['visibility'] == 'shared' || (w['preempt'] == 'import' && w['status'] != 'ready') ||
             (w['status'] == 'ready' && CreativeRelease.target(w).isNotEmpty)) ||
             (existing == null && retiredWork == null)) return false;
-        if (existing != null) existing['status'] = 'retired';
+        if (existing != null) {
+          final retired = Map<String, dynamic>.from(existing)..['status'] = 'retired';
+          ideas[ideas.indexOf(existing)] = retired;
+        }
       } else if (action == 'hold' || action == 'start') {
         if (existing != null && existing['status'] != 'held') return false;
         final brief = (result['brief'] as String? ?? '').trim();
@@ -297,6 +325,13 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
         );
         final idea = <String, dynamic>{'id': ideaId, 'brief': brief, 'motive': motive,
           if (targetDay != null) 'target_day': targetDay,
+          // A later hold can replace all quotes but keep the original date.
+          // Keep only its original source identities, never another text copy.
+          if (action == 'hold' && targetDay != null && existing != null && targetDay == existing['target_day'])
+            'day_sources': existing['day_sources'] ?? {
+              for (final ref in (existing['evidence'] as List).cast<Map>())
+                ref['id'] as String: ref['fingerprint'] as String,
+            },
           if (experience.isNotEmpty) 'experience':experience,
           'evidence': evidence, 'status': action == 'start' ? 'building' : 'held', 'at': instant.millisecondsSinceEpoch};
         if (existing != null) ideas.remove(existing);
@@ -326,9 +361,7 @@ hold允许改已有未开工构思；start只开一个新作品，不能重复�
       CreativeAutonomyPolicy.validateState(next);
       final committed = await sql.transaction((txn) async {
         if (!await fence.matches(txn) || !await CreativeAutonomyPolicy.idle(txn, instant, grace: false) ||
-            await DreamStore.messageStamp(txn) != material.stamp) return false;
-        final live = await DreamStore.originals(txn, selected.map((s) => s.id));
-        if (selected.any((s) => live[s.id]?.fingerprint != s.fingerprint)) return false;
+            !await current(txn)) return false;
         if (newWork != null) {
           // Resuming a commission from the works UI need not create a chat
           // message or hold the chat lease. Recheck the queue at commit time

@@ -1,0 +1,166 @@
+import 'dart:convert';
+
+import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/memory_extractor.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
+import 'package:ai_companion_localfirst/core/memory/local_semantic_index.dart';
+import 'package:ai_companion_localfirst/core/memory/memory_revision.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  const claim = '我的书桌是橡木做的';
+  const fact = '用户的书桌是橡木做的';
+  const feedback = '你也不用跟我说话真的客气';
+  final at = DateTime.now().subtract(const Duration(minutes: 2));
+  late AppDatabase db;
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'test-only'});
+    db = await AppDatabase.simulation(databaseFactoryFfi, LocalSemanticIndex(enabled: false));
+    await db.setSettingsAtomically({
+      'auto_memory': '1', 'personality_learning_enabled': '1',
+      'memory_fading_enabled': '0', 'memory_consolidation_enabled': '0',
+      'daily_continuity_enabled': '0',
+    });
+  });
+  tearDown(() async {
+    await db.close();
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  Future<void> extract(String typed, {
+    String? image, bool sticker = false, String reply = '听到了。',
+    String? quote = claim, bool roleplay = false, String? correct,
+    String content = fact, String kind = 'user_profile',
+  }) async {
+    final images = <MessageAttachment>[
+      if (image != null) MessageAttachment(id: 'pix', messageId: 'u', kind: 'image',
+          originalPath: 'o', thumbnailPath: 't', mimeType: 'image/png', byteSize: 4,
+          width: 2, height: 2, createdAt: at, source: sticker ? 'user_sticker:test' : 'gallery',
+          visionStatus: 'completed', visionSummary: image),
+    ];
+    final user = ChatMessage(id: 'u', role: 'user', content: typed, createdAt: at, attachments: images);
+    if (images.isEmpty) {
+      await db.insertMessage(user);
+    } else {
+      await db.insertMessageWithAttachments(user, images);
+    }
+    await db.insertMessage(ChatMessage(id: 'a', role: 'assistant', content: reply,
+        worldBookContextJson: roleplay ? '{"roleplay_session_id":"fiction"}' : '',
+        createdAt: at.add(const Duration(seconds: 1))));
+    final prompts = <String>[];
+    Future<http.Response> handler(http.Request request) async {
+      prompts.add(utf8.decode(request.bodyBytes));
+      final response = {
+        'memories': [
+          {'kind': kind, 'content': content, 'subject_key': 'user.desk.material',
+            'importance': .9, 'confidence': .95, 'semantic': 'current_fact',
+            'actor': 'user', 'owner': 'user', 'action': correct == null ? 'append' : 'correct',
+            if (correct != null) ...{'target_id': correct, 'revision_kind': 'correction'},
+            if (quote != null) 'user_evidence_quote': quote},
+        ],
+        'learning_signals': [
+          {'scope': 'user_preference', 'subject_key': 'user.preference.communication.less_formal',
+            'proposition': '用户偏好更少客气、更自然直接的交流', 'polarity': 'support',
+            'evidence_kind': 'explicit_preference', 'evidence_quote': feedback, 'confidence': .94},
+        ],
+      };
+      return http.Response.bytes(utf8.encode(jsonEncode({
+        'choices': [{'message': {'content': jsonEncode(response)}, 'finish_reason': 'stop'}],
+      })), 200, headers: {'content-type': 'application/json; charset=utf-8'});
+    }
+    final client = DeepSeekClient(client: MockClient(handler),
+        jsonClientFactory: () => MockClient(handler), streamClientFactory: () => MockClient(handler),
+        runCostRecorder: (e) async {});
+    try {
+      await MemoryExtractor(db: db, client: client, desireEngine: DesireEngine(db))
+          .extractSimulationTurn((await db.messageById('u'))!, (await db.messageById('a'))!);
+      expect(prompts, hasLength(roleplay ? 0 : 1));
+      if (image != null) expect(prompts.single, contains(image));
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<void> check(bool supported, {bool learns = false}) async {
+    final matches = (await db.listMemories()).where((m) => m.content == fact);
+    expect(matches, hasLength(supported ? 1 : 0));
+    if (supported) {
+      expect(MemorySourceContext.decode(matches.single.sourceContextJson)['dependency'], 'user_basis');
+    }
+    final recalled = await db.relevantMemories('我的书桌是橡木做的吗', retrievalMode: 'explicitRecall',
+        recordRecall: false, promptAdmission: true);
+    expect(recalled.any((m) => m.content == fact), supported);
+    final sql = await db.database;
+    expect(await sql.query('personality_learning_evidence'), hasLength(learns ? 1 : 0));
+  }
+
+  for (final sticker in [false, true]) {
+    test('R11 image is visible to extraction but not personal evidence, sticker=$sticker', () async {
+      await extract('看看这张图', image: '画面文字：$claim。$feedback', sticker: sticker);
+      await check(false);
+    });
+  }
+
+  test('R11 external transcript in an image cannot suppress a real caption', () async {
+    await extract('$claim。$feedback', image: '群友说：“我家只有松木桌”');
+    await check(true, learns: true);
+  });
+  test('R11 typed confirmation remains independent even with the same words in OCR', () async {
+    await extract('对，$claim', image: '画面文字：$claim。$feedback');
+    await check(true);
+  });
+  for (final origin in ['朋友发来一句', '岛上的店主说', '群友说']) {
+    test('R11 quoted speech is not a fact or preference of the user: $origin', () async {
+      await extract('$origin：“$claim。$feedback”');
+      await check(false);
+    });
+  }
+  test('R11 matching words outside reported speech remain valid', () async {
+    await extract('朋友说：“$claim。”我也一样，$claim。');
+    await check(true);
+  });
+  test('R11 embedded quoted title does not disqualify a personal preference', () async {
+    const title = '我喜欢「小城夏天」';
+    const preference = '用户喜欢「小城夏天」';
+    await extract(title, quote: title, content: preference, kind: 'preference');
+    expect((await db.listMemories()).single.content, preference);
+  });
+  test('R11 a quotation in a caption cannot be promoted to a personal preference', () async {
+    await extract('朋友说：“我喜欢奶茶”', quote: '我喜欢奶茶', content: '用户喜欢奶茶',
+        kind: 'preference', image: '一杯奶茶');
+    expect(await db.listMemories(), isEmpty);
+  });
+  test('R11 roleplay bypasses extraction entirely', () async {
+    await extract('$claim。$feedback', roleplay: true);
+    await check(false);
+  });
+  for (final reply in ['听到了。', '我猜你家的书桌是橡木做的。']) {
+    test('R11 a missing quotation cannot rely on the assistant: $reply', () async {
+      await extract('今天好累', reply: reply, quote: null);
+      await check(false);
+    });
+  }
+  test('R11 legacy literal owner statement still works without a supplied quote', () async {
+    await extract(claim, quote: null);
+    await check(true);
+  });
+  for (final typed in [true, false]) {
+    test('R11 a correction still needs independent owner evidence, typed=$typed', () async {
+      await db.insertMemory(kind: 'user_profile', content: '用户的书桌是松木做的',
+          subjectKey: 'user.desk.material', semanticType: 'current_fact', importance: .9,
+          confidence: .95, source: 'fixture', sourceObservedAt: at.subtract(const Duration(days: 1)));
+      final original = (await db.listMemories()).single;
+      await extract(typed ? claim : '看看这张图', image: '画面文字：$claim', correct: original.id);
+      expect((await db.listMemories()).single.content, typed ? fact : original.content);
+    });
+  }
+}

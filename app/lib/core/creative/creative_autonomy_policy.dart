@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../database/brain_work_fence.dart';
+import '../self/dream_contract.dart';
 import '../self/dream_store.dart';
 
 /// Private creation has its own permission; chat's thinking switch is unrelated.
@@ -21,6 +22,32 @@ class CreativeAutonomyPolicy {
   static Future<bool> idle(DatabaseExecutor sql, DateTime now, {bool grace = true}) async =>
       await BrainWorkFence.value(sql, enabledKey) == '1' &&
       await DreamStore.idle(sql, now, manual: !grace);
+
+  // The original fingerprint includes the message revision, not just its
+  // wording. A held brief can blend several quotes; never disclose a partial
+  // copy of that brief after one of them has been withdrawn.
+  static Iterable<String> ideaSources(Map idea) sync* {
+    for (final ref in (idea['evidence'] as List).cast<Map>()) {
+      yield ref['id'] as String;
+    }
+    final dates = idea['day_sources'];
+    if (dates is Map) yield* dates.keys.cast<String>();
+  }
+
+  static bool matchesQuote(Map ref, DreamSource? source) {
+    final quote = ref['quote'];
+    return source != null && !source.conditioned &&
+        ref['fingerprint'] == source.fingerprint &&
+        quote is String && quote.trim().isNotEmpty && source.text.contains(quote);
+  }
+
+  static bool backed(Map idea, Map<String, DreamSource> originals) {
+    final refs = (idea['evidence'] as List).cast<Map>();
+    if (refs.isEmpty || !refs.every((ref) => matchesQuote(ref, originals[ref['id']]))) return false;
+    final dates = idea['day_sources'];
+    return dates == null || dates is Map && dates.entries.every(
+        (entry) => originals[entry.key]?.fingerprint == entry.value);
+  }
 
   static void validateState(Map state) {
     if (state.isEmpty) return;
@@ -44,6 +71,11 @@ class CreativeAutonomyPolicy {
           (raw['evidence'] as List).length > 3 ||
           !{'held', 'building', 'retired'}.contains(raw['status'])) {
         throw const FormatException('自主构思记录无效');
+      }
+      final dates = raw['day_sources'];
+      if (dates != null && (dates is! Map || dates.isEmpty || dates.length > 3 ||
+          dates.entries.any((e) => e.key is! String || e.value is! String))) {
+        throw const FormatException('自主构思日期来源无效');
       }
       for (final e in raw['evidence'] as List) {
         if (e is! Map || e['id'] is! String || e['fingerprint'] is! String || e['quote'] is! String) {

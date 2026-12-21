@@ -73,8 +73,9 @@ class TurnContextSource {
           WHERE status IN ('cancelled_by_user','interrupted') AND user_message_id<>''
       ))""";
 
-  static final relationship = _supported('relationship_event', 'relationship_events') +
-      ' AND ' + _notStopped('relationship_events');
+  static final relationship = relationshipWhere('relationship_events');
+  static String relationshipWhere(String alias) =>
+      _supported('relationship_event', alias) + ' AND ' + _notStopped(alias);
   static final thread = threadWhere('unfinished_threads');
   static String threadWhere(String alias) =>
       _supported('thread', alias) + ' AND ' + _notStopped(alias);

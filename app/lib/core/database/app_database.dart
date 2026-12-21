@@ -21,6 +21,7 @@ import '../ai/final_reply_control.dart';
 import 'derived_source_store.dart';
 import 'turn_context_source.dart';
 import 'thread_undo.dart';
+import 'interaction_session_undo.dart';
 import '../relationship/relationship_presentation.dart';
 import '../models/immersive_room.dart';
 import '../agent/turn_execution_store.dart';
@@ -9704,6 +9705,7 @@ class AppDatabase {
         MemoryItem? previous,
         MemoryItem? retired,
         MemoryLifecycleProfile? lifecycle,
+        Map<String, Object?> lookup = const {},
       }) async {
         final already = await txn.query(
           'memory_evidence',
@@ -9727,7 +9729,7 @@ class AppDatabase {
               ? DerivedSourceStore.changeContext(sourceContextJson, retired)
               : previous == null ? sourceContextJson :
               DerivedSourceStore.reinforcementContext(
-                sourceContextJson, previous, importance, lifecycle),
+                sourceContextJson, previous, importance, lifecycle, lookup: lookup),
         });
         final contextData = MemorySourceContext.decode(sourceContextJson);
         final dependency = contextData['dependency'] as String? ?? 'joint_basis';
@@ -9754,7 +9756,20 @@ class AppDatabase {
                 txn, existing.id, sourceUserMessageId)) {
           return true;
         }
-        final mergedTags = <String>{...existing.tags, ...tags}.take(12).join('|');
+        // A second source can independently support a tag already present.
+        // Store both its own contribution and which values it first added.
+        final supplied = <String, String>{
+          if (normalizedSubject.isNotEmpty) 'subject_key': normalizedSubject,
+          if (normalizedTopic.isNotEmpty) 'topic_key': normalizedTopic,
+          if (normalizedActor != 'unknown') 'actor_key': normalizedActor,
+          if (normalizedRelation.isNotEmpty) 'relation_key': normalizedRelation,
+          if (normalizedObject.isNotEmpty) 'object_key': normalizedObject,
+          if (normalizedOwner != 'unknown') 'owner_key': normalizedOwner,
+          if (normalizedTemporal != 'unknown') 'temporal_scope': normalizedTemporal,
+        };
+        final additions = DerivedSourceStore.lookupAdditions(existing, supplied);
+        final merged = <String>{...existing.tags, ...tags}.take(12).toList();
+        final mergedTags = merged.join('|');
         final hasLifecycleEvidence = factState != null ||
             attentionState != null ||
             recallPolicy != null ||
@@ -9779,7 +9794,12 @@ class AppDatabase {
         if (changesCurrent && !MemoryAdmissionPolicy.mayChangeCurrent(existing, sourceObservedAt)) return false;
         final isNewEvidence = await recordEvidence(
             memoryId: existing.id, evidenceText: normalized, relation: relation,
-            previous: existing, lifecycle: lifecycle);
+            previous: existing, lifecycle: lifecycle, lookup: {
+              if (tags.isNotEmpty) 'tags': merged.where(tags.contains).toList(),
+              if (tags.isNotEmpty) 'added_tags': merged.where((t) => !existing.tags.contains(t)).toList(),
+              if (supplied.isNotEmpty) 'fields': supplied,
+              if (additions.isNotEmpty) 'added_keys': additions.keys.toList(),
+            });
         if (!isNewEvidence) return true;
         if (existing.tags.join('|') != mergedTags) changedVectorId = existing.id;
         await txn.update(
@@ -9791,21 +9811,7 @@ class AppDatabase {
                     (0.12 + confidence.clamp(0.0, 1.0) * 0.16))
                 .clamp(0.0, 1.0),
             'tags': mergedTags,
-            if (existing.subjectKey.isEmpty && normalizedSubject.isNotEmpty)
-              'subject_key': normalizedSubject,
-            if (existing.topicKey.isEmpty && normalizedTopic.isNotEmpty)
-              'topic_key': normalizedTopic,
-            if (existing.actorKey == 'unknown' && normalizedActor != 'unknown')
-              'actor_key': normalizedActor,
-            if (existing.relationKey.isEmpty && normalizedRelation.isNotEmpty)
-              'relation_key': normalizedRelation,
-            if (existing.objectKey.isEmpty && normalizedObject.isNotEmpty)
-              'object_key': normalizedObject,
-            if (existing.ownerKey == 'unknown' && normalizedOwner != 'unknown')
-              'owner_key': normalizedOwner,
-            if (existing.temporalScope == 'unknown' &&
-                normalizedTemporal != 'unknown')
-              'temporal_scope': normalizedTemporal,
+            ...additions,
             if (pinned) 'pinned': 1,
             'evidence_count': existing.evidenceCount + 1,
             if (sourceObservedAt != null) ...{
@@ -9890,7 +9896,7 @@ class AppDatabase {
         if (users.isEmpty || assistants.isEmpty) return false;
         final user = ChatMessage.fromDb(users.single);
         final assistant = ChatMessage.fromDb(assistants.single);
-        if (!user.promptContent.contains(userEvidenceQuote.trim()) ||
+        if (!user.content.contains(userEvidenceQuote.trim()) ||
             user.createdAt.isAfter(assistant.createdAt) ||
             WorldBookTurnContext.decode(user.worldBookContextJson).hasRoleplay ||
             WorldBookTurnContext.decode(assistant.worldBookContextJson).hasRoleplay) return false;
@@ -9953,13 +9959,10 @@ class AppDatabase {
       );
       if (!isRevision && duplicate.isNotEmpty) {
         final existing = MemoryItem.fromDb((await DerivedSourceStore.countedRows(txn, duplicate)).single);
-        if (!(existing.isInference && semantic == 'current_fact')) {
-          return reinforce(existing, relation: 'reinforced');
-        }
-        // Confirmation also needs an explicit, version-bound target. A plain
-        // duplicate/append cannot leave both an old inference and a current
-        // fact alive or silently upgrade the old inference's confidence.
-        return false;
+        // Normalization may have downgraded an uncertain fact to an
+        // inference. Identical text does not turn it into confirmation.
+        if (existing.semanticType != semantic) return false;
+        return reinforce(existing, relation: 'reinforced');
       }
 
       final id = _uuid.v4();
@@ -17457,44 +17460,21 @@ class AppDatabase {
     await handle.transaction((db) async {
       if (evidenceSource != null && !await evidenceSource.current(db)) return;
       final now = DateTime.now().millisecondsSinceEpoch;
-      if (sourceMessageId != null && sourceMessageId.isNotEmpty) {
+      final sourceId = evidenceSource?.user.id ?? sourceMessageId;
+      if (sourceId != null && sourceId.isNotEmpty) {
         final sameTurn = await db.query(
           'relationship_events',
           columns: ['id'],
           where: 'source_message_id = ? AND kind = ? AND summary = ? AND ${TurnContextSource.relationship}',
-          whereArgs: [sourceMessageId, kind, normalized],
+          whereArgs: [sourceId, kind, normalized],
           limit: 1,
         );
         // Post-turn extraction is retryable. Re-applying the same proposal for
         // the same assistant turn must be idempotent rather than reinforcing it.
         if (sameTurn.isNotEmpty) return;
       }
-      final duplicate = await db.query(
-        'relationship_events',
-        where: 'kind = ? AND summary = ? AND created_at >= ? AND ${TurnContextSource.relationship}',
-        whereArgs: [kind, normalized, now - const Duration(days: 14).inMilliseconds],
-        orderBy: 'created_at DESC',
-        limit: 1,
-      );
-      if (duplicate.isNotEmpty) {
-        final oldIntensity = (duplicate.first['intensity'] as num?)?.toDouble() ?? 0.5;
-        final oldValence = (duplicate.first['valence'] as num?)?.toDouble() ?? 0.0;
-        await db.update(
-          'relationship_events',
-          {
-            'intensity': (oldIntensity * 0.75 + intensity * 0.35).clamp(0.0, 1.0),
-            'valence': (oldValence * 0.75 + valence * 0.35).clamp(-1.0, 1.0),
-            'source_message_id': sourceMessageId ?? duplicate.first['source_message_id'],
-            'metadata_json': jsonEncode(metadata),
-            'created_at': now,
-            'internalized_at': null,
-          },
-          where: 'id = ?',
-          whereArgs: [duplicate.first['id']],
-        );
-        await evidenceSource?.bind(db, 'relationship_event', duplicate.first['id'] as String);
-        return;
-      }
+      // Independent turns keep their own evidence and absorption status.
+      // A retry of one turn must not overwrite the links of another.
       final eventId = _uuid.v4();
       await db.insert('relationship_events', {
         'id': eventId,
@@ -17502,7 +17482,7 @@ class AppDatabase {
         'summary': normalized,
         'intensity': intensity.clamp(0.0, 1.0),
         'valence': valence.clamp(-1.0, 1.0),
-        'source_message_id': sourceMessageId,
+        'source_message_id': sourceId,
         'metadata_json': jsonEncode(metadata),
         'created_at': now,
         'internalized_at': null,
@@ -17511,15 +17491,72 @@ class AppDatabase {
     });
   }
 
+  // Keep the historical rolling 14-day merge, but fold only live evidence.
+  // Select the newest valid event per chain *before* applying the caller's
+  // range and limit. A withdrawn head exposes the preceding event unchanged.
+  // Each recursive step looks back one indexed window, even if the chain
+  // spans several weeks. rowid breaks timestamp ties within this query only.
+  static Future<List<({RelationshipEvent event, List<String> ids})>> _relationshipGroups(
+      DatabaseExecutor tx, {required int limit, bool pending = false,
+      String filter = '1', List<Object?> args = const []}) async {
+    const window = Duration(days: 14);
+    final order = pending ? 'ASC' : 'DESC';
+    final rows = await tx.rawQuery('''
+      WITH RECURSIVE heads AS (
+        SELECT id, rowid AS seq, created_at FROM relationship_events
+        WHERE $filter AND ${TurnContextSource.relationship}
+          ${pending ? 'AND internalized_at IS NULL' : ''}
+          AND NOT EXISTS (
+            SELECT 1 FROM relationship_events n
+            WHERE n.created_at BETWEEN relationship_events.created_at
+              AND relationship_events.created_at + ${window.inMilliseconds}
+              AND (n.created_at > relationship_events.created_at OR n.rowid > relationship_events.rowid)
+              AND n.kind = relationship_events.kind AND n.summary = relationship_events.summary
+              AND ${TurnContextSource.relationshipWhere('n')})
+        ORDER BY created_at $order, rowid $order LIMIT ?
+      ), chain(head_seq, member_seq) AS (
+        SELECT seq, seq FROM heads
+        UNION ALL
+        SELECT c.head_seq, (
+          SELECT e.rowid FROM relationship_events e
+          WHERE e.created_at BETWEEN r.created_at - ${window.inMilliseconds} AND r.created_at
+            AND (e.created_at < r.created_at OR e.rowid < r.rowid)
+            AND e.kind = r.kind AND e.summary = r.summary
+            AND ${TurnContextSource.relationshipWhere('e')}
+          ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1)
+        FROM chain c JOIN relationship_events r ON r.rowid = c.member_seq
+      )
+      SELECT h.id AS head_id, m.* FROM heads h
+      JOIN chain c ON c.head_seq = h.seq
+      JOIN relationship_events m ON m.rowid = c.member_seq
+      ORDER BY h.created_at $order, h.seq $order, m.created_at DESC, m.rowid DESC
+    ''', [...args, limit]);
+    final groups = <String, List<Map<String, Object?>>>{};
+    for (final row in rows) {
+      final group = groups.putIfAbsent(row['head_id'] as String, () => []);
+      group.add(row);
+    }
+    return groups.values.map((group) {
+      // Past emotional pulses are final. Never feed them into a new pulse.
+      final live = group.reversed.where((row) => !pending || row['internalized_at'] == null);
+      double? intensity;
+      double? valence;
+      final ids = <String>[];
+      for (final row in live) {
+        final i = (row['intensity'] as num).toDouble();
+        final v = (row['valence'] as num).toDouble();
+        intensity = intensity == null ? i : (intensity * .75 + i * .35).clamp(0.0, 1.0).toDouble();
+        valence = valence == null ? v : (valence * .75 + v * .35).clamp(-1.0, 1.0).toDouble();
+        ids.add(row['id'] as String);
+      }
+      return (event: RelationshipEvent.fromDb({...group.first,
+        'intensity': intensity, 'valence': valence}), ids: ids);
+    }).toList();
+  }
+
   Future<List<RelationshipEvent>> recentRelationshipEvents({int limit = 12}) async {
-    final db = await database;
-    final rows = await db.query(
-      'relationship_events',
-      where: TurnContextSource.relationship,
-      orderBy: 'created_at DESC',
-      limit: limit,
-    );
-    return rows.map(RelationshipEvent.fromDb).toList();
+    final groups = await _relationshipGroups(await database, limit: limit);
+    return groups.map((g) => g.event).toList();
   }
 
   Future<List<RelationshipEvent>> relationshipEventsBetween(
@@ -17527,36 +17564,34 @@ class AppDatabase {
     DateTime end, {
     int limit = 24,
   }) async {
-    final db = await database;
-    final rows = await db.query(
-      'relationship_events',
-      where: 'created_at >= ? AND created_at < ? AND ${TurnContextSource.relationship}',
-      whereArgs: [start.millisecondsSinceEpoch, end.millisecondsSinceEpoch],
-      orderBy: 'created_at DESC',
-      limit: limit.clamp(1, 80).toInt(),
-    );
-    return rows.map(RelationshipEvent.fromDb).toList();
+    final groups = await _relationshipGroups(await database,
+        limit: limit.clamp(1, 80).toInt(), filter: 'created_at >= ? AND created_at < ?',
+        args: [start.millisecondsSinceEpoch, end.millisecondsSinceEpoch]);
+    return groups.map((g) => g.event).toList();
   }
 
   Future<List<RelationshipEvent>> pendingRelationshipEvents({int limit = 16}) async {
-    final db = await database;
-    final rows = await db.query(
-      'relationship_events',
-      where: 'internalized_at IS NULL AND ${TurnContextSource.relationship}',
-      orderBy: 'created_at ASC',
-      limit: limit,
-    );
-    return rows.map(RelationshipEvent.fromDb).toList();
+    final groups = await _relationshipGroups(await database, limit: limit, pending: true);
+    return groups.map((g) => g.event).toList();
+  }
+
+  static Future<void> _markRelationshipGroup(DatabaseExecutor tx, List<String> ids, int at) async {
+    for (final id in ids) {
+      final changed = await tx.update('relationship_events',
+          {'internalized_at': at}, where: 'id = ? AND internalized_at IS NULL', whereArgs: [id]);
+      if (changed != 1) throw StateError('relationship_assimilation_ownership_lost');
+    }
   }
 
   Future<void> markRelationshipEventInternalized(String id, {DateTime? at}) async {
     final db = await database;
-    await db.update(
-      'relationship_events',
-      {'internalized_at': (at ?? DateTime.now()).millisecondsSinceEpoch},
-      where: 'id = ?',
-      whereArgs: [id],
-    );
+    await db.transaction((tx) async {
+      final groups = await _relationshipGroups(tx, limit: 1, pending: true,
+          filter: 'id = ?', args: [id]);
+      if (groups.isNotEmpty) {
+        await _markRelationshipGroup(tx, groups.single.ids, (at ?? DateTime.now()).millisecondsSinceEpoch);
+      }
+    });
   }
 
   /// Exactly-once relationship assimilation. Desire changes, the durable
@@ -17575,14 +17610,10 @@ class AppDatabase {
     final db = await database;
     return db.transaction<bool>((txn) async {
       if (workFence != null && !await workFence.matches(txn)) return false;
-      final rows = await txn.query(
-        'relationship_events',
-        where: 'id = ? AND internalized_at IS NULL AND ${TurnContextSource.relationship}',
-        whereArgs: [event.id],
-        limit: 1,
-      );
-      if (rows.isEmpty) return false;
-      final currentEvent = RelationshipEvent.fromDb(rows.first);
+      final groups = await _relationshipGroups(txn, limit: 1, pending: true,
+          filter: 'id = ?', args: [event.id]);
+      if (groups.isEmpty) return false;
+      final currentEvent = groups.single.event;
       // Pulses belong to the exact pending event snapshot, not a later reinforcement.
       if (currentEvent.kind != event.kind || currentEvent.summary != event.summary ||
           currentEvent.intensity != event.intensity || currentEvent.valence != event.valence ||
@@ -17698,15 +17729,7 @@ class AppDatabase {
         );
       }
 
-      final changed = await txn.update(
-        'relationship_events',
-        {'internalized_at': nowMs},
-        where: 'id = ? AND internalized_at IS NULL',
-        whereArgs: [currentEvent.id],
-      );
-      if (changed != 1) {
-        throw StateError('relationship_assimilation_ownership_lost');
-      }
+      await _markRelationshipGroup(txn, groups.single.ids, nowMs);
       return true;
     });
   }
@@ -19957,104 +19980,74 @@ class AppDatabase {
     List<String> boundaries = const [],
     String continuityNote = '',
     String? sourceMessageId,
+    TurnContextSource? turnSource,
   }) async {
-    if ((await getSetting('session_tracking_enabled')) == '0' && action != 'end') return;
+    if (!const {'open', 'update', 'end'}.contains(action)) return;
     const kinds = {'roleplay', 'intimacy', 'roleplay_intimacy'};
     if (!kinds.contains(kind)) kind = 'roleplay';
     final db = await database;
-    final now = DateTime.now().millisecondsSinceEpoch;
     await db.transaction((txn) async {
-      final active = await txn.query(
-        'interaction_sessions',
-        where: 'status = ?',
-        whereArgs: ['active'],
-        orderBy: 'updated_at DESC',
-        limit: 1,
-      );
+      if (action != 'end' &&
+          await BrainWorkFence.value(txn, 'session_tracking_enabled') == '0') return;
+      // The proposed change came from this exact pair. Once committed it
+      // belongs to the user's instruction, not to the generated wording.
+      if (turnSource != null && (sourceMessageId != turnSource.user.id ||
+          !await turnSource.current(txn))) return;
+      final owner = sourceMessageId?.isNotEmpty == true ? sourceMessageId : null;
+      int? revision;
+      if (owner != null) {
+        final rows = await txn.query('messages', columns: ['source_revision', 'created_at'],
+            where: "id=? AND role='user'", whereArgs: [owner]);
+        if (rows.isEmpty) return;
+        final reset = int.tryParse(await BrainWorkFence.value(txn, 'conversation_context_reset_at'));
+        if (reset != null && (rows.single['created_at'] as int) < reset) return;
+        revision = rows.single['source_revision'] as int;
+      }
+      final active = (await txn.query('interaction_sessions',
+          where: "status='active'", orderBy: 'updated_at DESC', limit: 1)).firstOrNull;
+      // Manually activated role cards own their own continuity. A delayed
+      // ordinary extraction cannot take over a subsequently activated card.
+      if (owner != null && active != null && active['source_reference_document_id'] != '') return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final opening = action == 'open' &&
+          (owner == null || active == null || active['source_message_id'] != owner);
+      if ((opening || action == 'end') && active != null) {
+        await txn.update('interaction_sessions',
+            {'status': 'ended', 'updated_at': now, 'ended_at': now},
+            where: 'id=?', whereArgs: [active['id']]);
+      }
       if (action == 'end') {
-        if (active.isNotEmpty) {
-          await txn.update(
-            'interaction_sessions',
-            {'status': 'ended', 'updated_at': now, 'ended_at': now},
-            where: 'id = ?',
-            whereArgs: [active.first['id']],
-          );
-        }
+        // A deliberate exit is final, even if its message is later withdrawn.
+        await InteractionSessionUndo.clear(txn);
         return;
       }
-      if (action != 'open' && action != 'update') return;
-
-      if (action == 'open') {
-        if (active.isNotEmpty &&
-            sourceMessageId != null &&
-            sourceMessageId.isNotEmpty &&
-            active.first['source_message_id'] == sourceMessageId) {
-          final current = InteractionSession.fromDb(active.first);
-          await txn.update(
-            'interaction_sessions',
-            {
-              'kind': kind,
-              'title': title.trim().isEmpty ? current.title : title.trim(),
-              'premise': premise.trim().isEmpty ? current.premise : premise.trim(),
-              'boundaries_json': boundaries.isEmpty
-                  ? jsonEncode(current.boundaries)
-                  : jsonEncode(boundaries.map((e) => e.trim()).where((e) => e.isNotEmpty).take(16).toList()),
-              'continuity_note': continuityNote.trim().isEmpty
-                  ? current.continuityNote
-                  : continuityNote.trim(),
-              'updated_at': now,
-            },
-            where: 'id = ?',
-            whereArgs: [current.id],
-          );
-          return;
-        }
-        if (active.isNotEmpty) {
-          await txn.update(
-            'interaction_sessions',
-            {'status': 'ended', 'updated_at': now, 'ended_at': now},
-            where: 'id = ?',
-            whereArgs: [active.first['id']],
-          );
-        }
-        final normalizedTitle = title.trim().isEmpty
-            ? (kind == 'roleplay' ? '临时角色扮演' : '亲密互动')
-            : title.trim();
+      if (!opening && active == null) return;
+      final id = opening ? _uuid.v4() : active!['id'] as String;
+      final changes = <String, Object?>{
+        'kind': kind,
+        if (opening || title.trim().isNotEmpty)
+          'title': title.trim().isNotEmpty ? title.trim() :
+              (kind == 'roleplay' ? '临时角色扮演' : '亲密互动'),
+        if (opening || premise.trim().isNotEmpty) 'premise': premise.trim(),
+        if (opening || boundaries.isNotEmpty)
+          'boundaries_json': jsonEncode(boundaries.map((e) => e.trim())
+              .where((e) => e.isNotEmpty).take(16).toList()),
+        if (opening || continuityNote.trim().isNotEmpty) 'continuity_note': continuityNote.trim(),
+        'source_message_id': owner,
+        'updated_at': now,
+      };
+      if (opening) {
         await txn.insert('interaction_sessions', {
-          'id': _uuid.v4(),
-          'kind': kind,
-          'title': normalizedTitle,
-          'status': 'active',
-          'premise': premise.trim(),
-          'boundaries_json': jsonEncode(boundaries.map((e) => e.trim()).where((e) => e.isNotEmpty).take(16).toList()),
-          'continuity_note': continuityNote.trim(),
-          'source_message_id': sourceMessageId,
-          'started_at': now,
-          'updated_at': now,
-          'ended_at': null,
+          ...changes, 'id': id, 'status': 'active', 'started_at': now,
         });
-        return;
+      } else {
+        await txn.update('interaction_sessions', changes, where: 'id=?', whereArgs: [id]);
       }
-
-      if (active.isEmpty) return;
-      final current = InteractionSession.fromDb(active.first);
-      await txn.update(
-        'interaction_sessions',
-        {
-          'kind': kind,
-          'title': title.trim().isEmpty ? current.title : title.trim(),
-          'premise': premise.trim().isEmpty ? current.premise : premise.trim(),
-          'boundaries_json': boundaries.isEmpty
-              ? jsonEncode(current.boundaries)
-              : jsonEncode(boundaries.map((e) => e.trim()).where((e) => e.isNotEmpty).take(16).toList()),
-          'continuity_note': continuityNote.trim().isEmpty
-              ? current.continuityNote
-              : continuityNote.trim(),
-          'updated_at': now,
-        },
-        where: 'id = ?',
-        whereArgs: [current.id],
-      );
+      if (owner == null || revision == null) {
+        await InteractionSessionUndo.clear(txn);
+      } else {
+        await InteractionSessionUndo.record(txn, id, owner, revision, active);
+      }
     });
   }
 

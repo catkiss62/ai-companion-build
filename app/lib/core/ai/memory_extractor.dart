@@ -323,8 +323,10 @@ class MemoryExtractor {
         originalTimeSources[material.message.role] = material.source.toJson();
       }
     }
-    final personalText=QqContextEvidence.personalText(user.promptContent);
-    final usedQqReference=personalText!=user.promptContent ||
+    // promptContent may contain OCR, a sticker description and even an
+    // apparent QQ transcript. Only the separate, typed caption is a speaker.
+    final personalText = QqContextEvidence.personalText(user.content);
+    final usedQqReference = personalText != user.content ||
         await QqContextEvidence.usedBy(await db.database,assistant.id,assistant.sourceRevision);
     // The user-facing toggle controls durable memory extraction, not the
     // Desire response loop. The latter must keep working even when the user
@@ -517,6 +519,7 @@ ${CedarGameArrangementStore.instruction}
 6. thoughts 也尽量给稳定 topic_key。使用具体问题或经历的主题，不用presence:phone_activity等感知来源作对话问题的主题。已解决主题只有相关新信息形成新疑问时才用revised明确说明变化；continued不重开已回答问题。若它来自某个未完成话题，复用该话题的 topic_key。念头正文必须反映本轮后的最新理解：用户已回答的问题不能继续写成尚未讨论或没有答案。喜欢回味一个共同经历不等于还有待解问题。游戏中不同问题使用各自稳定子主题，不把同一游戏的所有新进展反复强化为最早那个谜题。已有问题被回答时关闭对应 thread；若出现新问题，写清新问题及已知结论。每个thought附continuity：continued表示同一个具体未解意图得到新证据；revised表示理解/目标已经变化或只是回味；resolved表示原疑问已经得到回答。不能因同属一个游戏就使用continued。
 7. desire_pulses 只是这一轮尚未被其他结构表达的轻微、瞬时变化。普通聊天本身不默认增加 attachment；如果同一变化已经写进 relationship_events，不要再用 desire_pulses 重复计算。单轴建议 -0.02 到 0.02，全部轴绝对值之和不要超过 0.05。
 8. memory 必须区分 semantic：current_fact / inference / shared_experience。
+   - user_profile / preference 的当前事实（含新增、强化、修订）都要填 user_evidence_quote，逐字连续摘录本轮用户本人说明或确认该事实的原话。分清说话者和陈述对象。图片、表情包及图内文字可帮助理解，只能用用户亲写的附言作证。转述、角色台词、作品内容或 AI 猜测不能单独证明本人事实或相处偏好。
    - current_fact：用户直接说明、明确更新，或已经有足够证据支持的当前事实/当前偏好/稳定 AI Self。
    - inference：只是推测、可能、暂时观察到但不能确认的倾向。inference 永远不能覆盖 current_fact。
    - shared_experience：双方真实发生过、值得长期保留的共同经历；kind=shared_experience 时必须用这个 semantic。
@@ -590,7 +593,7 @@ thread action：open / update / resolve / dismiss。update/resolve/dismiss 必�
 必须输出严格 JSON，例如：
 {
   "game_arrangements":[],
-  "memories":[{"kind":"user_profile","semantic":"current_fact","action":"replace","revision_kind":"change","target_id":"已有记忆ID或空字符串","subject_key":"user.device_evening","topic_key":"user.device_evening","actor":"user","relation":"uses","object":"user.device.android_tablet","owner":"user","temporal_scope":"stable","fact_state":"stable","attention_state":"closed","recall_policy":"contextual","spontaneous_salience":0.0,"content":"用户通常晚上会换到自己的安卓平板继续聊天","user_evidence_quote":"用户本轮原话中的逐字证据；未使用 knowledge 时可留空","importance":0.72,"confidence":0.93,"tags":["设备","习惯"],"recall_aliases":[]}],
+  "memories":[{"kind":"user_profile","semantic":"current_fact","action":"replace","revision_kind":"change","target_id":"已有记忆ID或空字符串","subject_key":"user.device_evening","topic_key":"user.device_evening","actor":"user","relation":"uses","object":"user.device.android_tablet","owner":"user","temporal_scope":"stable","fact_state":"stable","attention_state":"closed","recall_policy":"contextual","spontaneous_salience":0.0,"content":"用户通常晚上会换到自己的安卓平板继续聊天","user_evidence_quote":"用户本轮亲写的逐字证据，个人事实及偏好必填","importance":0.72,"confidence":0.93,"tags":["设备","习惯"],"recall_aliases":[]}],
   "thoughts":[{"drive":"attachment","topic_key":"user.return_tonight","text":"你刚才主动回来继续和我聊了","strength":0.28,"continuity":"revised"}],
   "threads":[{"action":"open","thread_id":"","topic_key":"user.return_tonight","title":"等用户今晚回来","detail":"用户说晚些时候会回来继续聊","importance":0.66}],
   "relationship_events":[{"kind":"promise","topic_key":"user.return_tonight","summary":"用户说晚些时候会回来继续聊天","intensity":0.55,"valence":0.35}],
@@ -691,7 +694,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       final permitForWrite = automaticPermit;
       // A quoted completion or refusal is not the owner's answer. For a
       // mixed turn resolve only on independent explicit owner evidence.
-      final ownerOnly = personalText != user.promptContent;
+      final ownerOnly = personalText != user.content;
       final proactiveOutcome = await _parseProactiveOutcome(
         proactiveFeedback,
         ownerOnly ? null : result['proactive_followup'],
@@ -753,7 +756,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           requireTimeSources: result.containsKey('_local_memory_time_sources_v1'),
           sourceContextJson: result['_local_memory_source_context_v1'] as String? ??
               MemorySourceContext.capture(user, assistant),
-          userText: personalText,
+          userText: user.content,
           knowledgeReferenceActive:
               worldBookContext.knowledgeSources.isNotEmpty || usedQqReference,
           externalQqReference:usedQqReference,
@@ -780,7 +783,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           await _applyRelationshipEvents(result['relationship_events'], user.id, turnSource, personalText);
         }
         await _guardPostTurnJob(job);
-        await _applySessionUpdate(result['session_update'], user.id);
+        await _applySessionUpdate(result['session_update'], turnSource);
         await _guardPostTurnJob(job);
         if ((await db.getSetting('personality_learning_enabled')) != '0') {
           await _applyPersonalityLearningSignals(
@@ -910,7 +913,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
     required String endpoint,
     required PostTurnJob? job,
   }) async {
-    final personalText = QqContextEvidence.personalText(user.promptContent);
+    final personalText = QqContextEvidence.personalText(user.content);
     if (personalText.trim().isEmpty) return;
     final rawSignals = extractionResult['learning_signals'];
     if (rawSignals is! List) return;
@@ -931,6 +934,14 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
     final signals = rawSignals.take(3).toList(growable: false);
     for (var signalIndex = 0; signalIndex < signals.length; signalIndex += 1) {
       final raw = signals[signalIndex];
+      final quote = raw is Map ? raw['evidence_quote'] : null;
+      if (quote is! String || !user.content.contains(quote.trim()) ||
+          !_personalQuote(personalText, quote.trim())) {
+        rejected++;
+        const reason = PersonalityLearningRejectionReason.invalidQuote;
+        rejectionReasons[reason] = (rejectionReasons[reason] ?? 0) + 1;
+        continue;
+      }
       var parsed = PersonalityLearningProposal.parseDetailed(
         raw: raw,
         userText: personalText,
@@ -1484,6 +1495,22 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     );
   }
 
+  // A quotation on its own cannot attest to the speaker's profile. Keep a
+  // genuine surrounding statement (e.g. 我喜欢「小城夏天」) and allow an
+  // independent confirmation even when the same words also occur in a quote.
+  static final _quotations = RegExp(
+    r'([：:]\s*)?(?:“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*")|^[ \t]*>[^\n]*',
+    multiLine: true,
+  );
+
+  static bool _personalQuote(String text, String quote) {
+    if (quote.runes.length < 2 || !text.contains(quote)) return false;
+    final spans = _quotations.allMatches(text).toList();
+    return quote.allMatches(text).any((match) => !spans.any((span) =>
+        match.start < span.end && match.end > span.start &&
+        (span[1] != null || match.start >= span.start || match.end < span.end)));
+  }
+
   Future<void> applyMemoryProposals(
     Object? rawMemories,
     String sourceMessageId, {
@@ -1502,6 +1529,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     String specialStyleKey = '',
   }) async {
     if (rawMemories is! List) return;
+    final personalText = QqContextEvidence.personalText(userText);
     final timeSources = localTimeSources is Map ? localTimeSources : const {};
     final userSource = QualifiedConversationSource.fromJson(timeSources['user']);
     final assistantSource = QualifiedConversationSource.fromJson(timeSources['assistant']);
@@ -1568,9 +1596,10 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         rejected++;
         continue;
       }
+      final rawQuote = item['user_evidence_quote'];
+      var quote = rawQuote is String ? rawQuote.trim() : '';
       if (knowledgeReferenceActive || externalQqReference || videoCorrectionQuote.isNotEmpty) {
-        final quote = (item['user_evidence_quote'] as String? ?? '').trim();
-        if (quote.isEmpty || !QqContextEvidence.personalText(userText).contains(quote) ||
+        if (quote.isEmpty || !personalText.contains(quote) || !userText.contains(quote) ||
             (videoCorrectionQuote.isNotEmpty &&
                 (quote.contains(videoCorrectionQuote) || videoCorrectionQuote.contains(quote)))) {
           rejected++;
@@ -1580,7 +1609,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       if ((item['subject_key'] as String? ?? '').startsWith('game_plan.')) { rejected++; continue; }
       final proposedKind = item['kind'] as String?;
       if(externalQqReference && (!const {'user_profile','preference'}.contains(proposedKind) ||
-        (item['user_evidence_quote'] as String? ?? '').trim().length<4)) {rejected++;continue;}
+        quote.length<4)) {rejected++;continue;}
       final proposedContent = item['content'] as String?;
       final style = PersonalityCatalog.special(specialStyleKey);
       final hasSpecialStyle = style.key.isNotEmpty;
@@ -1603,14 +1632,14 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         final cancelled = item['fact_state'] == 'cancelled' ||
             MemoryLifecyclePolicy.isExplicitCancellation(content);
         if (completed || cancelled) {
-          final done = MemoryLifecyclePolicy.isExplicitCompletion(userText);
-          final cancelledByUser = MemoryLifecyclePolicy.isExplicitCancellation(userText);
-          if (MemoryLifecyclePolicy.blocksInferredClosure(userText) || _stopFollowup(userText) ||
+          final done = MemoryLifecyclePolicy.isExplicitCompletion(personalText);
+          final cancelledByUser = MemoryLifecyclePolicy.isExplicitCancellation(personalText);
+          if (MemoryLifecyclePolicy.blocksInferredClosure(personalText) || _stopFollowup(personalText) ||
               (completed && cancelledByUser) || (cancelled && done) ||
               (proactiveReply && !(done || cancelledByUser)) ||
-              ((done || cancelledByUser) && (_bareAnswer(userText) ||
+              ((done || cancelledByUser) && (_bareAnswer(personalText) ||
                   !MemoryRetrievalPolicy.hasDirectTextEvidence(
-                      _objectText(userText), _objectText(content))))) {
+                      _objectText(personalText), _objectText(content))))) {
             rejected++;
             continue;
           }
@@ -1676,6 +1705,19 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         missingSnapshots++;
         continue;
       }
+      final personal = kind == 'user_profile' || kind == 'preference';
+      // Older extraction results may omit the quote. Only a literal whole
+      // statement can supply it, never a substring of a negation or retelling.
+      if (personal && !revision && quote.isEmpty && userText.trim() ==
+          content.trim().replaceFirst(RegExp(r'^用户'), '我')) {
+        quote = userText.trim();
+      }
+      final userBasis = personal && userText.contains(quote) &&
+          _personalQuote(personalText, quote);
+      if (personal && !userBasis && (semantic != 'inference' || quote.isNotEmpty)) {
+        rejected++;
+        continue;
+      }
       final accepted = await db.insertMemory(
         kind: kind,
         content: content,
@@ -1700,13 +1742,11 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         targetMemoryId: targetId == null || targetId.isEmpty ? null : targetId,
         expectedTarget: snapshots[targetId],
         revisionKind: item['revision_kind'] as String? ?? '',
-        userEvidenceQuote: item['user_evidence_quote'] as String? ?? '',
+        userEvidenceQuote: quote,
         sourceUserMessageId: userMessageId,
         sourceAssistantMessageId: sourceMessageId,
         sourceContextJson: jsonEncode({...MemorySourceContext.decode(sourceContextJson),
-          'dependency': const {'user_profile','preference'}.contains(kind) &&
-              (item['user_evidence_quote'] as String? ?? '').length >= 2 &&
-              userText.contains(item['user_evidence_quote'] as String) ? 'user_basis' :
+          'dependency': userBasis ? 'user_basis' :
               kind == 'ai_self' ? 'assistant_basis' : 'joint_basis'}),
         sourceObservedAt: !timeKnown ? null : kind == 'ai_self'
             ? assistantSource!.stamp.observedAt
@@ -1901,13 +1941,8 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     }
   }
 
-  Future<void> _applySessionUpdate(Object? raw, String sourceMessageId) async {
+  Future<void> _applySessionUpdate(Object? raw, TurnContextSource source) async {
     if (raw is! Map) return;
-    final resetAt = await db.conversationContextResetAt();
-    if (resetAt != null) {
-      final source = await db.messageById(sourceMessageId);
-      if (source != null && source.createdAt.isBefore(resetAt)) return;
-    }
     final item = raw.cast<String, dynamic>();
     final action = item['action'] as String? ?? 'none';
     if (action == 'none') return;
@@ -1925,7 +1960,8 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       premise: item['premise'] as String? ?? '',
       boundaries: boundaries,
       continuityNote: item['continuity_note'] as String? ?? '',
-      sourceMessageId: sourceMessageId,
+      sourceMessageId: source.user.id,
+      turnSource: source,
     );
   }
 
