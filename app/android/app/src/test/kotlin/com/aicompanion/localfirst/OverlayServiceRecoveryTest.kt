@@ -296,11 +296,14 @@ class OverlayServiceRecoveryTest {
             block(service, channel, button)
         } finally { cleanup(service); activity.pause().stop().destroy() }
     }
-    private fun rows(range: IntRange) = range.map { n ->
-        mapOf("id" to "m$n", "role" to "assistant", "content" to "text $n",
-            "created_at" to n + 100L, "attachments" to if (n == 2)
-                listOf(mapOf("id" to "image", "kind" to "image", "thumbnail_path" to "photo.png"))
-                else emptyList())
+    private fun rows(range: IntRange): List<Map<String, Any>> = range.map { n ->
+        val attachments: List<Map<String, String>> = if (n == 2) {
+            listOf(mapOf("id" to "image", "kind" to "image", "thumbnail_path" to "photo.png"))
+        } else emptyList()
+        mapOf<String, Any>(
+            "id" to "m$n", "role" to "assistant", "content" to "text $n",
+            "created_at" to n + 100L, "attachments" to attachments,
+        )
     }
 
     @Test fun olderPageSurvivesStreamingAndCompletionUntilExplicitFollow() = withHistory { service, channel, _ ->
