@@ -60,7 +60,8 @@ for token in [
     "Future<bool> syncExternalMessages()",
     "await db.blockingGenerationJob()",
     "await db.recentGenerationInterruptions(limit: 20)",
-    "await _incrementOverlayUnread()",
+    "await _incrementOverlayUnread(projectedAssistant.id)",
+    "await android.incrementMessageUnread(messageId)",
     "_externalReplyJobId ?? incompleteReplyJobId",
     "class ChatTimelineItem",
 ]:
@@ -91,15 +92,18 @@ overlay = read(
 )
 for token in [
     "val sharedSending = map[\"sending\"] == true",
-    "setComposerGenerationState(sending = sharedSending)",
+    "val composerSending = sharedSending || overlaySubmitCommandPending",
+    "setComposerGenerationState(sending = composerSending)",
     "NativeAttachment(",
     "BitmapFactory.decodeFile(",
     "attachment.thumbnailPath",
     "message.role == \"system_notice\"",
     "formatDateSeparator(message.createdAt)",
     "AlphaAnimation(0.52f, 1f)",
-    "if (ok && chatExpanded) setUnread(0)",
+    "if (follow) acknowledgeOverlayTail()",
+    'if (CompanionNotification.acknowledgePresented(this, visible, null, "overlay_chat_opened")) setUnread(0)',
 ]:
     assert token in overlay, token
+assert "if (ok && chatExpanded) setUnread(0)" not in overlay
 
 print("v0.35.9 shared conversation runtime validation passed")

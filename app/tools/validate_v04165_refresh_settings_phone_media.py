@@ -68,10 +68,26 @@ def main() -> None:
     require(chat_controller, "regenerateLatestReply", "restartLatestCompletedReply")
     require(
         immersive_repo,
-        "removeLatestAssistantForRegeneration",
+        "await _canReplace(txn, roomId, source, replacingAssistantId)",
+        "saved['replaces'] != replacingAssistantId",
         "summarized_message_count",
     )
-    require(immersive_controller, "regenerateLatestReply", "latestAssistantMessageId")
+    require(
+        immersive_controller,
+        "regenerateLatestReply", "latestAssistantMessageId",
+        "await repository.canRegenerate(source, assistant.id)",
+        "_replacingAssistantId = assistant.id",
+        "replacingAssistantId: _replacingAssistantId",
+    )
+    # Do not destroy the old answer before its replacement is ready.
+    assert "removeLatestAssistantForRegeneration" not in immersive_controller
+    checked = immersive_repo.index("await _requireReplySource(txn, roomId, sourceUser, replacingAssistantId)")
+    commit = immersive_repo[checked:immersive_repo.index("}, workFence: workFence);", checked)]
+    assert commit.index("await _removeArt(txn, roomId, replacingAssistantId)") < commit.index(
+        "await txn.delete('immersive_messages'"
+    ) < commit.index("if (removed != 1)") < commit.index(
+        "await txn.insert('immersive_messages'"
+    ) < commit.rindex("cancellation?.throwIfCancelled()")
 
     presentation = read("lib/core/presentation/generation_presentation_policy.dart")
     overlay_dart = read("lib/core/platform/background_chat_command_server.dart")

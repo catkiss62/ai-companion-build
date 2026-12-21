@@ -65,7 +65,13 @@ immersive_send = immersive[
     )
 ]
 assert "_followLatest = true;" in immersive_send
-assert "await controller.send(text);" in immersive_send
+accepted = immersive_send.index("await controller.send(text, onAccepted:")
+assert "input.clear()" not in immersive_send[:accepted]
+assert "revision == _inputRevision && input.text == original" in immersive_send[accepted:]
+assert "input.clear()" in immersive_send[accepted:]
+controller = read("lib/core/immersive/immersive_room_controller.dart")
+submit = controller[controller.index("Future<void> _send("):]
+assert submit.index("await repository.addMessage(") < submit.index("onAccepted?.call()")
 assert "_scheduleFollowLatest();" in immersive
 
 overlay = read(
@@ -77,13 +83,17 @@ overlay_send = overlay[
     )
 ]
 assert "loadedMessages.add(optimistic)" in overlay_send
-assert "scrollChatToBottom()" in overlay_send
+assert overlay_send.index("loadedMessages.add(optimistic)") < overlay_send.index("followLatestMessages()")
+follow = overlay[overlay.index("private fun followLatestMessages()"):]
+follow = follow[:follow.index("private fun", 1)]
+assert follow.index("setTailFollowing(true)") < follow.index("scrollChatToBottom()")
 tts_poll = overlay[
     overlay.index("private fun pollTtsState") : overlay.index(
         "private fun applyGenerationSnapshot"
     )
 ]
 assert "scrollChatToBottom()" not in tts_poll
+assert "followLatestMessages()" not in tts_poll
 
 settings = read("lib/features/settings/settings_category_pages.dart")
 cache = read("lib/features/settings/media_cache_page.dart")
