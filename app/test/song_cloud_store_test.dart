@@ -26,6 +26,7 @@ class _Server extends http.BaseClient {
   bool collision = false, private = true, corrupt = false, paginate = false;
   String? redirect;
   int? denied;
+  Map<String, String> denialHeaders = const {};
   List<int>? received;
 
   @override
@@ -39,7 +40,10 @@ class _Server extends http.BaseClient {
     http.StreamedResponse binary() => http.StreamedResponse(
       Stream.value(corrupt ? _bytes.reversed.toList() : _bytes), 200,
     );
-    if (denied != null) return reply(denied!, {'privateDetail': _token});
+    if (denied != null) {
+      return http.StreamedResponse(Stream.value(utf8.encode(_token)), denied!,
+          headers: denialHeaders);
+    }
     if (uri.host == 'release-assets.githubusercontent.com') return binary();
     if (uri.host == 'uploads.github.com') {
       received = body;
@@ -176,6 +180,24 @@ void main() {
     await expectLater(store.download(_sha, output), throwsA(isA<SongCloudFailure>()));
     expect(await output.exists(), isFalse);
     expect(server.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  test('connection hints distinguish repository selection, permissions and rate limits', () async {
+    for (final (status, hint) in [
+      (404, 'little-whale-songs'), (403, 'Contents'), (429, '请求频率'),
+      (401, 'Token 无效'),
+    ]) {
+      server.denied = status;
+      await expectLater(store.check(), throwsA(isA<SongCloudFailure>()
+          .having((e) => e.message, 'hint', contains(hint))
+          .having((e) => e.message, 'private', isNot(contains(_token)))));
+    }
+    server.denied = 403;
+    for (final headers in [{'x-ratelimit-remaining': '0'}, {'retry-after': '60'}]) {
+      server.denialHeaders = headers;
+      await expectLater(store.check(), throwsA(isA<SongCloudFailure>()
+          .having((e) => e.message, 'rate limit', contains('请求频率'))));
+    }
   });
 
   test('private guard fails closed and remote errors never expose secrets', () async {

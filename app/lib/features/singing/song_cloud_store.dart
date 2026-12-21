@@ -55,7 +55,6 @@ class SongCloudStore {
     '云端歌曲不完整或校验不一致，未覆盖任何文件',
     invalidRecording: true,
   );
-  static const _permission = SongCloudFailure('请检查 Token 对歌曲仓库的访问权限及 GitHub 额度');
   static const _network = SongCloudFailure('连接 GitHub 失败，请检查网络或 VPN');
   final String _token;
   final http.Client _client;
@@ -110,9 +109,20 @@ class SongCloudStore {
     );
   }
 
-  Never _fail(int status) {
+  Never _fail(http.StreamedResponse response) {
+    final status = response.statusCode;
     if (status == 401) throw const SongCloudFailure('GitHub Token 无效或已过期');
-    if (status == 403 || status == 404 || status == 429) throw _permission;
+    if (status == 429 || (status == 403 &&
+        (response.headers['x-ratelimit-remaining'] == '0' ||
+         response.headers.containsKey('retry-after')))) {
+      throw const SongCloudFailure('GitHub 暂时限制了请求频率，请稍后再试');
+    }
+    if (status == 404) {
+      throw const SongCloudFailure('找不到歌曲仓库或资源（404），请确认 Token 已授权 little-whale-songs');
+    }
+    if (status == 403) {
+      throw const SongCloudFailure('GitHub 拒绝访问（403），请检查歌曲仓库的 Contents 读写权限或稍后重试');
+    }
     if (status >= 500) throw _network;
     throw const SongCloudFailure('GitHub 未接受请求，请检查歌曲仓库和 Token 权限');
   }
@@ -134,7 +144,7 @@ class SongCloudStore {
     if (status != 200 && status != 201) {
       await response.stream.timeout(_wait).drain<void>();
       if (allow.contains(status)) return null;
-      _fail(status);
+      _fail(response);
     }
     return jsonDecode(await response.stream.timeout(_wait).transform(utf8.decoder).join());
   }
@@ -264,7 +274,7 @@ class SongCloudStore {
     if (response.statusCode != 200) {
       await response.stream.timeout(_wait).drain<void>();
       if (response.statusCode == 404) throw _missing;
-      _fail(response.statusCode);
+      _fail(response);
     }
     return response;
   }
