@@ -449,7 +449,13 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
         ),
       );
       if (send == false) {
-        await draft.finish('retired');
+        if (!await draft.finish('retired') && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('未能确认丢弃，请重新核对。')));
+        }
+      } else if (send == null && edited.trim().isNotEmpty && edited.trim() != draft.text) {
+        if (!await draft.keep(controller.db, edited) && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('未能保存这次编辑，请重新核对。')));
+        }
       } else if (send == true && mounted && edited.trim().isNotEmpty) {
         if (!await draft.send(controller, edited) && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本次未发送，请核对通知回复。')));

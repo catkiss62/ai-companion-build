@@ -143,6 +143,7 @@ object CompanionNotification {
         ))
     }
 
+    @Synchronized
     fun postMessage(
         context: Context,
         title: String,
@@ -336,6 +337,7 @@ object CompanionNotification {
     }
 
     // The banner may have been replaced while input was queued or retrying.
+    @Synchronized
     internal fun acknowledgeReply(context: Context, target: NotificationReplyTarget): Boolean {
         val visible = context.getSharedPreferences(DIAGNOSTIC_PREFS, Context.MODE_PRIVATE)
             .getString(VISIBLE_REPLY_SCOPE, null)
@@ -344,6 +346,7 @@ object CompanionNotification {
         return true
     }
 
+    @Synchronized
     fun acknowledgeMessages(context: Context, reason: String) {
         context.getSystemService(NotificationManager::class.java)
             .cancel(CONVERSATION_NOTIFICATION_ID)

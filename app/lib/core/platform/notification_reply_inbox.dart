@@ -24,12 +24,17 @@ class NotificationDraft {
     return false;
   }
 
+  Future<bool> keep(AppDatabase db, String edited) async {
+    final value = edited.trim();
+    if (value.isEmpty || !await stillPending(db)) return false;
+    return finish('manual', edited: value);
+  }
+
   Future<bool> send(ChatController chat, String edited) async {
     final text = edited.trim();
-    if (text.isEmpty || !await stillPending(chat.db)) return false;
     // Disarm automatic delivery before submitting. Process death here leaves
     // a recoverable draft. Death after commit is reconciled by the same ID.
-    if (!await finish('manual', edited: text)) return false;
+    if (!await keep(chat.db, text)) return false;
     final accepted = await BackgroundChatCommandServer.submitTurn(
         chat, text, id, notificationTarget: target);
     if (accepted) await finish('accepted');

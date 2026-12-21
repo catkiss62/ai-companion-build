@@ -41,29 +41,43 @@ abstract final class QqCollectionRequest {
   static final _swap = RegExp(r'^换(?:成)?(?:这张|这个|第[一二三四五六七八1-8]张)(?:吧|啦|啊)?$');
   static final _separator = RegExp(r'[，,。；;！!]+');
 
-  static String? change(Map<String,Object?> row) {
-    final text = _outer(row)?.replaceFirst(RegExp(r'[。！!]+$'), '');
+  static String? change(Map<String,Object?> row) => _change(_outer(row));
+
+  static String? _change(String? clause) {
+    final text = clause?.replaceFirst(RegExp(r'[。！!]+$'), '');
     if (text == null) return null;
     return _cancel.hasMatch(text) || _swap.hasMatch(text) ? text : null;
   }
 
-  static String? comment(Map<String,Object?> row) {
+  static String? comment(Map<String,Object?> row) => _commands(row).lastOrNull;
+
+  static List<String> _commands(Map<String,Object?> row) {
     final text = _outer(row);
-    if (text == null) return null;
+    if (text == null) return const [];
     final command = _command(text);
-    if (command == null) return null;
+    if (command == null) return const [];
     final clauses = command.split(_separator).where((s) => s.isNotEmpty).toList();
     if (clauses.length > 1) {
-      if (_cancel.hasMatch(clauses.last)) return '$text，取消收藏';
-      // An explicit positive ordinal after an excluded ordinal selects just
-      // that image. Do not guess for two positive, ambiguous ordinals.
+      final revision = _change(clauses.last);
+      if (revision != null) {
+        if (_cancel.hasMatch(revision)) return ['$text，取消收藏'];
+        // An ordinal replacement must follow an actual request. A standalone
+        // “换第二张吧” or a change of avatar cannot authorize a collection.
+        if (clauses.length == 2 && revision.contains('第') &&
+            !blocked(clauses.first) && _command(clauses.first) != null) {
+          return [clauses.first, revision];
+        }
+      }
+      // Preserve both decisions. Cancelling the selected image later must
+      // never make the explicitly excluded one an autonomous candidate.
       if (clauses.length == 2 && blocked(clauses.first) &&
           clauses.first.contains('第') && clauses.last.contains('第') &&
           !blocked(clauses.last) && !_other.hasMatch(text)) {
-        return _command(clauses.last) ?? text;
+        final positive = _command(clauses.last);
+        if (positive != null) return [clauses.first, positive];
       }
     }
-    return command;
+    return [command];
   }
 
   static String? _command(String text) {
@@ -134,46 +148,47 @@ class QqCollectionPlan {
     for (final row in rows) {
       final sender = row['sender'] as String;
       final change = sender == requester ? QqCollectionRequest.change(row) : null;
-      final text = change ?? QqCollectionRequest.comment(row);
-      if (text == null) continue;
-      final linked = review.hasPictureContext(row,now,reset);
-      final deny = change == null ? QqCollectionRequest.blocked(text) : !change.startsWith('换');
-      if (change == null && !QqCollectionRequest.pictureTopic(text,linked:linked) &&
-          !(deny && (linked || requester == sender))) continue;
+      final commands = change == null ? QqCollectionRequest._commands(row) : [change];
+      for (final text in commands) {
+        final linked = review.hasPictureContext(row,now,reset);
+        final deny = change == null ? QqCollectionRequest.blocked(text) : !change.startsWith('换');
+        if (change == null && !QqCollectionRequest.pictureTopic(text,linked:linked) &&
+            !(deny && (linked || requester == sender))) continue;
 
-      final meta = QqMessageMaterial.fromRow(row);
-      final attached = meta.imageOrigins.isNotEmpty || meta.kind == 'quote' ||
-          meta.reference.isNotEmpty || (row['reply_to'] as String? ?? '').isNotEmpty;
-      final selection = deny && requester == sender && !attached && !text.contains('第')
-          ? target : review.collectionTarget(row,text,now,reset);
-      if (deny) {
-        // A bystander's “还是别存了” cannot revoke another member's request.
-        if (requester != null && requester != sender && !attached &&
-            selection?.source.row['sender'] != sender) continue;
-        vetoed = true;
-        if (selection != null) {
-          _excluded.add((selection.source.row['seq'] as int,selection.ordinal));
-        } else if (meta.imageOrigins.isNotEmpty) {
-          _excludedRows.add(row['seq'] as int);
+        final meta = QqMessageMaterial.fromRow(row);
+        final attached = meta.imageOrigins.isNotEmpty || meta.kind == 'quote' ||
+            meta.reference.isNotEmpty || (row['reply_to'] as String? ?? '').isNotEmpty;
+        final selection = deny && requester == sender && !attached && !text.contains('第')
+            ? target : review.collectionTarget(row,text,now,reset);
+        if (deny) {
+          // A bystander's “还是别存了” cannot revoke another member's request.
+          if (requester != null && requester != sender && !attached &&
+              selection?.source.row['sender'] != sender) continue;
+          vetoed = true;
+          if (selection != null) {
+            _excluded.add((selection.source.row['seq'] as int,selection.ordinal));
+          } else if (meta.imageOrigins.isNotEmpty) {
+            _excludedRows.add(row['seq'] as int);
+          } else {
+            // A vague veto covers the speaker's preceding pictures only.
+            _excludedRows.addAll(rows.where((prior) => prior['sender'] == sender &&
+                (prior['seq'] as int) < (row['seq'] as int)).map((prior) => prior['seq'] as int));
+          }
+          final chosen = target;
+          if ((requester == sender || chosen?.source.row['sender'] == sender) &&
+              (chosen == null || _blocked(chosen))) {
+            requester = null;
+            target = null;
+          }
         } else {
-          // A vague veto covers the speaker's preceding pictures only.
-          _excludedRows.addAll(rows.where((prior) => prior['sender'] == sender &&
-              (prior['seq'] as int) < (row['seq'] as int)).map((prior) => prior['seq'] as int));
+          final previous = target;
+          if (requester == sender && previous != null && previous != selection) {
+            // A later cancellation of the replacement cannot revive this one.
+            _excluded.add((previous.source.row['seq'] as int,previous.ordinal));
+          }
+          requester = sender;
+          target = selection != null && !_blocked(selection) ? selection : null;
         }
-        final chosen = target;
-        if ((requester == sender || chosen?.source.row['sender'] == sender) &&
-            (chosen == null || _blocked(chosen))) {
-          requester = null;
-          target = null;
-        }
-      } else {
-        final previous = target;
-        if (requester == sender && previous != null && previous != selection) {
-          // A later cancellation of the replacement cannot revive this one.
-          _excluded.add((previous.source.row['seq'] as int,previous.ordinal));
-        }
-        requester = sender;
-        target = selection != null && !_blocked(selection) ? selection : null;
       }
     }
   }

@@ -36,13 +36,17 @@ internal class InlineReplyStore(context: Context) {
 
     fun nextOverlay() = read().firstOrNull { it.route == PendingInlineReply.Route.OVERLAY }
 
-    fun needsMain() = read().any { it.route != PendingInlineReply.Route.OVERLAY }
+    private fun canDrainOverlay() = OverlayBubbleService.running &&
+        OverlayBubbleService.backgroundBrainReady && CompanionRuntimeState.isOverlayUserEnabled(app)
 
-    // A stopped service cannot drain its queue. Commit the transfer *before*
+    fun needsMain(overlayReady: Boolean = canDrainOverlay()) =
+        read().any { !overlayReady || it.route != PendingInlineReply.Route.OVERLAY }
+
+    // A stopped or unready service cannot drain its queue. Commit the transfer *before*
     // returning any text to Flutter, even if the overlay starts again later.
-    fun forMain(overlayRunning: Boolean): List<Map<String, Any>> {
+    fun forMain(overlayReady: Boolean = canDrainOverlay()): List<Map<String, Any>> {
         val rows = read()
-        val owned = if (overlayRunning) rows.filter { it.route != PendingInlineReply.Route.OVERLAY }
+        val owned = if (overlayReady) rows.filter { it.route != PendingInlineReply.Route.OVERLAY }
         else rows.map {
             if (it.route == PendingInlineReply.Route.OVERLAY) it.copy(route = PendingInlineReply.Route.MAIN) else it
         }.also { if (it != rows) write(it) }

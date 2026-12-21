@@ -40,6 +40,7 @@ jobs:
         working-directory: app
         run: >-
           flutter test --timeout 150s --reporter expanded
+          test/fishbowl_photo_question_v590_test.dart test/lens_memory_test.dart test/qq_scope_v610_test.dart
           test/r08_images_test.dart test/r08_work_test.dart
           test/companion_album_image_binding_test.dart test/message_attachment_test.dart
           test/r07_island_authority_test.dart test/r07_island_receipt_test.dart test/r07_island_trip_test.dart
@@ -64,10 +65,10 @@ jobs:
           test/shared_video_notes_test.dart test/video_review_v042295_test.dart test/shared_video_task_test.dart
           test/vision_reliability_v611_test.dart test/video_storyboard_read_test.dart test/video_visual_review_test.dart
           test/video_dialogue_test.dart test/shared_video_followup_test.dart test/video_share_recovery_test.dart
-          test/lens_session_test.dart test/lens_memory_test.dart test/lens_controls_test.dart test/chat_image_send_dialog_test.dart
+          test/lens_session_test.dart test/lens_controls_test.dart test/chat_image_send_dialog_test.dart
           test/image_vision_test.dart test/first_channel_vision_plan_test.dart test/vision_web_output_budget_test.dart
           test/lifecycle_v610_test.dart test/proactive_outcome_v610_test.dart test/post_turn_suspension_v610_test.dart
-          test/revision_undo_v610_test.dart test/thread_undo_v610_test.dart test/qq_scope_v610_test.dart
+          test/revision_undo_v610_test.dart test/thread_undo_v610_test.dart
           test/memory_lifecycle_policy_test.dart test/thread_closure_v592_test.dart test/proactive_feedback_v10_test.dart
           test/saved_history_v609_test.dart test/memory_votes_v609_test.dart test/turn_context_v609_test.dart
           test/conversation_history_v042126_test.dart
@@ -178,7 +179,7 @@ jobs:
           test/fishbowl_dsh_scheduling_test.dart test/fishbowl_media_delivery_a_test.dart
           test/fishbowl_reports_v568_test.dart test/fishbowl_appointments_v588_test.dart
           test/fishbowl_trip_history_v593_test.dart test/fishbowl_result_sync_a_test.dart
-          test/fishbowl_photo_question_v590_test.dart test/fishbowl_photo_selection_v574_test.dart
+          test/fishbowl_photo_selection_v574_test.dart
           test/fishbowl_photo_recovery_v573_test.dart test/fishbowl_photo_vision_v590_test.dart
           test/backup_restore_summary_v591_test.dart
           test/fishbowl_ui_v567_test.dart test/fishbowl_chat_continuity_a_test.dart

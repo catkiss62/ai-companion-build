@@ -137,6 +137,8 @@ class OverlayNotificationReplyTest {
         val store = InlineReplyStore(app)
         val active = PendingInlineReply(reply, text, target)
         store.enqueue(active)
+        assertFalse(store.needsMain(true))
+        assertTrue(store.needsMain(false))
         assertTrue(store.forMain(true).isEmpty())
         assertFalse(store.finishMain(reply, scope, "retired", null))
         assertEquals(active.arguments() + ("manual" to false), store.forMain(false).single())

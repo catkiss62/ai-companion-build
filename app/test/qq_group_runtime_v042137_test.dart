@@ -250,7 +250,8 @@ void main(){
     for (final text in ['存','帮我存图','存一下吧','把这张表情存起来','小鲸鱼存表情包','存第二张','存他刚发的图','第一张有点糊，存第二张']) {
       expect(QqCollectionRequest.comment({'content':text}), isNotNull,reason:text);
     }
-    for (final text in ['你存了吗','我存图了','我去存钱','这是存档','怎么存表情','如果你存图就会看到']) {
+    for (final text in ['你存了吗','我存图了','我去存钱','这是存档','怎么存表情','如果你存图就会看到',
+        '换第二张吧','第一张有点糊，换第二张吧']) {
       expect(QqCollectionRequest.comment({'content':text}), isNull,reason:text);
     }
     for (final text in ['我已经存了500块钱','我已经存了30万','快递收了','我已存档','银行卡里存了五千元']) {
@@ -374,10 +375,16 @@ void main(){
     'private veto','private untagged','private autonomous','private request','private duplicate',
     'private revoked','private stale claim','inline cancel','followup cancel','explicit cancel',
     'swap image','swap missing','other cancels','other swaps','positive ordinal','mixed ordinals',
+    'mixed ordinals cancel','mixed ordinals cancel with third',
+    'inline ordinal swap','inline ordinal swap cancel','unrelated ordinal change',
     'unrelated autonomous','late cancel','late bystander',
   ]) {
     test('R08 QQ collection binds receipt to the requested image: $scenario',() async {
       const one='https://fixture.test/one.png',two='https://fixture.test/two.gif';
+      const three='https://fixture.test/three.png';
+      final third=base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4/58BiBggFAA70gf5zW9MuAAAAABJRU5ErkJggg==');
+      final withThird=scenario=='mixed ordinals cancel with third';
+      if (withThird) vision.originals[three]=third;
       const tag='<qq_collect>{"candidate":"c1","caption":"小猫抱头，表示头疼"}</qq_collect>';
       final png=base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==');
       final gif=base64Decode('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7');
@@ -390,7 +397,7 @@ void main(){
       Future<void> receive(String id,String text,{bool other=false,List<String> images=const []}) async {
         final msg=event(id,text,group:group,sender:!group?'owner':other?'other':'sender',mention:group && id=='a');
         if (images.isNotEmpty) msg['attachments']=[
-          for (final url in images) {'content_type':url==one?'image/png':'image/gif','url':url},
+          for (final url in images) {'content_type':url==two?'image/gif':'image/png','url':url},
         ];
         await runtime.accept(msg,group:group);
       }
@@ -399,15 +406,18 @@ void main(){
         'private untagged' || 'private autonomous' || 'private stale claim' => '看看这张图',
         'inline cancel' => '存一下这张表情包，算了',
         'positive ordinal' => '只存第二张',
-        'mixed ordinals' => '别存第一张，存第二张',
+        'mixed ordinals' || 'mixed ordinals cancel' || 'mixed ordinals cancel with third' => '别存第一张，存第二张',
+        'inline ordinal swap' || 'inline ordinal swap cancel' => '存第一张，换第二张吧',
+        'unrelated ordinal change' => '存第一张，换第二张做头像',
         _ => '存一下这张表情包',
       };
       final album = scenario.contains('ordinal');
-      await receive('a',text,images:[one,if (album) two]);
+      await receive('a',text,images:[one,if (album) two,if (withThird) three]);
       final swap = scenario=='swap image' || scenario=='other swaps';
       if (swap || scenario=='swap missing') {
         await receive('b','换这张吧',other:scenario=='other swaps',images:[if (swap) two]);
-      } else if (scenario=='other cancels' || scenario=='followup cancel' || scenario=='explicit cancel') {
+      } else if (scenario=='other cancels' || scenario=='followup cancel' || scenario=='explicit cancel' ||
+          scenario.startsWith('mixed ordinals cancel') || scenario=='inline ordinal swap cancel') {
         await receive('b',scenario=='explicit cancel'?'还是别存了':'算了',other:scenario=='other cancels');
       } else if (scenario=='unrelated autonomous') {
         await receive('b','看看我这张',other:true,images:[two]);
@@ -427,11 +437,13 @@ void main(){
       await runtime.process(group?cid():cid('owner',false));
       final saved=await storage.sources();
       final storedPng=const {'private autonomous','private request','private duplicate',
-        'other cancels','other swaps','late bystander'}.contains(scenario);
-      final storedGif=album || scenario=='swap image' || scenario=='unrelated autonomous';
+        'other cancels','other swaps','late bystander','unrelated ordinal change'}.contains(scenario);
+      final storedGif=scenario=='positive ordinal' || scenario=='mixed ordinals' ||
+          scenario=='inline ordinal swap' || scenario=='swap image' || scenario=='unrelated autonomous';
       expect(saved.keys,[
         if (storedPng) 'memes/${sha256.convert(png)}.png',
         if (storedGif) 'memes/${sha256.convert(gif)}.gif',
+        if (withThird) 'memes/${sha256.convert(third)}.png',
       ],reason:statuses.toString());
       if (scenario=='private duplicate') expect(saved.values.single['source_id'],'existing');
       final confirmed=storedPng && scenario!='private duplicate' ||
@@ -442,7 +454,7 @@ void main(){
       } else {
         expect(api.sent.single['text'],confirmed?claim:correction);
       }
-      expect(vision.calls,album || swap || scenario=='unrelated autonomous'?2:1);
+      expect(vision.calls,withThird?3:album || swap || scenario=='unrelated autonomous'?2:1);
     });
   }
   test('shared displayed page belongs to the group but each delivery uses its real requester',()async{

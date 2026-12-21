@@ -223,6 +223,11 @@ void main() {
           expect(await db.messageById(id), isNull);
           return;
         }
+        if (mode == 'manual') {
+          expect(await drafts.single.keep(db, '稍后继续'), isTrue);
+          expect((await collect()).single.text, '稍后继续');
+          expect(await db.messageById(id), isNull);
+        }
         if (mode == 'busy') {
           expect(await drafts.single.send(chat, '编辑后'), isFalse);
           expect((await collect()).single.text, '编辑后');

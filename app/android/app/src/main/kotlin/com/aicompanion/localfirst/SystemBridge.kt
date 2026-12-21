@@ -154,7 +154,7 @@ class SystemBridge(
                 "isImmersiveChatPageVisible" ->
                     result.success(CompanionRuntimeState.immersiveChatPageVisible)
                 "pendingNotificationReplies" -> {
-                    InlineReplyStore.run(activity, { forMain(OverlayBubbleService.running) }) { pending ->
+                    InlineReplyStore.run(activity, { forMain() }) { pending ->
                         if (pending.isSuccess) result.success(pending.getOrNull())
                         else result.error("reply_read_failed", "暂时无法读取待处理的通知回复。", null)
                     }
