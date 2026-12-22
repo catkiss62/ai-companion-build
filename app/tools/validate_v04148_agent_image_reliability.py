@@ -86,7 +86,14 @@ for phrase in ("查手机", "存起来", "任意安全图片"):
     assert phrase in planner
 assert "userTurnModelCallable" in registry and "allowedForCurrentText" in planner
 assert "latestUserText: user.content" in durable
-assert "_isGenericAlbumImageRequest" in runner
+# R15 moved the generic-vs-specific decision into the paged album reader.
+reader = read("lib/core/phone/companion_album_agent_reader.dart")
+policy = read("lib/core/phone/companion_album_search_policy.dart")
+assert "AgentToolPlanner.bindImageWrite" in runner
+assert ".selectForSend(normalized" in runner
+assert "CompanionAlbumSearchPolicy.unrestricted(query)" in reader
+assert "_subject(text).isEmpty" in policy
+assert "forSend: true" in reader and "details.every(evidence.contains)" in policy
 assert "take(6)" in runner
 assert "(传|贴)" in guard
 

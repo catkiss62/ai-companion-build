@@ -112,7 +112,22 @@ void main() {
       final page=jsonDecode(await QqArchiveReader(sql).render(original)) as Map;
       expect((page['images'] as List).map((i)=>i['number']),[1,2]);
       expect((page['materials'] as List).single['image_ordinals'],[2]);
-      expect((await store.images(seq)).map((i)=>i['ordinal']),[0,1]);
+      final images = await store.images(seq);
+      expect(images.map((i)=>i['ordinal']),[0,1]);
+      final observation = QqVisionObservationData.encode({
+        'summary':'截图', 'visible_text':'${'字' * 3000}终点蓝钟路',
+        'uncertainty':'门牌模糊', 'text_complete':false,
+      });
+      await store.observation(fence,images.first['id'] as String,'viewed',observation,'fixture');
+      final context = await QqArchiveReader(sql).groupContext(cid, through:seq,
+          imageQuestions:{(seq,0):'最后一行是什么路？'});
+      expect(context,contains('终点蓝钟路'));
+      expect(context,contains('门牌模糊'));
+      expect((await store.images(seq)).first['description'],observation);
+      final night = QqVisionReview.reviewInput(observation,'',limit:1000);
+      expect(night.length,lessThanOrEqualTo(1000));
+      expect(night,contains('终点蓝钟路'));
+      expect(night,contains('门牌模糊'));
     } finally {await db.closeForTesting();}
   });
   for (final scenario in ['length','content_filter','typed_length','typed_filter','timeout']) {

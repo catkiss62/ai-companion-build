@@ -150,6 +150,17 @@ class QwenVisionClient {
     albumPreferenceHint: albumPreferenceHint, requestedSubject: requestedSubject,
   );
 
+  /// Reading a selected document or an album image has a distinct output
+  /// contract. Keep visible text and uncertainty within the same 1800 budget.
+  Future<QwenVisionObservation> readDocumentBytes({
+    required String apiKey,
+    required String endpoint,
+    required String model,
+    required Uint8List imageBytes,
+    required String caption,
+  }) => _observeBytes(apiKey: apiKey, endpoint: endpoint, model: model,
+      imageBytes: imageBytes, caption: caption, document: true);
+
   /// Explicit work-only mode; ordinary observation/album contracts stay intact.
   Future<QwenVisionObservation> reviewWorkBytes({
     required String apiKey,
@@ -170,6 +181,7 @@ class QwenVisionClient {
     String albumPreferenceHint = '',
     String requestedSubject = '',
     bool creativeReview = false,
+    bool document = false,
   }) async {
     if (requiresApiKey && apiKey.trim().isEmpty) {
       throw const QwenVisionException(
@@ -255,7 +267,9 @@ class QwenVisionClient {
         _extractError(response.body),
       );
     }
-    final root = jsonDecode(response.body) as Map<String, dynamic>;
+    // JSON APIs send UTF-8. http.Response.body can fall back to Latin-1
+    // when a gateway omits Content-Type, corrupting non-ASCII observations.
+    final root = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
     final choices = root['choices'] as List?;
     if (choices == null || choices.isEmpty) {
       throw const FormatException('千问视觉返回中没有 choices');
@@ -314,9 +328,8 @@ class QwenVisionClient {
       sceneSummary: chatImage ? _clipRunes(summary,1800) : null,
       summary: chatImage ? _chatText(parsed,summary,detailed) : qqObservation && !creativeReview && !assessForAlbum
           ? QqVisionObservationData.encode(parsed)
-          : !creativeReview && !assessForAlbum && !requestRequired
-              ? VisionExcerpt.reading(parsed, summary, caption)
-              : VisionExcerpt.bounded(summary),
+          : document ? VisionExcerpt.reading(parsed, summary, caption)
+          : summary.length > 1800 ? summary.substring(0, 1800) : summary,
       model: responseModel == null || responseModel.isEmpty
           ? (routedModel.isNotEmpty ? routedModel : model.trim().isEmpty ? defaultModel : model.trim())
           : responseModel,

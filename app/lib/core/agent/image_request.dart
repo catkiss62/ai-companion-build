@@ -32,7 +32,7 @@ class ImageRequest {
       r'不(?:保存|存|收藏)|只发(?:给我)?(?:[，。！,]|$)');
   static final _save = RegExp(r'保存|存下|存进|存到|收藏|收进|存起来|存着|收起来|存一张|存个|存张');
   static final _send = RegExp(
-      r'发(?:送|给我|我|来|张|个|一|图|照|这张|那张|到|下|出来|吧|嘛|一下|[，。！？,!?]|$)|'
+      r'只发|发(?:送|给我|我|来|张|个|一|图|照|这张|那张|到|下|出来|相册|查手机|吧|嘛|一下|[，。！？,!?]|$)|'
       r'给我看|拿给我看|展示|找给我|给我(?:找|搜)');
 
   factory ImageRequest.parse(String raw) {
@@ -49,6 +49,11 @@ class ImageRequest {
     final fromSaved = _reference.hasMatch(text);
     final action = text.replaceAll(_reference, '').replaceAll(_priorSend, '');
     final compact = action.replaceAll(RegExp(r'\s+'), '');
+    // Do not promote a past description to a new command. A fresh request
+    // following that description may still ask for a deliberate resend.
+    final historic = RegExp(r'(?:以前|上次|昨天|之前)[^，,。！!？?；;]{0,15}(?:让我|让你|叫你|请你|帮我|给我|你把)');
+    final again = RegExp(r'(?:再|重新|现在|这次)(?:帮我|给我|请你|麻烦你)?(?:发|找|搜|保存|收藏|存)');
+    if (historic.hasMatch(compact) && !again.hasMatch(compact)) return none;
     final save = !_noSave.hasMatch(compact) && _save.hasMatch(compact);
     final send = !_noSend.hasMatch(compact) && _send.hasMatch(compact);
     if (!send && !save) return none;

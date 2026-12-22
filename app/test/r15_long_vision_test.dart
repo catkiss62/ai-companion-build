@@ -147,7 +147,7 @@ void main() {
     })));
     addTearDown(client.close);
     const question = '观察重点：请读“蓝鲸路”附近的文字';
-    final output = await client.observeBytes(apiKey: 'test', endpoint: 'https://example.invalid',
+    final output = await client.readDocumentBytes(apiKey: 'test', endpoint: 'https://example.invalid',
         model: 'test', imageBytes: Uint8List.fromList([137, 80, 78, 71]), caption: question);
     final value = VisionExcerpt.bounded(output.summary, focus: question);
     for (final text in ['首页', '蓝鲸路', '末行', '小字无法确认', '未确认完整', '省略部分文字']) {

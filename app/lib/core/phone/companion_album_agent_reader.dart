@@ -209,7 +209,7 @@ class CompanionAlbumAgentReader {
         );
       }
       final focus = arguments['focus'] ?? '';
-      final observation = await vision.observeBytes(
+      final observation = await vision.readDocumentBytes(
         // RoutedVisionClient resolves the selected credentials at send time.
         apiKey: '', endpoint: SecureConfig.defaultEndpoint, model: '',
         imageBytes: bytes,

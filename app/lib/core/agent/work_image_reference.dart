@@ -73,7 +73,7 @@ class WorkImageReference {
     final vision = RoutedVisionClient(db:db, secure:config, route:ImageVisionRoute.first,
         firstModel:() async => model, clientFactory:clientFactory, current:() async => !cancel.isCancelled);
     try {
-      final observation = await cancelWithToken(vision.observeBytes(apiKey:'', endpoint:endpoint,
+      final observation = await cancelWithToken(vision.readDocumentBytes(apiKey:'', endpoint:endpoint,
           model:model.apiName, imageBytes:bytes,
           caption:'用户主动为工作任务选择的图片。按任务关注画面和清晰可辨的文字。任务：$goal'), cancel);
       if (observation.inputContentSha256 != digest || observation.summary.trim().isEmpty) {
