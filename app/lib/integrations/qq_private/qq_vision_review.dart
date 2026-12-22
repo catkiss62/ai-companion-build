@@ -1,4 +1,6 @@
 import 'dart:collection';
+import '../../core/ai/qq_vision_observation.dart';
+import '../../core/ai/vision_excerpt.dart';
 import '../../core/qq/qq_mention_targets.dart';
 import '../../core/qq/qq_message_material.dart';
 
@@ -159,9 +161,9 @@ class QqVisionReview {
     final comment = QqMentionTargets.withoutLeadingMentions(
       row['content'] as String,
     ).trim();
-    if (!linked && !_picture.hasMatch(comment)) return '';
+    if (!linked && !_picture.hasMatch(comment) && !_number.hasMatch(comment)) return '';
     if (!_lookAgain.hasMatch(comment) &&
-        !(_detail.hasMatch(comment) && _question.hasMatch(comment)))
+        !((_detail.hasMatch(comment) || _number.hasMatch(comment)) && _question.hasMatch(comment)))
       return '';
     return QqMessageMaterial.bound(
       comment.replaceAll(
@@ -186,6 +188,76 @@ class QqVisionReview {
     final ordinal =
         (int.tryParse(digit) ?? ('一二三四五六七八'.indexOf(digit) + 1)) - 1;
     return ordinal >= 0 && ordinal < count ? ordinal : null;
+  }
+
+  /// Decide which originals fit *before* charging any slots. The caller
+  /// still consumes them in archive order, with the original row/ordinal
+  /// for ownership, sticker collection and echoes. No URL enters this plan.
+  Map<(int, int), String> selectBatch(
+      List<Map<String, Object?>> rows,
+      Map<int, List<int>> available,
+      int now, int resetAt, {
+      (int, int)? followup,
+      String question = '',
+      QqCollectionTarget? collection,
+    }) {
+    const limit = 4;
+    final candidates = <(int, int)>{
+      for (final row in rows)
+        for (final ordinal in available[row['seq']] ?? const <int>[])
+          (row['seq'] as int, ordinal),
+    };
+    final selected = <(int, int), String>{};
+    if (candidates.isEmpty) return selected;
+    // A separate reread of a previous batch also costs one slot.
+    final slots = followup != null && !candidates.contains(followup) ? limit - 1 : limit;
+    void reserve((int, int) key, String focus) {
+      if (candidates.contains(key) && selected.length < slots) {
+        selected.putIfAbsent(key, () => focus);
+      }
+    }
+    if (followup != null) reserve(followup, question);
+    final mentioned = <(int, int)>[];
+    final directed = <(int, int), String>{};
+    for (final row in rows.reversed) {
+      final seq = row['seq'] as int;
+      final material = QqMessageMaterial.fromRow(row);
+      final attached = material.imageOrigins.length;
+      final inline = attached > 0;
+      final prompt = inline ? questionFor(row, linked: true) : followupQuestion(row);
+      final quote = material.kind == 'quote' || (row['reply_to'] as String? ?? '').isNotEmpty;
+      if (!inline && !quote && prompt.isEmpty) continue;
+      final source = inline ? null : resolve(row, now, resetAt);
+      if (!inline && source == null) continue;
+      final sourceSeq = inline ? seq : source!.row['seq'] as int;
+      final count = inline ? attached : source!.urls.length;
+      final comment = row['content'] as String;
+      final index = ordinalFor(comment, count);
+      if (index == null) {
+        if (!_number.hasMatch(comment) && (row['mentioned'] == 1 || prompt.isNotEmpty || quote)) {
+          for (final ordinal in available[sourceSeq] ?? const <int>[]) {
+            mentioned.add((sourceSeq, ordinal));
+          }
+        }
+        continue;
+      }
+      final key = (sourceSeq, index);
+      if (row['mentioned'] == 1 && (prompt.isNotEmpty || _number.hasMatch(comment))) {
+        reserve(key, prompt);
+      } else if (prompt.isNotEmpty || quote || _number.hasMatch(comment)) {
+        directed.putIfAbsent(key, () => prompt);
+      } else if (row['mentioned'] == 1) {
+        mentioned.add(key);
+      }
+    }
+    if (collection != null) {
+      final key = (collection.source.row['seq'] as int, collection.ordinal);
+      reserve(key, directed[key] ?? '');
+    }
+    directed.forEach(reserve);
+    for (final key in mentioned) { reserve(key, ''); }
+    for (final key in candidates) { reserve(key, ''); }
+    return selected;
   }
 
   void remember(Map<String, Object?> row, List<String> urls, int now, {required bool group}) {
@@ -266,7 +338,38 @@ class QqVisionReview {
     if (!_observations.containsKey(key) && _observations.length >= 16) {
       _observations.remove(_observations.keys.first);
     }
-    _observations[key] = QqMessageMaterial.bound(text, 1600);
+    // Cache complete typed observations, never a prefix of JSON.
+    if (text.length <= QqVisionObservationData.maxStored) {
+      _observations[key] = text;
+    }
+  }
+
+  /// A reread is a bounded display, not the cache format. Preserve the
+  /// uncertainty and make any excerpt explicit even if the model read it all.
+  static String reviewInput(String stored, String question, {int limit = 1600}) {
+    assert(limit >= 1000);
+    final full = QqVisionObservationData.display(stored);
+    if (full.length <= limit) return full;
+    final fields = QqVisionObservationData.decode(stored);
+    if (fields == null) return VisionExcerpt.bounded(full, limit: limit, focus: question);
+    String field(String key, int length) =>
+        QqMessageMaterial.excerpt(fields[key] is String ? fields[key] as String : '', length);
+    final prefix = [
+      field('frames', 80), field('summary', limit ~/ 10), field('key_text', limit ~/ 10),
+      if (field('uncertainty', 310).isNotEmpty) '不确定处：${field('uncertainty', 310)}',
+      if (fields['text_complete'] != true || fields['bounded'] == true) '部分内容未确认完整，请以原图为准',
+      '本轮仅展示节选。图中文字：',
+    ].where((s) => s.isNotEmpty).join('\n');
+    final text = field('visible_text', QqVisionObservationData.maxStored);
+    final room = limit - prefix.length - 1;
+    if (text.length <= room) return '$prefix\n$text';
+    // The shared projection keeps the opening, a quoted phrase or middle
+    // and the actual ending. Preserve an explicitly requested line as well.
+    final line = int.tryParse(RegExp(r'第\s*(\d{1,4})\s*行').firstMatch(question)?[1] ?? '');
+    final lines = line == null ? const <String>[] : text.split('\n');
+    final focus = line != null && line > 0 && line <= lines.length
+        ? '提问相关行：${QqMessageMaterial.excerpt(lines[line-1], limit ~/ 8)}\n' : '';
+    return '$prefix\n$focus${VisionExcerpt.bounded(text, limit: room-focus.length, focus: question)}';
   }
 
   void clear() {

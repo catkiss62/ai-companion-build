@@ -133,7 +133,7 @@ class _IllustrationSettingsPageState extends State<IllustrationSettingsPage> wit
     } on IllustrationFailure catch (error) {
       category = switch (error.code) {
         'authorization' || 'timeout' || 'network' => error.code,
-        'quota' => 'quota_exhausted',
+        'payment_required' || 'quota' => 'quota_exhausted',
         'configuration' => 'missing_key',
         'invalid_image' => 'invalid_response',
         _ when (error.httpStatus ?? 0) >= 500 => 'server_http',

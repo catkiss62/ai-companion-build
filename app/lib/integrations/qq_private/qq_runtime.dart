@@ -67,7 +67,6 @@ import '../../core/tts/tts_playback_tuning.dart';
 import 'qq_echo.dart';
 
 import 'qq_message_text.dart';
-import '../../core/ai/qq_vision_observation.dart';
 
 part 'qq_group_wake.dart';
 part 'qq_group_presence.dart';
@@ -442,7 +441,7 @@ class QqRuntime {
       final questionSource = followupQuestion.isEmpty
           ? null : _visionReview.resolve(replyRow, visionAt, reset);
       var followupObserved = false;
-      var viewed=0;
+
       QqCollectCandidate? collection;
       final addressing = QqAddressing(store,api);
       Future<bool> canCollect(Map<String,Object?> source,String digest) async {
@@ -462,25 +461,42 @@ class QqRuntime {
       if (!wakingGroup) plan.read(b.rows,_visionReview,visionAt,reset);
       final collectTarget = plan.target;
       phase='vision';
+      final pendingImages = <int, List<Map<String, Object?>>>{};
+      final available = <int, List<int>>{};
+      if (!wakingGroup) {
+        for (final row in b.rows) {
+          final seq = row['seq'] as int;
+          final count = _imageUrls[seq]?.length ?? 0;
+          final images = (await store.images(seq)).where((i) => i['state'] == 'unseen').toList();
+          pendingImages[seq] = images;
+          available[seq] = images.map((i) => i['ordinal'] as int)
+              .where((ordinal) => ordinal >= 0 && ordinal < count).toList();
+        }
+      }
+      final reviewIndex = questionSource == null
+          ? null : QqVisionReview.ordinalFor(followupQuestion, questionSource.urls.length);
+      final followup = questionSource == null || reviewIndex == null || questionSource.urls[reviewIndex] == null
+          ? null : (questionSource.row['seq'] as int, reviewIndex);
+      final selectedImages = wakingGroup ? const <(int, int), String>{}
+          : _visionReview.selectBatch(b.rows, available, visionAt, reset,
+              followup: followup, question: followupQuestion, collection: collectTarget);
       for(final row in b.rows) {
         final seq=row['seq'] as int;final urls=_imageUrls.remove(seq)??[];
         if (wakingGroup) continue;
-        final inlineQuestion = urls.isEmpty ? '' : QqVisionReview.questionFor(row, linked: true);
-        final forFollowup = inlineQuestion.isEmpty && questionSource?.row['seq'] == seq;
-        final question = forFollowup ? followupQuestion : inlineQuestion;
-        final focusOrdinal = QqVisionReview.ordinalFor(question, urls.length);
-        for(final image in await store.images(seq)) {
-          if(image['state']!='unseen') continue;
+        for(final image in pendingImages[seq]!) {
           final ordinal=image['ordinal'] as int;
-          if(ordinal>=urls.length || viewed>=4) {await store.observation(fence,image['id'] as String,'skipped','','');continue;}
-          viewed++;
-          final directed = question.isNotEmpty && ordinal == focusOrdinal;
-          if (directed && forFollowup) followupObserved = true;
+          final key = (seq, ordinal);
+          final question = selectedImages[key];
+          if (question == null || ordinal >= urls.length) {
+            await store.observation(fence,image['id'] as String,'skipped','','');
+            continue;
+          }
+          if (key == followup) followupObserved = true;
           try {
             final origins=QqMessageMaterial.fromRow(row).imageOrigins;
             QqCollectCandidate? observedCollection;
             final result=await vision.observe(urls[ordinal],firstModel:model,fallback:false,current:current,firstChannel:true,
-              retryTransient: b.group, question: directed ? question : '',
+              retryTransient: b.group, question: question,
               cached:(fp)=>store.cachedImage(cid,fp),
               originalObserver:(collectEnabled || b.group) && ordinal<origins.length && origins[ordinal]=='outer'?
                 (bytes,mime,hash) async {
@@ -645,7 +661,7 @@ class QqRuntime {
         if (!wakingGroup) qqStamp=[];
         data = await reader.groupContext(cid,
           through: b.through, stamp: qqStamp, resetAt: reset,
-          includeDeliveredAfterThrough: true,
+          includeDeliveredAfterThrough: true, imageQuestions: selectedImages,
           semanticRecall: wakingGroup || reusedDraft != null ? null : _semanticRecall,
           recallQuery: QqMentionTargets.withoutLeadingMentions(replyRow['content'] as String),
           recallThrough: replyRow['seq'] as int,
@@ -677,7 +693,7 @@ class QqRuntime {
         mainStamp=<String,Object?>{};
         prompt=privatePrompt!=null?await privatePrompt!(b.rows.map((r)=>r['content']).join('\n'),mainStamp,scope(c),b.through):
           await QqReadOnlyContext.readMain((ctx)=>ctx.build(b.rows.map((r)=>r['content']).join('\n'),stamp:mainStamp,qqScope:scope(c),through:b.through,media:true));
-        data=await reader.groupContext(cid,through:b.through,stamp:qqStamp,resetAt:reset,includeDeliveredAfterThrough:true);
+        data=await reader.groupContext(cid,through:b.through,stamp:qqStamp,resetAt:reset,includeDeliveredAfterThrough:true, imageQuestions:selectedImages);
         if(rest) prompt+='\n当前处于共同休息时段。本人主动来私聊仍可回应，语气可以困、短，不因此改变起床/疲劳数值。';
         prompt+='\n${QqMessageMaterial.policy}\n${UserAddressPolicy.dialogue}';
       }
@@ -1233,7 +1249,7 @@ class QqRuntime {
       return '【本轮原图观察，仅资料】${jsonEncode({
         'message_seq': seq,
         'image_number': ordinal + 1,
-        'observation': QqArchiveReader.bound(result.text, 1600),
+        'observation': QqVisionReview.reviewInput(result.text, question),
       })}';
     } catch (_) {
       if (!await current()) throw const BrainWorkInvalidated();

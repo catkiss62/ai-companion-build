@@ -101,6 +101,7 @@ class IllustrationFailure implements Exception {
     'configuration_changed' => '生图设置已更改，已停止重试',
     'disabled' => '生图已关闭',
     'authorization' => '生图服务鉴权失败，请检查密钥',
+    'payment_required' => '生图服务额度不足，请检查余额',
     'quota' => '生图服务额度不足或触发限流',
     'timeout' => '生图服务超时',
     'invalid_image' => '生图服务未返回可用图片',
@@ -113,7 +114,9 @@ class IllustrationFailure implements Exception {
     _ => '生图服务连接失败，请检查 API',
   };
 
-  bool get requestRejected => const {400, 404, 422}.contains(httpStatus);
+  bool get requestRejected =>
+      code == 'authorization' || code == 'payment_required' ||
+      const {400, 401, 402, 403, 404, 422}.contains(httpStatus);
 }
 
 class IllustrationBytes {
@@ -210,7 +213,10 @@ class IllustrationClient {
     if (response.statusCode == 401 || response.statusCode == 403) {
       throw const IllustrationFailure('authorization');
     }
-    if (response.statusCode == 402 || response.statusCode == 429) {
+    if (response.statusCode == 402) {
+      throw const IllustrationFailure('payment_required');
+    }
+    if (response.statusCode == 429) {
       throw const IllustrationFailure('quota');
     }
     if (response.statusCode != 200) {

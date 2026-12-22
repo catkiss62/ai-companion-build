@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'qq_vision_observation.dart';
+import 'vision_result.dart';
+import 'vision_excerpt.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -66,7 +68,8 @@ class QwenVisionClient {
   final List<Uint8List> detailTiles;
 
   static String _clipRunes(String text, int limit) =>
-      String.fromCharCodes(text.runes.take(limit));
+      text.length <= limit || text.runes.length <= limit
+          ? text : VisionExcerpt.bounded(text, limit: limit);
 
   static String _chatText(Map parsed, String scene, bool detailed) {
     final visible=parsed['visible_text'] is String ? (parsed['visible_text'] as String).trim() : '';
@@ -259,6 +262,8 @@ class QwenVisionClient {
     }
     final choice = (choices.first as Map).cast<String, dynamic>();
     final finishReason = choice['finish_reason']?.toString().trim() ?? '';
+    if (qqObservation && finishReason == 'length') throw VisionIssue.length;
+    if (qqObservation && finishReason == 'content_filter') throw VisionIssue.filtered;
     if (finishReason.isNotEmpty && finishReason != 'stop') {
       throw FormatException('千问视觉输出未完整结束：$finishReason');
     }
@@ -309,7 +314,9 @@ class QwenVisionClient {
       sceneSummary: chatImage ? _clipRunes(summary,1800) : null,
       summary: chatImage ? _chatText(parsed,summary,detailed) : qqObservation && !creativeReview && !assessForAlbum
           ? QqVisionObservationData.encode(parsed)
-          : summary.length > 1800 ? summary.substring(0, 1800) : summary,
+          : !creativeReview && !assessForAlbum && !requestRequired
+              ? VisionExcerpt.reading(parsed, summary, caption)
+              : VisionExcerpt.bounded(summary),
       model: responseModel == null || responseModel.isEmpty
           ? (routedModel.isNotEmpty ? routedModel : model.trim().isEmpty ? defaultModel : model.trim())
           : responseModel,

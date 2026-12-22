@@ -1496,6 +1496,20 @@ void main(){
     expect(vision.calls,3);
     expect(vision.questions.last,'左上角写的什么？');
   });
+  test('R15 a directly addressed fifth image displaces only the fourth ordinary image', () async {
+    handler=(r,b)async=>b['stream']==true?_sse('看到了'):_json(b['max_tokens']==60?{'safe':true}:{'participation':'direct'});
+    for (var i = 1; i <= 4; i++) {
+      await accept('ordinary-$i', '', image:true);
+    }
+    await accept('target', '这张图右下角写着什么？', image:true, mention:true);
+    await runtime.process(cid());
+    for (var i = 1; i <= 3; i++) {
+      expect((await store.images(i)).single['state'], 'viewed');
+    }
+    expect((await store.images(4)).single['state'], 'skipped');
+    expect((await store.images(5)).single['description'], contains('2048'));
+    expect(vision.questions.where((q) => q.isNotEmpty), ['这张图右下角写着什么？']);
+  });
   test('QQ uses the attached picture and question in a single vision request', () async {
     handler=(r,b)async=>b['stream']==true?_sse('看到了'):_json(b['max_tokens']==60?{'safe':true}:{'participation':'direct'});
     await accept('attached-question','这张图右下角写着什么？',image:true,mention:true);

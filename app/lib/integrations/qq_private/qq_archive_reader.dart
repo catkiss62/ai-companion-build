@@ -9,6 +9,7 @@ import 'qq_history_catalog.dart';
 import 'qq_display_names.dart';
 import 'qq_message_text.dart';
 import 'qq_failure.dart';
+import 'qq_vision_review.dart';
 import 'qq_semantic_recall.dart';
 import 'qq_group_recall.dart';
 import 'qq_group_topic.dart';
@@ -170,6 +171,7 @@ class QqArchiveReader {
     int resetAt = 0,
     int? until,
     int? quoteThrough,
+    Map<(int, int), String> imageQuestions = const {},
   }) async {
     final allImages = ownTextOnly
         ? <Map<String, Object?>>[]
@@ -220,6 +222,19 @@ class QqArchiveReader {
         text.codeUnitAt(start) <= 0xdfff)
       start++;
     var take = imageCursor == null ? text.length - start : 0, imageTake = 2200;
+    // A direct question and its picture can arrive in the same batch.
+    // Project only those observations for live dialogue. History readers
+    // retain the exact original string and its independently advancing cursor.
+    String observation(Map<String,Object?> image) {
+      final stored = image['description'] as String;
+      final focus = imageQuestions[(row['seq'] as int, image['ordinal'] as int)];
+      if (imageCursor == null && focus != null && focus.isNotEmpty) {
+        final result = QqVisionReview.reviewInput(stored, focus,
+            limit: imageTake >= 1600 ? 1600 : 1000);
+        return QqMessageMaterial.excerpt(result, imageTake);
+      }
+      return _slice(stored, imageCursor == null ? 0 : imageStart!, imageTake);
+    }
     Map<String, Object?> data() {
       final chunk = imageCursor == null ? _slice(text, start, take) : '';
       final next = start + chunk.length;
@@ -275,7 +290,7 @@ class QqArchiveReader {
                   QqMessageText.project(part['text'] as String),
                   materialTake,
                 ),
-                'image_ordinals': part['image_ordinals'],
+                'image_ordinals': [for (final index in (part['image_ordinals'] as List).cast<int>()) index + 1],
               },
           ],
         if (imageCursor == null &&
@@ -298,7 +313,7 @@ class QqArchiveReader {
           'images': [
             for (final image in images)
               {
-                'number': image['ordinal'],
+                'number': (image['ordinal'] as int) + 1,
                 'attachment_scope':
                     (image['ordinal'] as int) < material.imageOrigins.length
                     ? material.imageOrigins[image['ordinal'] as int]
@@ -306,11 +321,7 @@ class QqArchiveReader {
                 'observation_scope':
                     'image_contents_only; inner speakers/source/time unverified',
                 'observation': image['state'] == 'viewed'
-                    ? _slice(
-                        image['description'] as String,
-                        imageCursor == null ? 0 : imageStart!,
-                        imageTake,
-                      )
+                    ? observation(image)
                     : image['state'] == 'failed'
                     ? QqFailure.visionMessage(image['description'] as String)
                     : '[图片：未查看]',
@@ -359,15 +370,16 @@ class QqArchiveReader {
   /// Retain the newest complete blocks first, then restore chronological order.
   /// Only blocks actually supplied to the model receive provenance stamps.
   Future<({String text,int count,int oldest,bool partial})> projectRows(List<Map<String,Object?>> rows,
-      {required int maxChars,List<Map<String,Object?>>? stamp,bool newestFirst=true,int resetAt=0,int? until,int? quoteThrough}) async {
+      {required int maxChars,List<Map<String,Object?>>? stamp,bool newestFirst=true,int resetAt=0,int? until,int? quoteThrough,
+       Map<(int, int), String> imageQuestions = const {}}) async {
     final ordered=rows.toList()..sort((a,b)=>newestFirst?(b['seq'] as int).compareTo(a['seq'] as int):(a['seq'] as int).compareTo(b['seq'] as int));
     final blocks=<String>[];var remaining=maxChars-320,oldest=0;var partial=false;
     for(final row in ordered) {
       if(remaining<1000) break;
       final evidence=<Map<String,Object?>>[];
-      final full=await render(row,quoteThrough:quoteThrough,resetAt:resetAt,until:until);
+      final full=await render(row,imageQuestions:imageQuestions,quoteThrough:quoteThrough,resetAt:resetAt,until:until);
       if(!newestFirst && blocks.isNotEmpty && full.length+1>remaining) break;
-      final block=full.length+1<=remaining?await render(row,quoteThrough:quoteThrough,resetAt:resetAt,until:until,stamp:evidence):await render(row,quoteThrough:quoteThrough,resetAt:resetAt,until:until,maxChars:remaining-1,stamp:evidence);
+      final block=full.length+1<=remaining?await render(row,imageQuestions:imageQuestions,quoteThrough:quoteThrough,resetAt:resetAt,until:until,stamp:evidence):await render(row,imageQuestions:imageQuestions,quoteThrough:quoteThrough,resetAt:resetAt,until:until,maxChars:remaining-1,stamp:evidence);
       if(block.length+1>remaining) break;
       blocks.add(block);remaining-=block.length+1;stamp?.addAll(evidence);
       oldest=oldest==0?(row['seq'] as int):oldest<(row['seq'] as int)?oldest:row['seq'] as int;
@@ -417,6 +429,7 @@ class QqArchiveReader {
     int maxChars = 24000,
     int resetAt = 0,
     bool includeDeliveredAfterThrough = false,
+    Map<(int, int), String> imageQuestions = const {},
     QqSemanticRecall? semanticRecall,
     String recallQuery = '',
     int? recallThrough,
@@ -515,7 +528,7 @@ class QqArchiveReader {
       }
     }
     final page=await projectRows(rows,maxChars:maxChars-noteChars,stamp:stamp,resetAt:resetAt,
-        quoteThrough:includeDeliveredAfterThrough ? null : through);
+        imageQuestions:imageQuestions,quoteThrough:includeDeliveredAfterThrough ? null : through);
     return [...summaries,page.text].where((s)=>s.isNotEmpty).join('\n');
   }
 

@@ -9,6 +9,15 @@ abstract final class QqVisionObservationData {
     if (value.runes.length <= limit) return value;
     return '${String.fromCharCodes(value.runes.take(limit))}…[未完整展示]';
   }
+  static String _edges(String value, int limit) {
+    if (value.runes.length <= limit) return value;
+    const marker = '…[中段省略]…';
+    if (limit <= marker.length) return String.fromCharCodes(value.runes.take(limit));
+    final runes = value.runes.toList();
+    final head = (limit - marker.length) ~/ 2;
+    final tail = limit - marker.length - head;
+    return '${String.fromCharCodes(runes.take(head))}$marker${String.fromCharCodes(runes.skip(runes.length-tail))}';
+  }
   static Map<String, dynamic>? decode(String value) {
     if (!value.startsWith(prefix)) return null;
     try {
@@ -22,14 +31,14 @@ abstract final class QqVisionObservationData {
     // Older model contracts mix scene and OCR in summary. Preserve that text
     // instead of pretending it is a short scene in the new schema.
     if (!const ['image_types','key_text','visible_text','uncertainty','text_complete'].any(parsed.containsKey)) {
-      return clip(scene, 1800);
+      return _edges(scene, 1800);
     }
     final value = <String, dynamic>{
       'summary': clip(scene, 500),
       'image_types': parsed['image_types'] is List
           ? (parsed['image_types'] as List).where(types.contains).take(7).toList() : <String>[],
       'key_text': clip(keyText, 500),
-      'visible_text': clip(visible, 3500),
+      'visible_text': _edges(visible, 3500),
       'uncertainty': clip(field('uncertainty'), 300),
       'text_complete': parsed['text_complete'] == true && visible.runes.length <= 3500,
       if (parsed['bounded'] == true || scene.runes.length > 500 || keyText.runes.length > 500 || visible.runes.length > 3500)
@@ -42,7 +51,7 @@ abstract final class QqVisionObservationData {
       final candidates = ['visible_text', 'summary', 'key_text', 'uncertainty', 'frames'];
       final key = candidates.reduce((a, b) => (value[a]?.toString().length ?? 0) >= (value[b]?.toString().length ?? 0) ? a : b);
       final text = value[key]?.toString() ?? '';
-      value[key] = String.fromCharCodes(text.runes.take(text.runes.length ~/ 2));
+      value[key] = _edges(text, text.runes.length ~/ 2);
       value['bounded'] = true; value['text_complete'] = false;
     }
     return prefix + jsonEncode(value);

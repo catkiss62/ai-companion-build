@@ -5660,12 +5660,24 @@ class AppDatabase {
     return rows.isEmpty ? null : rows.first['message_id'] as String;
   }
 
-  Future<bool> markAttachmentVisionAnalyzing(String attachmentId, {BrainWorkFence? fence}) async {
+  Future<bool> markAttachmentVisionAnalyzing(String attachmentId, {
+    BrainWorkFence? fence, ChatMessage? expectedMessage,
+    void Function(ConversationSourceStamp)? onClaim,
+  }) async {
     final db = await database;
     final now = DateTime.now().millisecondsSinceEpoch;
     return db.transaction((txn) async {
     if (fence != null && !await fence.matches(txn)) throw const BrainWorkInvalidated();
     await _requireImageTurnAvailable(txn);
+    if (expectedMessage != null) {
+      final source = await ConversationSourceStore.captureMessage(txn, expectedMessage.id);
+      if (source == null || source.role != 'user' ||
+          source.revision != expectedMessage.sourceRevision ||
+          source.contentHash != ConversationSourceStore.messageHash(expectedMessage) ||
+          !expectedMessage.attachments.any((a) => a.id == attachmentId && a.isImage)) {
+        throw const BrainWorkInvalidated();
+      }
+    }
     final changed = await txn.rawUpdate(
       '''
       UPDATE message_attachments
@@ -5683,8 +5695,15 @@ class AppDatabase {
     if (changed == 1) {
       final owners = await txn.query('message_attachments', columns: ['message_id'],
         where: 'id = ?', whereArgs: [attachmentId], limit: 1);
-      if (owners.isNotEmpty) await ConversationSourceStore.sourceChanged(txn,
-        owners.single['message_id'] as String);
+      if (owners.isNotEmpty) {
+        final messageId = owners.single['message_id'] as String;
+        await ConversationSourceStore.sourceChanged(txn, messageId);
+        if (onClaim != null) {
+          final claimed = await ConversationSourceStore.captureMessage(txn, messageId);
+          if (claimed == null) throw const BrainWorkInvalidated();
+          onClaim(claimed);
+        }
+      }
     }
     return changed == 1;
     });
@@ -6386,8 +6405,13 @@ class AppDatabase {
     required String reasoningEffort,
     bool thinking = true,
     BrainWorkFence? visionFence,
+    ConversationSourceStamp? claimedSource,
+    bool queueReply = false,
   }) async {
     final normalized = summary.trim();
+    if (queueReply && (claimedSource == null || visionFence == null)) {
+      throw const BrainWorkInvalidated();
+    }
     if (normalized.isEmpty) {
       throw ArgumentError.value(summary, 'summary', 'must not be empty');
     }
@@ -6413,7 +6437,10 @@ class AppDatabase {
       if (settings['active_brain'] == '0') {
         throw StateError('当前设备不是 Active Brain。');
       }
-      await _requireImageTurnAvailable(txn);
+      // The provider has already finished. Save the valid result independently
+      // of any competing text turn. The durable handoff checks the text lane
+      // again at release. Keep the synchronous DB-only path for atomic callers.
+      if (!queueReply) await _requireImageTurnAvailable(txn);
       final attachmentRows = await txn.rawQuery('''
         SELECT a.message_id, a.vision_status, m.role, m.device_id, m.deep_thinking
         FROM message_attachments a
@@ -6428,7 +6455,8 @@ class AppDatabase {
         throw StateError('图片识别任务已经失效，请刷新后重试。');
       }
       final messageId = attachmentRows.first['message_id'] as String;
-      final deviceId = attachmentRows.first['device_id'] as String?;
+      if (claimedSource != null && (claimedSource.id != messageId ||
+          !await claimedSource.matches(txn))) throw const BrainWorkInvalidated();
       await txn.update(
         'message_attachments',
         {
@@ -6448,44 +6476,109 @@ class AppDatabase {
         whereArgs: [messageId, 'image', MessageAttachment.visionCompletedStatus], limit: 1);
       await ConversationSourceStore.sourceChanged(txn, messageId);
       if (remaining.isNotEmpty) return;
-      await txn.update(
-        'messages',
-        {'expects_reply': 1},
-        where: 'id = ?',
-        whereArgs: [messageId],
-      );
-      await ConversationSourceStore.sourceChanged(txn, messageId);
-      final firstChannelEffort = await BrainWorkFence.value(txn, 'deepseek_reasoning_effort');
-      final finalChannelEffort = await BrainWorkFence.value(txn, 'reasoning_effort');
-      await txn.insert('settings', {'key': 'generation_final_effort_v1:$jobId',
-        'value': finalChannelEffort.isEmpty ? reasoningEffort : finalChannelEffort},
-        conflictAlgorithm: ConflictAlgorithm.replace);
-      await txn.insert('generation_jobs', {
-        'id': jobId,
-        'user_message_id': messageId,
-        'assistant_message_id': assistantMessageId,
-        'status': 'pending',
-        'attempts': 0,
-        'model': model,
-        'reasoning_effort': firstChannelEffort.isEmpty ? reasoningEffort : firstChannelEffort,
-        'thinking': thinking ? 1 : 0,
-        'deep_thinking': attachmentRows.first['deep_thinking'] ?? 0,
-        'partial_reasoning': '',
-        'partial_content': '',
-        'form_context_json': '',
-        'run_token': '',
-        'device_id': deviceId,
-        'created_at': now,
-        'started_at': null,
-        'updated_at': now,
-        'completed_at': null,
-        'last_checkpoint_at': null,
-        'next_retry_at': null,
-        'last_error': '',
-        'resume_reason': '',
-      });
+      if (queueReply) {
+        final stamp = await ConversationSourceStore.captureMessage(txn, messageId);
+        if (stamp == null) throw const BrainWorkInvalidated();
+        await txn.insert('settings', {
+          'key': '$_imageReplyPrefix$messageId',
+          'value': _imageReplyProof(visionFence!, stamp),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        return;
+      }
+      await _insertImageGeneration(txn, attachmentRows.first, jobId: jobId,
+          messageId: messageId, assistantMessageId: assistantMessageId, model: model,
+          reasoningEffort: reasoningEffort, thinking: thinking, now: now);
     });
-    return await generationJobById(jobId);
+    return queueReply ? null : await generationJobById(jobId);
+  }
+
+  static const _imageReplyPrefix = 'image_reply_ready_v1:';
+
+  // Persist no prompt, credentials or lease token. A restored copy or an
+  // edited/replaced message must never release an older paid observation.
+  static String _imageReplyProof(BrainWorkFence fence, ConversationSourceStamp source) =>
+      sha256.convert(utf8.encode(jsonEncode([
+        fence.identity, source.id, source.revision, source.contentHash,
+      ]))).toString();
+
+  Future<String?> readyImageReplyId() async {
+    final rows = await (await database).query('settings', columns: ['key'],
+        where: 'key GLOB ?', whereArgs: const ['${_imageReplyPrefix}*'],
+        orderBy: 'rowid ASC', limit: 1);
+    return rows.isEmpty ? null : (rows.single['key'] as String).substring(_imageReplyPrefix.length);
+  }
+
+  Future<GenerationJob?> releaseReadyImageReply(String messageId, {
+    required String model,
+    required String reasoningEffort,
+  }) async {
+    final db = await database;
+    final jobId = _uuid.v4();
+    final inserted = await db.transaction<bool>((txn) async {
+      final key = '$_imageReplyPrefix$messageId';
+      final proof = await BrainWorkFence.value(txn, key);
+      if (proof.isEmpty) return false;
+      final fence = await captureBrainWorkFenceInTransaction(txn, leaseKey: 'chat_turn_lease');
+      if (fence == null) throw const BrainWorkInvalidated();
+      final stamp = await ConversationSourceStore.captureMessage(txn, messageId);
+      final owner = await txn.rawQuery('''
+        SELECT device_id, deep_thinking FROM messages
+        WHERE id = ? AND role = 'user'
+          AND NOT EXISTS (SELECT 1 FROM generation_jobs WHERE user_message_id = ?)
+      ''', [messageId, messageId]);
+      await txn.delete('settings', where: 'key = ?', whereArgs: [key]);
+      if (owner.isEmpty || stamp == null || _imageReplyProof(fence, stamp) != proof) return false;
+      // Throwing rolls back consumption, including while a draft awaits review.
+      await _requireImageTurnAvailable(txn);
+      await _insertImageGeneration(txn, owner.single, jobId: jobId,
+          messageId: messageId, assistantMessageId: _uuid.v4(), model: model,
+          reasoningEffort: reasoningEffort, thinking: true,
+          now: DateTime.now().millisecondsSinceEpoch);
+      return true;
+    });
+    return inserted ? generationJobById(jobId) : null;
+  }
+
+  Future<void> _insertImageGeneration(DatabaseExecutor txn, Map<String,Object?> owner, {
+    required String jobId, required String messageId, required String assistantMessageId,
+    required String model, required String reasoningEffort, required bool thinking, required int now,
+  }) async {
+    await txn.update(
+      'messages',
+      {'expects_reply': 1},
+      where: 'id = ?',
+      whereArgs: [messageId],
+    );
+    await ConversationSourceStore.sourceChanged(txn, messageId);
+    final firstChannelEffort = await BrainWorkFence.value(txn, 'deepseek_reasoning_effort');
+    final finalChannelEffort = await BrainWorkFence.value(txn, 'reasoning_effort');
+    await txn.insert('settings', {'key': 'generation_final_effort_v1:$jobId',
+      'value': finalChannelEffort.isEmpty ? reasoningEffort : finalChannelEffort},
+      conflictAlgorithm: ConflictAlgorithm.replace);
+    await txn.insert('generation_jobs', {
+      'id': jobId,
+      'user_message_id': messageId,
+      'assistant_message_id': assistantMessageId,
+      'status': 'pending',
+      'attempts': 0,
+      'model': model,
+      'reasoning_effort': firstChannelEffort.isEmpty ? reasoningEffort : firstChannelEffort,
+      'thinking': thinking ? 1 : 0,
+      'deep_thinking': owner['deep_thinking'] ?? 0,
+      'partial_reasoning': '',
+      'partial_content': '',
+      'form_context_json': '',
+      'run_token': '',
+      'device_id': owner['device_id'],
+      'created_at': now,
+      'started_at': null,
+      'updated_at': now,
+      'completed_at': null,
+      'last_checkpoint_at': null,
+      'next_retry_at': null,
+      'last_error': '',
+      'resume_reason': '',
+    });
   }
 
   Future<List<MessageAttachment>> deleteAttachmentMessage(String messageId) async {
@@ -6528,6 +6621,7 @@ class AppDatabase {
           );
         }
       }
+      await txn.delete('settings', where: 'key = ?', whereArgs: ['$_imageReplyPrefix$messageId']);
       await ConversationSourceStore.sourceWillBeDeleted(txn, messageId);
       await txn.delete('messages', where: 'id = ?', whereArgs: [messageId]);
       return rows.map(MessageAttachment.fromDb).toList(growable: false);
@@ -15443,14 +15537,70 @@ class AppDatabase {
     return Sqflite.firstIntValue(rows) ?? 0;
   }
 
-  Future<void> markCompanionAlbumRead() async {
+  /// Manual inspection includes recoverable photos. The agent and cache
+  /// maintenance have different visibility rules and do not use this page.
+  Future<({List<CompanionAlbumItem> items, int total, bool hasMore})>
+      phoneAlbumPage({
+    required String category,
+    CompanionAlbumItem? before,
+    String? onlyId,
+    int limit = 36,
+  }) async {
+    if (category != 'all' && !companionAlbumTagKeys.contains(category)) {
+      throw ArgumentError.value(category, 'category');
+    }
     final db = await database;
-    await db.update(
-      'companion_album_candidates',
-      {'unread': 0, 'updated_at': DateTime.now().millisecondsSinceEpoch},
-      where:
-          "unread = 1 AND nsfw = 0 AND lifecycle_state IN ('saved','soft_deleted')",
-    );
+    final size = limit.clamp(1, 100).toInt();
+    final stamp = before?.savedAt?.millisecondsSinceEpoch ?? 0;
+    // Avoid SQLite JSON1 requirements on older Android installations. Both
+    // tags and category are maintained on edits, including legacy single tags.
+    const categoryFilter = " AND (instr(user_tags_json, ?) > 0 OR "
+        "(COALESCE(user_tags_json, '') IN ('','[]') AND category = ?))";
+    final filter = "lifecycle_state IN ('saved','soft_deleted') AND nsfw = 0"
+        "${category == 'all' ? '' : categoryFilter}";
+    final args = <Object?>[if (category != 'all') ...[jsonEncode(category), category]];
+    return db.transaction((tx) async {
+      final total = Sqflite.firstIntValue(await tx.rawQuery(
+          'SELECT COUNT(*) FROM companion_album_candidates WHERE $filter', args)) ?? 0;
+      final rows = await tx.query(
+        'companion_album_candidates',
+        where: filter +
+            (onlyId == null ? '' : ' AND id = ?') +
+            (before == null ? '' :
+              ' AND (COALESCE(saved_at,0) < ? OR (COALESCE(saved_at,0) = ? AND id < ?))'),
+        whereArgs: [
+          ...args,
+          if (onlyId != null) onlyId,
+          if (before != null) ...[stamp, stamp, before.id],
+        ],
+        orderBy: 'COALESCE(saved_at,0) DESC, id DESC',
+        limit: size + 1,
+      );
+      return (
+        items: rows.take(size).map(CompanionAlbumItem.fromDb).toList(),
+        total: total,
+        hasMore: rows.length > size,
+      );
+    });
+  }
+
+  /// A visible thumbnail can acknowledge only the exact saved image shown.
+  Future<void> markCompanionAlbumRead(Iterable<CompanionAlbumItem> visible) async {
+    final db = await database;
+    final batch = db.batch();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final item in visible) {
+      if (!item.unread || !item.isVisible || item.nsfw) continue;
+      batch.update(
+        'companion_album_candidates',
+        {'unread': 0, 'updated_at': now},
+        where: "id = ? AND source_id = ? AND content_sha256 = ? AND COALESCE(saved_at,0) = ? "
+            "AND unread = 1 AND nsfw = 0 AND lifecycle_state IN ('saved','soft_deleted')",
+        whereArgs: [item.id, item.sourceId, item.contentSha256,
+          item.savedAt?.millisecondsSinceEpoch ?? 0],
+      );
+    }
+    await batch.commit(noResult: true);
   }
 
   Future<void> setCompanionAlbumFeedback(

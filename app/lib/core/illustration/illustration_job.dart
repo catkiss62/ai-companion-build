@@ -2,7 +2,9 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../models/chat_message.dart';
 import '../models/companion_album.dart';
+import 'illustration_cue.dart';
 import 'illustration_prompt.dart';
 
 enum IllustrationSource { chat, proactive, diary }
@@ -35,6 +37,32 @@ class IllustrationJob {
 
   String get key => keyFor(source, ownerId);
 
+  // Reserve the current instruction before fitting older context. Keep
+  // chronology and role labels intact so a past style cannot look current.
+  static String chatContext(String request, String reply, List<ChatMessage> previous) {
+    const userPrefix = 'user: ';
+    const replyPrefix = '\nassistant: ';
+    final space = 1600 - userPrefix.length - replyPrefix.length;
+    final user = _headTail(request, space - (reply.length < 320 ? reply.length : 320));
+    var result = '$userPrefix$user$replyPrefix${_headTail(reply, space - user.length)}';
+    for (final message in previous.reversed.take(4)) {
+      final remaining = 1600 - result.length - message.role.length - 3;
+      if (remaining < 20) break;
+      result = '${message.role}: ${_headTail(message.content, remaining)}\n$result';
+    }
+    return result;
+  }
+
+  static String _headTail(String value, int max) {
+    if (value.length <= max) return value;
+    var cut = (max - 1) ~/ 2;
+    var start = value.length - (max - 1 - cut);
+    // Do not split surrogate pairs in either retained fragment.
+    if ((value.codeUnitAt(cut) & 0xfc00) == 0xdc00) cut--;
+    if ((value.codeUnitAt(start) & 0xfc00) == 0xdc00) start++;
+    return '${value.substring(0, cut)}…${value.substring(start)}';
+  }
+
   Map<String, dynamic> initial() => {
     'state': 'queued',
     'source': source.name,
@@ -54,9 +82,11 @@ class IllustrationJob {
       // or earlier messages in the prompt. Retries reuse this queued decision.
       final user = await db.query('messages', columns: ['content'],
         where: "id = ? AND role = 'user'", whereArgs: [userMessageId], limit: 1);
-      state['save_to_album'] = user.isNotEmpty &&
-          ChatImageAlbumChoice.forCaption(user.single['content'] as String? ?? '') !=
-              ChatImageAlbumChoice.skip;
+      if (user.isEmpty) return;
+      final original = user.single['content'] as String? ?? '';
+      if (!IllustrationCue.allowsChatDrawing(original)) return;
+      state['save_to_album'] = ChatImageAlbumChoice.forCaption(original) !=
+          ChatImageAlbumChoice.skip;
     }
     if (source != IllustrationSource.diary) {
       final rows = await db.query('messages', columns: ['source_revision'],

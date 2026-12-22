@@ -1602,8 +1602,8 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     if (mounted && !deleted) _showMessage('没有删除这条图片消息。');
   }
 
-  Future<void> _retryImageVision(ChatMessage message) async {
-    await controller.retryImageVision(message);
+  Future<void> _retryImageVision(ChatMessage message, String attachmentId) async {
+    await controller.retryImageVision(message, attachmentId: attachmentId);
   }
 
   void _showMessage(String text) {
@@ -1853,7 +1853,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                                 item.message!.attachments.any(
                                   (item) => item.visionFailed,
                                 )
-                            ? () => _retryImageVision(item.message!)
+                            ? (id) => _retryImageVision(item.message!, id)
                             : null,
                         onRegenerate: item.message!.id ==
                                 controller.incompleteReplyDraft?.id
@@ -3512,7 +3512,7 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback? onRegenerate;
   final VoidCallback? onConfirmIncomplete;
   final VoidCallback? onDelete;
-  final VoidCallback? onRetryVision;
+  final ValueChanged<String>? onRetryVision;
 
   Widget _footer(BuildContext context) {
     final actions = <Widget>[
@@ -3645,7 +3645,8 @@ class _MessageBubble extends StatelessWidget {
           onOpen: onOpenAttachment,
           statusBuilder: (attachment) => message.isUser &&
                   !attachment.source.startsWith('user_sticker:')
-              ? _VisionStatus(attachment: attachment, onRetry: onRetryVision)
+              ? _VisionStatus(attachment: attachment, onRetry: onRetryVision == null
+                  ? null : () => onRetryVision!(attachment.id))
               : const SizedBox.shrink(),
         ),
         if (message.isAssistant)

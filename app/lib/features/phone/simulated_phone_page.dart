@@ -78,7 +78,7 @@ class _SimulatedPhonePageState extends State<SimulatedPhonePage> {
       });
     }
     try {
-      final next = await repository.load();
+      final next = await repository.load(includeAlbumItems: false);
       if (!mounted) return;
       setState(() {
         snapshot = next;
@@ -766,10 +766,8 @@ List<PhoneAppItem> buildApps(
       emoji: '🖼️',
       colors: const [Color(0xFF381146), Color(0xFF8B5CF6)],
       badge: snapshot?.albumUnread,
-      onOpen: repository.markAlbumRead,
       onClosed: refreshAfterClose,
       page: AlbumPage(
-        entries: snapshot?.albumItems ?? const [],
         repository: repository,
       ),
     ),
@@ -945,13 +943,7 @@ class DockIcon extends StatelessWidget {
 }
 
 class AlbumPage extends StatefulWidget {
-  const AlbumPage({
-    required this.entries,
-    required this.repository,
-    super.key,
-  });
-
-  final List<CompanionAlbumItem> entries;
+  const AlbumPage({required this.repository, super.key});
   final SimulatedPhoneRepository repository;
 
   @override
@@ -960,109 +952,238 @@ class AlbumPage extends StatefulWidget {
 
 class _AlbumPageState extends State<AlbumPage> {
   String category = 'all';
-  late List<CompanionAlbumItem> entries = [...widget.entries];
-
-  List<CompanionAlbumItem> get visible => category == 'all'
-      ? entries
-      : entries.where((item) => item.tags.contains(category)).toList();
+  final entries = <CompanionAlbumItem>[];
+  final scroll = ScrollController();
+  final seen = <String>{};
+  final pending = <String, CompanionAlbumItem>{};
+  int total = 0;
+  int generation = 0;
+  bool loading = true;
+  bool hasMore = false;
+  bool failed = false;
 
   @override
-  Widget build(BuildContext context) {
-    final items = visible;
-    return PhoneAppScaffold(
-      emoji: '🖼️',
-      title: '相册',
-      actions: [
-        IconButton(
-          tooltip: '清理未引用缓存',
-          onPressed: () async {
-            final removed = await widget.repository.clearAlbumCache();
-            if (!context.mounted) return;
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('已清理 $removed 个未引用图片文件')),
-            );
-          },
-          icon: const Icon(Icons.cleaning_services_outlined, size: 20),
-        ),
-      ],
-      child: entries.isEmpty
-          ? const HonestEmpty(
-              emoji: '🌊',
-              title: '还没有保存图片',
-              body: '只有她真正看过并决定收藏的图片才会出现在这里。',
-            )
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 28),
-              children: [
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      _AlbumFilter(
-                        label: '全部',
-                        active: category == 'all',
-                        onTap: () => setState(() => category = 'all'),
-                      ),
-                      for (final value in companionAlbumTagKeys)
-                        _AlbumFilter(
-                          label: albumCategoryLabel(value),
-                          active: category == value,
-                          onTap: () => setState(() => category = value),
-                        ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                CollectionCover(
-                  art: CollectionArt.album,
-                  title: '${items.length} 张',
-                  detail: '原图仅存本机',
-                ),
-                const SizedBox(height: 13),
-                if (items.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 72),
-                    child: HonestEmpty(
-                      emoji: '🫧',
-                      title: '这个分类还是空的',
-                      body: '她还没有把图片放进这里。',
-                    ),
-                  )
-                else
-                  GridView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: items.length,
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 3,
-                      mainAxisSpacing: 6,
-                      crossAxisSpacing: 6,
-                    ),
-                    itemBuilder: (context, index) {
-                      final item = items[index];
-                      return _AlbumTile(
-                        item: item,
-                        onTap: () async {
-                          await openPhonePage(
-                            context,
-                            AlbumDetailPage(
-                              item: item,
-                              repository: widget.repository,
-                            ),
-                          );
-                          if (!mounted) return;
-                          final current = await AppDatabase.instance
-                              .companionAlbumItems();
-                          setState(() => entries = current);
-                        },
-                      );
-                    },
-                  ),
-              ],
-            ),
-    );
+  void initState() {
+    super.initState();
+    scroll.addListener(_nearEnd);
+    unawaited(_load());
   }
+
+  @override
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
+  }
+
+  void _nearEnd() {
+    if (hasMore && !failed && !loading && scroll.position.extentAfter < 240) {
+      setState(() => loading = true);
+      unawaited(_load());
+    }
+  }
+
+  void _select(String next) {
+    if (next == category) return;
+    generation++;
+    if (scroll.hasClients) scroll.jumpTo(0);
+    setState(() {
+      entries.clear();
+      total = 0;
+      category = next;
+      loading = true;
+      failed = false;
+      hasMore = false;
+    });
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final request = ++generation;
+    try {
+      final page = await widget.repository.db.phoneAlbumPage(
+        category: category,
+        before: entries.lastOrNull,
+      );
+      if (!mounted || request != generation) return;
+      setState(() {
+        entries.addAll(page.items);
+        total = page.total;
+        hasMore = page.hasMore;
+        failed = false;
+        loading = false;
+      });
+    } catch (_) {
+      if (!mounted || request != generation) return;
+      setState(() {
+        failed = true;
+        loading = false;
+      });
+    }
+  }
+
+  // The sliver grid has zero cache extent. Only children built for this
+  // viewport are acknowledged, never all rows in the query or even the page.
+  void _displayed(CompanionAlbumItem item) {
+    if (!item.unread || !seen.add(item.id)) return;
+    if (pending.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final batch = pending.values.toList();
+        pending.clear();
+        try {
+          await widget.repository.markAlbumRead(batch);
+        } catch (_) {
+          // Badge updates can be retried when the thumbnails are shown again.
+          seen.removeAll(batch.map((item) => item.id));
+        }
+      });
+    }
+    pending[item.id] = item;
+  }
+
+  Future<void> _open(CompanionAlbumItem item) async {
+    await openPhonePage(
+      context,
+      AlbumDetailPage(item: item, repository: widget.repository),
+    );
+    if (!mounted) return;
+    // A tag change or deletion may take this item out of the current filter.
+    // Recheck that one row, keeping the scroll position and all earlier pages.
+    final request = generation;
+    try {
+      final result = await widget.repository.db.phoneAlbumPage(
+        category: category, onlyId: item.id,
+      );
+      if (!mounted || request != generation) return;
+      final index = entries.indexWhere((e) => e.id == item.id);
+      if (index < 0) return;
+      setState(() {
+        if (result.items.isEmpty) {
+          entries.removeAt(index);
+        } else {
+          entries[index] = result.items.single;
+        }
+        total = result.total;
+      });
+    } catch (_) {
+      if (mounted && request == generation) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('未能刷新图片信息，请重新打开相册。')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PhoneAppScaffold(
+    emoji: '🖼️',
+    title: '相册',
+    actions: [
+      IconButton(
+        tooltip: '清理未引用缓存',
+        onPressed: () async {
+          final removed = await widget.repository.clearAlbumCache();
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('已清理 $removed 个未引用图片文件')),
+          );
+        },
+        icon: const Icon(Icons.cleaning_services_outlined, size: 20),
+      ),
+    ],
+    child: Column(children: [
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+        child: Row(children: [
+          _AlbumFilter(
+            label: '全部',
+            active: category == 'all',
+            onTap: () => _select('all'),
+          ),
+          for (final value in companionAlbumTagKeys)
+            _AlbumFilter(
+              label: albumCategoryLabel(value),
+              active: category == value,
+              onTap: () => _select(value),
+            ),
+        ]),
+      ),
+      Expanded(
+        child: CustomScrollView(
+          controller: scroll,
+          cacheExtent: 0,
+          slivers: [
+            if (total > 0)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 6, 12, 13),
+                  child: CollectionCover(
+                    art: CollectionArt.album,
+                    title: '$total 张',
+                    detail: '原图仅存本机',
+                  ),
+                ),
+              ),
+            if (entries.isEmpty && !loading && !failed && !hasMore)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: category == 'all'
+                    ? const HonestEmpty(
+                        emoji: '🌊',
+                        title: '还没有保存图片',
+                        body: '只有她真正看过并决定收藏的图片才会出现在这里。',
+                      )
+                    : const HonestEmpty(
+                        emoji: '🫧',
+                        title: '这个分类还是空的',
+                        body: '她还没有把图片放进这里。',
+                      ),
+              ),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              sliver: SliverGrid.builder(
+                itemCount: entries.length,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 3,
+                  mainAxisSpacing: 6,
+                  crossAxisSpacing: 6,
+                ),
+                itemBuilder: (context, index) {
+                  final item = entries[index];
+                  _displayed(item);
+                  return _AlbumTile(
+                    key: ValueKey((item.id, item.thumbnailPath)),
+                    storage: widget.repository.albumStorage,
+                    item: item,
+                    onTap: () => _open(item),
+                  );
+                },
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Center(
+                  child: loading
+                      ? const CircularProgressIndicator()
+                      : failed || hasMore
+                          ? TextButton(
+                              onPressed: () {
+                                setState(() => loading = true);
+                                unawaited(_load());
+                              },
+                              child: Text(failed ? '加载失败，点此重试' : '加载更多'),
+                            )
+                          : const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ]),
+  );
 }
 
 class _AlbumFilter extends StatelessWidget {
@@ -1096,7 +1217,13 @@ class _AlbumFilter extends StatelessWidget {
 }
 
 class _AlbumTile extends StatelessWidget {
-  const _AlbumTile({required this.item, required this.onTap});
+  const _AlbumTile({
+    required this.item,
+    required this.onTap,
+    required this.storage,
+    super.key,
+  });
+  final CompanionAlbumStorage storage;
   final CompanionAlbumItem item;
   final VoidCallback onTap;
 
@@ -1109,21 +1236,7 @@ class _AlbumTile extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              FutureBuilder<File>(
-                future: CompanionAlbumStorage().fileFor(item.thumbnailPath),
-                builder: (context, snapshot) => snapshot.hasData
-                    ? Image.file(
-                        snapshot.data!,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const _MissingAlbumImage(),
-                      )
-                    : const ColoredBox(
-                        color: Color(0x191F2937),
-                        child: Center(
-                          child: CircularProgressIndicator(strokeWidth: 1.5),
-                        ),
-                      ),
-              ),
+              _AlbumPreview(storage: storage, thumbnail: item.thumbnailPath),
               if (item.isPendingDelete)
                 Positioned(
                   left: 5,
@@ -1147,6 +1260,76 @@ class _AlbumTile extends StatelessWidget {
           ),
         ),
       );
+}
+
+/// Thumbnail decoding is shared by the grid and the detail card. Only the
+/// latter may fall back to a size-limited original if the preview is missing.
+class _AlbumPreview extends StatefulWidget {
+  const _AlbumPreview({
+    required this.storage,
+    required this.thumbnail,
+    this.original,
+    this.detail = false,
+    super.key,
+  });
+  final CompanionAlbumStorage storage;
+  final String thumbnail;
+  final String? original;
+  final bool detail;
+
+  @override
+  State<_AlbumPreview> createState() => _AlbumPreviewState();
+}
+
+class _AlbumPreviewState extends State<_AlbumPreview> {
+  late final thumbnail = _resolve(widget.thumbnail);
+  late final fallback = _resolve(widget.original);
+
+  Future<File?> _resolve(String? path) async {
+    if (path == null || path.isEmpty) return null;
+    try {
+      final file = await widget.storage.fileFor(path);
+      return await file.exists() ? file : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Widget _image(int pixels, {bool original = false}) {
+    Widget onFailure() => !original && widget.original != null
+        ? _image(pixels, original: true)
+        : const _MissingAlbumImage();
+    return FutureBuilder<File?>(
+      future: original ? fallback : thumbnail,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const ColoredBox(color: Color(0x191F2937));
+        }
+        final file = snapshot.data;
+        if (file == null) return onFailure();
+        return Image(
+          image: ResizeImage(
+            FileImage(file),
+            width: pixels,
+            height: pixels,
+            policy: ResizeImagePolicy.fit,
+          ),
+          fit: widget.detail ? BoxFit.contain : BoxFit.cover,
+          errorBuilder: (_, __, ___) => onFailure(),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final edge = constraints.biggest.longestSide;
+      final pixels = (edge * MediaQuery.devicePixelRatioOf(context))
+          .ceil().clamp(1, 1024).toInt();
+      return _image(pixels);
+    },
+  );
 }
 
 class _MissingAlbumImage extends StatelessWidget {
@@ -1209,7 +1392,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
         : widget.item.thumbnailPath;
     if (path.isEmpty) return null;
     try {
-      final file = await CompanionAlbumStorage().fileFor(path);
+      final file = await widget.repository.albumStorage.fileFor(path);
       return await file.exists() ? file : null;
     } catch (_) {
       return null;
@@ -1395,11 +1578,12 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
                 aspectRatio: 1,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(18),
-                  child: FutureBuilder<File?>(
-                    future: _bestImageFile(),
-                    builder: (context, snapshot) => snapshot.data != null
-                        ? Image.file(snapshot.data!, fit: BoxFit.contain)
-                        : const _MissingAlbumImage(),
+                  child: _AlbumPreview(
+                    key: ValueKey((widget.item.id, widget.item.thumbnailPath, widget.item.originalPath)),
+                    storage: widget.repository.albumStorage,
+                    thumbnail: widget.item.thumbnailPath,
+                    original: widget.item.hasOriginal ? widget.item.originalPath : null,
+                    detail: true,
                   ),
                 ),
               ),

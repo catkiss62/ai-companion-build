@@ -69,6 +69,7 @@ import 'agent_participation_consent.dart';
 import 'agent_task_loop.dart';
 import 'agent_tool.dart';
 import 'agent_tool_registry.dart';
+import 'agent_tool_planner.dart';
 
 typedef AgentToolActivityCallback = void Function(AgentToolActivity activity);
 
@@ -131,7 +132,8 @@ class AgentToolRunner {
         .toInt();
     final calls = plan.calls.take(boundedMaxCalls).toList(growable: false);
     for (var index = 0; index < calls.length; index++) {
-      final call = calls[index];
+      final bound = AgentToolPlanner.bindImageWrite(calls[index], latestUserText);
+      final call = bound ?? calls[index];
       final callIndex = callIndexOffset + index;
       final startedAt = DateTime.now();
       cancellationToken?.throwIfCancelled();
@@ -160,7 +162,7 @@ class AgentToolRunner {
           (origin == AgentToolOrigin.autonomous
               ? definition.autonomousAvailable
               : definition.userTurnAvailable);
-      final writeAuthorized = definition != null &&
+      final writeAuthorized = bound != null && definition != null &&
           (definition.risk == AgentToolRisk.readOnly ||
               (origin == AgentToolOrigin.autonomous
                   ? definition.autonomousAvailable
@@ -447,7 +449,7 @@ class AgentToolRunner {
         scope: toolChainScopeId.isNotEmpty ? toolChainScopeId : userMessageId);
     }
     if (call.toolId == AgentToolRegistry.albumSearch.id) {
-      return _searchAlbum(call.arguments);
+      return _searchAlbum(call.arguments, cancellationToken);
     }
     if (call.toolId == AgentToolRegistry.albumInspect.id) {
       return CompanionAlbumAgentReader(db: db, secureConfig: secureConfig)
@@ -574,6 +576,7 @@ class AgentToolRunner {
     if (call.toolId == AgentToolRegistry.albumImageSend.id) {
       return _sendAlbumImage(
         call.arguments['query'] ?? '',
+        cancellation: cancellationToken,
         assistantMessageId: assistantMessageId,
         pendingMediaOwner: pendingMediaOwner,
       );
@@ -1626,6 +1629,7 @@ ${CedarToyClient.redactSecrets(outcome.text)}''',
 
   Future<AgentToolResult> _sendAlbumImage(
     String query, {
+    GenerationCancellationToken? cancellation,
     required String assistantMessageId,
     PendingMediaOwner? pendingMediaOwner,
   }) async {
@@ -1639,30 +1643,10 @@ ${CedarToyClient.redactSecrets(outcome.text)}''',
         errorCode: 'invalid_request',
       );
     }
-    final albumItems = await db.companionAlbumItems(limit: 300);
-    final genericRequest = _isGenericAlbumImageRequest(normalized);
-    final matches = CompanionAlbumSearchPolicy.rank(
-      query: normalized,
-      items: albumItems,
-      limit: 3,
-    );
-    CompanionAlbumItem? genericItem;
-    if (genericRequest) {
-      for (final item in albumItems) {
-        if (!item.nsfw && item.lifecycle == CompanionAlbumItem.saved) {
-          genericItem = item;
-          break;
-        }
-      }
-    }
-    final selected =
-        genericItem ?? (matches.isEmpty ? null : matches.first.item);
-    final ambiguous = selected == null ||
-        (!genericRequest &&
-            (matches.first.confidence == 'ambiguous_recent' ||
-                (matches.length > 1 &&
-                    matches[0].score == matches[1].score)));
-    if (ambiguous) {
+    final selected = await CompanionAlbumAgentReader(db: db, secureConfig: secureConfig)
+        .selectForSend(normalized, cancellation: cancellation);
+    cancellation?.throwIfCancelled();
+    if (selected == null) {
       return const AgentToolResult(
         toolId: 'album.image_send',
         status: AgentToolStatus.noResult,
@@ -1675,7 +1659,7 @@ ${CedarToyClient.redactSecrets(outcome.text)}''',
       attachmentStorage: MessageAttachmentStorage(db: db));
     try {
       final prepared = await service.prepareAlbumItem(
-        item: selected!,
+        item: selected,
         messageId: assistantMessageId,
         pendingOwner: pendingMediaOwner,
       );
@@ -2022,10 +2006,6 @@ summary=${_oneLine(candidate.summary, 500)}
       });
     return ranked;
   }
-
-  static bool _isGenericAlbumImageRequest(String value) => RegExp(
-        r'(任意安全图片|随便|任意|任选|哪张都行|都可以|都行|来一张|发一张)',
-      ).hasMatch(value);
 
   Future<void> rememberSearchResults(List<PublicWebCandidateDraft> candidates, {
     required String sourceScope, required String visitId,
@@ -2445,7 +2425,8 @@ ${lines.join('\n')}
     );
   }
 
-  Future<AgentToolResult> _searchAlbum(Map<String, String> arguments) async {
+  Future<AgentToolResult> _searchAlbum(Map<String, String> arguments,
+      GenerationCancellationToken? cancellation) async {
     final query = arguments['query']?.trim() ?? '';
     final tag = arguments['tag'] ?? '';
     final order = arguments['order'] ?? '';
@@ -2463,12 +2444,12 @@ ${lines.join('\n')}
       );
     }
     try {
-      final items = await CompanionAlbumAgentReader(db: db, secureConfig: secureConfig)
-          .items(tag: tag, limit: recent ? 5 : 500);
+      final reader = CompanionAlbumAgentReader(db: db, secureConfig: secureConfig);
       final matches = recent
-          ? items.map((item) => CompanionAlbumSearchMatch(
-              item: item, score: 0, confidence: 'saved_time')).toList()
-          : CompanionAlbumSearchPolicy.rank(query: query, items: items, limit: 5);
+          ? (await reader.items(tag: tag, limit: 5)).map((item) =>
+              CompanionAlbumSearchMatch(item: item, score: 0, confidence: 'saved_time')).toList()
+          : await reader.ranked(query: query, tag: tag, cancellation: cancellation);
+      cancellation?.throwIfCancelled();
       if (matches.isEmpty) {
         await _noteAlbumSearch('no_result');
         return const AgentToolResult(
@@ -2509,6 +2490,8 @@ ${lines.join('\n')}
 '''.trim(),
         resultCount: matches.length,
       );
+    } on GenerationCancelledByUserException {
+      rethrow;
     } catch (_) {
       await _noteAlbumSearch('failed');
       rethrow;

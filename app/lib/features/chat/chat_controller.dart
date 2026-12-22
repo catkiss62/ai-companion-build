@@ -28,6 +28,7 @@ import '../../core/ai/nsfw_context_router.dart';
 import '../../core/ai/qwen_vision_client.dart';
 import '../../core/database/app_database.dart';
 import '../../core/database/brain_work_fence.dart';
+import '../../core/database/conversation_source_store.dart';
 import '../../core/diagnostics/attachment_pipeline_telemetry.dart';
 import '../../core/diagnostics/model_usage_telemetry.dart';
 import '../../core/diagnostics/provider_health.dart';
@@ -563,10 +564,7 @@ class ChatController extends ChangeNotifier {
       if (!externalRecoveryOrchestrator) {
         unawaited(_runStartupMaintenanceSafely());
         unawaited(_scheduleGenerationRecovery());
-        final unfinishedVision = await db.unfinishedVisionMessageId();
-        if (unfinishedVision != null) {
-          unawaited(_analyzeImageMessage(unfinishedVision));
-        }
+        _resumeUnfinishedVisionWhenIdle();
       }
     } catch (e) {
       loading = false;
@@ -874,14 +872,66 @@ class ChatController extends ChangeNotifier {
     return TransferFreezePresentation.chatBlockedMessage(purpose);
   }
 
+  Timer? _imageWake;
+  int _imageWakeSeconds = 2;
+
+  // Only a waiting image needs a timer. A lease in another window has no
+  // local completion callback. Back off while busy and never call vision
+  // again for an image whose observation was committed.
+  void _waitForImageLane() {
+    if (_disposed || _imageWake != null) return;
+    _imageWake = Timer(Duration(seconds: _imageWakeSeconds), () {
+      _imageWake = null;
+      _resumeUnfinishedVisionWhenIdle();
+    });
+    _imageWakeSeconds = (_imageWakeSeconds * 2).clamp(2, 30).toInt();
+  }
+
   void _resumeUnfinishedVisionWhenIdle() {
     unawaited(Future<void>(() async {
       if (_disposed || sending || analyzingImage) return;
-      final pendingMessageId = await db.unfinishedVisionMessageId();
-      if (pendingMessageId != null && !_disposed && !sending && !analyzingImage) {
-        await _analyzeImageMessage(pendingMessageId);
+      final ready = await db.readyImageReplyId();
+      final pending = ready ?? await db.unfinishedVisionMessageId();
+      if (pending == null || _disposed) return;
+      if (sending || analyzingImage || await db.blockingGenerationJob() != null ||
+          await db.failedGenerationNeedingAttention() != null) {
+        _waitForImageLane();
+        return;
       }
+      if (ready != null) {
+        await _releaseRecognizedImage(ready);
+      } else {
+        await _analyzeImageMessage(pending);
+      }
+    }).catchError((Object error) {
+      if (!_disposed) _waitForImageLane();
     }));
+  }
+
+  Future<void> _releaseRecognizedImage(String messageId) async {
+    if (_disposed) return;
+    if (sending || !await db.tryAcquireLocalLease(
+        'chat_turn_lease', holdFor: const Duration(seconds: 30))) {
+      _waitForImageLane();
+      return;
+    }
+    GenerationJob? job;
+    try {
+      job = await db.releaseReadyImageReply(messageId,
+          model: model.apiName, reasoningEffort: effort.apiName);
+    } on ImageTurnBlocked {
+      _waitForImageLane();
+      return;
+    } on BrainWorkInvalidated {
+      return;
+    } finally {
+      if (job == null) await db.releaseLocalLease('chat_turn_lease');
+    }
+    _imageWake?.cancel();
+    _imageWake = null;
+    _imageWakeSeconds = 2;
+    if (job != null) await _runTrustedCurrentProcessGeneration(job, leaseAlreadyHeld: true);
+    _resumeUnfinishedVisionWhenIdle();
   }
 
   Future<bool> canStartTurn() async {
@@ -983,6 +1033,15 @@ class ChatController extends ChangeNotifier {
             committed.add(await attachmentStorage.commitDraft(item, messageId: messageId,
                 keepDraft: keepDrafts));
           }
+          // Draft timestamps can tie in a multi-select or reflect a different
+          // preparation order. Encode the accepted order in existing millis.
+          if (committed.length > 1) {
+            final end = DateTime.now().millisecondsSinceEpoch;
+            for (var i = 0; i < committed.length; i++) {
+              committed[i] = committed[i].copyWith(createdAt:
+                  DateTime.fromMillisecondsSinceEpoch(end - committed.length + 1 + i));
+            }
+          }
           await AttachmentPipelineTelemetry.record(
             db,
             stage: 'commit',
@@ -1044,7 +1103,7 @@ class ChatController extends ChangeNotifier {
     }
   }
 
-  Future<void> retryImageVision(ChatMessage message) async {
+  Future<void> retryImageVision(ChatMessage message, {String? attachmentId}) async {
     if (!message.isUser ||
         !message.hasAttachments ||
         sending ||
@@ -1052,11 +1111,15 @@ class ChatController extends ChangeNotifier {
         analyzingImage) {
       return;
     }
-    await _analyzeImageMessage(message.id, telemetrySource: 'retry');
+    if (attachmentId != null && !message.attachments.any((a) =>
+        a.id == attachmentId && a.isImage && a.visionFailed)) return;
+    await _analyzeImageMessage(message.id, telemetrySource: 'retry',
+        attachmentId: attachmentId);
   }
 
   Future<void> _analyzeImageMessage(
     String messageId, {
+    String? attachmentId,
     String telemetrySource = 'recovery',
   }) async {
     if (_disposed || analyzingImage || sending || !await canStartTurn()) return;
@@ -1073,8 +1136,8 @@ class ChatController extends ChangeNotifier {
       );
       return;
     }
-    var chatLeaseHeld = false;
-    GenerationJob? trustedGeneration;
+    var observationSaved = false;
+    var advance = false;
     Timer? heartbeat;
     try {
       final visionFence = await db.captureBrainWorkFence(leaseKey: 'image_vision_lease');
@@ -1085,13 +1148,12 @@ class ChatController extends ChangeNotifier {
       if (message == null || !message.isUser || message.attachments.isEmpty) {
         return;
       }
-      final attachment = message.attachments.firstWhere(
-        (item) => item.isImage && const {'pending', 'analyzing'}.contains(item.visionStatus),
-        orElse: () => message.attachments.firstWhere((item) => item.isImage && !item.visionCompleted, orElse: () => message.attachments.first),
-      );
-      if (attachment.visionCompleted) {
-        return;
-      }
+      final images = message.attachments.where((a) => a.isImage);
+      final attachment = attachmentId != null
+          ? images.where((a) => a.id == attachmentId && a.visionFailed).firstOrNull
+          : images.where((a) => a.visionPending).firstOrNull ??
+              (telemetrySource == 'retry' ? images.where((a) => a.visionFailed).firstOrNull : null);
+      if (attachment == null) return;
 
       final visionTelemetrySource = telemetrySource == 'retry'
           ? 'retry'
@@ -1124,7 +1186,9 @@ class ChatController extends ChangeNotifier {
             onError: (Object _) {}));
       });
       try {
-        marked = await db.markAttachmentVisionAnalyzing(attachment.id, fence: visionFence);
+        late final ConversationSourceStamp claimedSource;
+        marked = await db.markAttachmentVisionAnalyzing(attachment.id,
+            fence: visionFence, expectedMessage: message, onClaim: (s) { claimedSource = s; });
         if (!marked) {
           await AttachmentPipelineTelemetry.record(
             db,
@@ -1158,9 +1222,11 @@ class ChatController extends ChangeNotifier {
         final route = await db.imageVisionRouteForMessage(messageId);
         final baseVision = visionClient;
         final detailed = ChatImageTiles.wantsDetail(attachment.width,attachment.height,message.content);
+        var reducedTiles = false;
         final tiles = detailed && baseVision is RoutedVisionClient
-            ? await ChatImageTiles.prepare(attachment,attachmentStorage) : null;
-        if (!await db.brainWorkFenceCurrent(visionFence)) return;
+            ? await ChatImageTiles.prepare(attachment, attachmentStorage,
+                onReduced: () { reducedTiles = true; }) : null;
+        if (!await db.brainWorkFenceCurrent(visionFence)) throw const BrainWorkInvalidated();
         final requestVision = baseVision is RoutedVisionClient
             ? baseVision.forAttachment(
                 detailed:detailed, detailTiles:tiles ?? const [],
@@ -1191,7 +1257,7 @@ class ChatController extends ChangeNotifier {
         // fence its late result before it can recreate a reply or surface an
         // error for a message the user has already removed.
         if (_discardedImageMessageIds.contains(messageId) ||
-            !await db.brainWorkFenceCurrent(visionFence)) return;
+            !await db.brainWorkFenceCurrent(visionFence)) throw const BrainWorkInvalidated();
         await CompanionAlbumStorage(db: db).requireContentSha256(
           thumbnail,
           observation.inputContentSha256,
@@ -1208,26 +1274,25 @@ class ChatController extends ChangeNotifier {
               ProviderHealth.latencyBucket(DateTime.now().difference(visionStarted)),
         ));
         visionRecorded = true;
-        chatLeaseHeld = await db.tryAcquireLocalLease(
-          'chat_turn_lease',
-          holdFor: const Duration(seconds: 30),
-        );
-        if (!chatLeaseHeld) {
-          throw StateError('另一处聊天窗口正在发送消息，请稍后重试这张图片。');
-        }
-        trustedGeneration = await db.completeAttachmentVisionAndCreateGeneration(
+        await db.completeAttachmentVisionAndCreateGeneration(
           visionFence: visionFence,
+          claimedSource: claimedSource,
+          queueReply: true,
           attachmentId: attachment.id,
           summary: detailed && tiles!=null && tiles.isEmpty &&
                   (attachment.width>1000 || attachment.height>1000)
               ? '${observation.summary}\n仅识别了缩略图，小字未确认完整。'
-              : observation.summary,
+              : reducedTiles
+                  ? '${observation.summary}\n已缩小按序覆盖全图的细节图，小字可能不清楚。'
+                  : observation.summary,
           visionModel: observation.model,
           assistantMessageId: _uuid.v4(),
           model: model.apiName,
           reasoningEffort: effort.apiName,
           thinking: true,
         );
+        observationSaved = true;
+        messages = await db.recentMessages(limit: 160);
         if (!_discardedImageMessageIds.contains(messageId) &&
             route == ImageVisionRoute.qwen &&
             const {'deepseek', 'minimax_plan'}.contains(observation.provider)) {
@@ -1271,18 +1336,18 @@ class ChatController extends ChangeNotifier {
           height: attachment.height,
         );
       } on ImageTurnBlocked catch (blocked) {
-        // No provider call on a blocked claim. A competing turn that wins
-        // during a request must not silently trigger a second paid request.
-        if (marked && trustedGeneration == null) {
-          await db.failAttachmentVision(attachment.id, blocked.toString(), fence: visionFence);
-          messages = await db.recentMessages(limit: 160);
-        }
+        // No provider call on a blocked claim. A pending image can wait.
+        _waitForImageLane();
         error = blocked.toString();
         return;
       } on BrainWorkInvalidated {
         return;
       } catch (exception) {
         if (!await db.brainWorkFenceCurrent(visionFence)) return;
+        if (observationSaved) {
+          _waitForImageLane();
+          return;
+        }
         final discarded = _discardedImageMessageIds.contains(messageId);
         await AttachmentPipelineTelemetry.record(
           db,
@@ -1309,8 +1374,9 @@ class ChatController extends ChangeNotifier {
               ),
             ));
           }
-          if (marked && trustedGeneration == null) {
+          if (marked) {
             await db.failAttachmentVision(attachment.id, exception.toString(), fence: visionFence);
+            advance = true;
           }
           messages = await db.recentMessages(limit: 160);
           error = VisionFailurePresentation.message(exception);
@@ -1323,23 +1389,15 @@ class ChatController extends ChangeNotifier {
         _analyzingImageMessageId = null;
       }
       await db.releaseLocalLease('image_vision_lease');
-      if (trustedGeneration == null && chatLeaseHeld) {
-        await db.releaseLocalLease('chat_turn_lease');
-        chatLeaseHeld = false;
-      }
       _discardedImageMessageIds.remove(messageId);
       _safeNotify();
-      if (heartbeat != null) _resumeUnfinishedVisionWhenIdle();
+      if (advance) _resumeUnfinishedVisionWhenIdle();
     }
-    final generation = trustedGeneration;
-    if (generation != null && chatLeaseHeld) {
-      if (_disposed) {
-        await db.releaseLocalLease('chat_turn_lease');
+    if (!_disposed && observationSaved) {
+      if (await db.readyImageReplyId() == messageId) {
+        await _releaseRecognizedImage(messageId);
       } else {
-        await _runTrustedCurrentProcessGeneration(
-          generation,
-          leaseAlreadyHeld: true,
-        );
+        _resumeUnfinishedVisionWhenIdle();
       }
     }
   }
@@ -2602,6 +2660,7 @@ class ChatController extends ChangeNotifier {
     _draftProgress.dispose();
     _hint.dispose();
     _disposed = true;
+    _imageWake?.cancel();
     _petSpeechHeartbeat?.cancel();
     _petSpeechHeartbeat = null;
     _recoveryScheduleEpoch++;

@@ -65,6 +65,7 @@ class MessageAttachment {
   bool get visionFailed => visionStatus == visionFailedStatus;
 
   MessageAttachment copyWith({
+    DateTime? createdAt,
     String? blobId,
     String? visionStatus,
     String? visionSummary,
@@ -84,7 +85,7 @@ class MessageAttachment {
       width: width,
       height: height,
       source: source,
-      createdAt: createdAt,
+      createdAt: createdAt ?? this.createdAt,
       blobId: blobId ?? this.blobId,
       visionStatus: visionStatus ?? this.visionStatus,
       visionSummary: visionSummary ?? this.visionSummary,

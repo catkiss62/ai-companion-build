@@ -59,9 +59,36 @@ abstract final class IllustrationCue {
         ).hasMatch(value);
   }
 
+  // A quoted or hypothetical request is not an instruction to start a paid
+  // job. A new imperative after a recollection is still a fresh request.
+  static final _noDrawing = RegExp(
+    r'(?:别|不用|不要|不需要|先不|暂停|停止|不想|不必)(?:再|给我|帮我|你|现在|继续|真的|实际|去)*'
+    r'(?:画|绘制|绘图|生图|生成|出图|动笔)|'
+    r'(?:^|[，,。！？!?；;\s])(?:先|就)?(?:算了|取消|撤销)(?:吧|了|掉)?(?:[，,。！？!?；;\s]|$)|'
+    r'(?:取消|撤销|停下).{0,8}(?:画|绘制|生成|生图|插图|出图)|(?:画图|生图|生成|插画).{0,8}(?:取消|算了)',
+  );
+  static final _discussion = RegExp(
+    r'如果|假如|假设|要是|比如|举例|怎么画|如何画|怎样画|怎么构图|如何构图|画法|'
+    r'(?:讨论|聊聊|随口问|只想问|教我).{0,16}(?:画|构图|生图|生成)|'
+    r'(?:上次|以前|之前|先前|刚才|昨天|你说过|你说要|群友说|他说|她说)[^，,。！？!?；;]{0,16}?(?:画|生图|生成|出图)|'
+    r'画给我的|画过的|画好的|画完的|画的那|画一张.{0,16}(?:这个说法|这句话)',
+  );
+  static final _freshRequest = RegExp(
+    r'(?:^|[，,。！？!?；;\n])\s*(?:那就|还是|麻烦|你|请|帮我|给我|再|重新|现在|试试|能不能|可以)*'
+    r'(?:生图|画(?:给我|一下|一?[幅张个])|生成一?[幅张个]|来一?[张个]|整一?张)',
+  );
+
+  static bool allowsChatDrawing(String text) {
+    if (vetoed(text) || _noDrawing.hasMatch(text)) return false;
+    if (!RegExp(r'画|图|生成|自拍|绘制|动笔').hasMatch(text)) return true;
+    final last = _discussion.allMatches(text).lastOrNull;
+    return last == null ||
+        _freshRequest.allMatches(text).any((m) => m.start >= last.end);
+  }
+
   static bool explicitRequest(String text) {
     final value = text.trim();
-    if (vetoed(value) ||
+    if (!allowsChatDrawing(value) ||
         value.isEmpty ||
         value.length > 800 ||
         RegExp(r'怎么生图|生图设置|生图功能|提示词|测试接口|我自己画|我来画').hasMatch(value)) {

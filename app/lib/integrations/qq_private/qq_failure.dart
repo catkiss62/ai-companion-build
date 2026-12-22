@@ -87,6 +87,7 @@ abstract final class QqFailure {
       'planning' => '这次没有拿到可用的绘图方案。',
       'timeout' => '生图服务等超时了，这次没收到图。',
       'authorization' => '生图服务鉴权失败，这次没画出来。',
+      'payment_required' => '生图服务额度不足，这次没画出来。',
       'quota' => '生图服务额度不足或触发限流，这次没画出来。',
       'invalid_image' => '生图服务没有返回可用的图片。',
       'network' => '这次没能连上生图服务。',

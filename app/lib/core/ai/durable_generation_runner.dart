@@ -992,8 +992,9 @@ class DurableGenerationRunner {
           : const <Map<String, Object?>>[];
       final drawingConnection = await secureConfig.readIllustration();
       final drawingRequested = !songOnly && !islandDirect && IllustrationCue.explicitRequest(user.content);
-      final canOfferDrawing = !songOnly && !islandDirect && drawingConnection.active && !IllustrationCue.vetoed(user.content) &&
-          (drawingRequested || (drawingConnection.autonomous && !nsfwRoute.active));
+      final canOfferDrawing = !songOnly && !islandDirect && drawingConnection.active &&
+          (drawingRequested || (drawingConnection.autonomous && !nsfwRoute.active &&
+              IllustrationCue.allowsChatDrawing(user.content)));
       final turnNotices = <Map<String, Object?>>[
         if (canOfferDrawing) {
           'role': 'system', 'content': IllustrationCue.instruction(requested: drawingRequested),
@@ -2831,10 +2832,7 @@ $finalGenerationReminder
               source: IllustrationSource.chat,
               ownerId: assistant.id,
               intent: drawingCue ?? user.content,
-              context: [
-                ...previous.reversed.take(4).toList().reversed.map((m) => '${m.role}: ${m.content}'),
-                'user: ${user.content}', 'assistant: ${assistant.content}',
-              ].join('\n'),
+              context: IllustrationJob.chatContext(user.content, assistant.content, previous),
               requiresAutonomy: !drawingRequested,
             )
           : null;

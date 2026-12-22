@@ -198,7 +198,7 @@ class CompanionAlbumItem {
   static List<String> _decodeAlbumTags(Object? raw, {required String fallback}) {
     try {
       final decoded = jsonDecode(raw?.toString() ?? '[]');
-      if (decoded is List) {
+      if (decoded is List && decoded.isNotEmpty) {
         final normalized = normalizeAlbumTags(
           decoded.map((value) => value.toString()),
         );

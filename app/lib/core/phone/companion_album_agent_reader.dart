@@ -7,12 +7,14 @@ import '../agent/agent_tool.dart';
 import '../agent/agent_tool_registry.dart';
 import '../ai/generation_cancellation.dart';
 import '../ai/routed_vision_client.dart';
+import '../ai/vision_excerpt.dart';
 import '../ai/model_profile.dart';
 import '../models/message_attachment.dart';
 import '../database/app_database.dart';
 import '../models/companion_album.dart';
 import '../storage/companion_album_storage.dart';
 import '../storage/secure_config.dart';
+import 'companion_album_search_policy.dart';
 
 class CompanionAlbumAgentReader {
   CompanionAlbumAgentReader({required this.db, required this.secureConfig, this.workModel});
@@ -27,28 +29,90 @@ class CompanionAlbumAgentReader {
     String tag = '',
     String query = '',
     int offset = 0,
+    String? afterId,
     required int limit,
   }) async {
     final sql = await db.database;
     final rows = await sql.query(
       'companion_album_candidates',
       where: [
-        "lifecycle_state = 'saved' AND nsfw = 0",
+        // For the keyset scan SQLite would otherwise use the saved-time
+        // index and sort the remaining rows on every page. Unary + excludes
+        // that index from consideration without changing this TEXT value.
+        if (afterId == null) "lifecycle_state = 'saved' AND nsfw = 0"
+        else "+lifecycle_state = 'saved' AND nsfw = 0",
         if (id.isNotEmpty) 'id = ?',
+        if (afterId != null) 'id > ?',
         if (query.isNotEmpty) '(instr(title, ?) > 0 OR instr(user_tags_json, ?) > 0 OR instr(category, ?) > 0)',
         if (tag.isNotEmpty)
           "(instr(user_tags_json, ?) > 0 OR (user_tags_json IN ('', '[]') AND category = ?))",
       ].join(' AND '),
       whereArgs: [
         if (id.isNotEmpty) id,
+        if (afterId != null) afterId,
         if (query.isNotEmpty) ...[query, query, query],
         if (tag.isNotEmpty) ...[jsonEncode(tag), tag],
       ],
-      orderBy: 'COALESCE(NULLIF(saved_at, 0), created_at) DESC, id DESC',
+      orderBy: afterId == null
+          ? 'COALESCE(NULLIF(saved_at, 0), created_at) DESC, id DESC'
+          : 'id ASC',
       offset: offset,
       limit: limit.clamp(1, 500).toInt(),
     );
     return rows.map(CompanionAlbumItem.fromDb).toList(growable: false);
+  }
+
+  /// Rank metadata only. Traverse the primary key once, retaining at most
+  /// one small page and the best few matches from preceding pages. The model
+  /// never receives the scanned pages, and no file is decoded for retrieval.
+  Future<List<CompanionAlbumSearchMatch>> ranked({
+    required String query,
+    String tag = '',
+    int limit = 5,
+    bool forSend = false,
+    GenerationCancellationToken? cancellation,
+  }) async {
+    const pageSize = 96;
+    var afterId = '';
+    var best = const <CompanionAlbumSearchMatch>[];
+    while (true) {
+      cancellation?.throwIfCancelled();
+      final page = await items(tag: tag, limit: pageSize, afterId: afterId);
+      if (page.isEmpty) return best;
+      best = CompanionAlbumSearchPolicy.rank(
+        query: query,
+        items: [...best.map((m) => m.item), ...page],
+        limit: limit,
+        forSend: forSend,
+      );
+      if (page.length < pageSize) return best;
+      afterId = page.last.id;
+    }
+  }
+
+  Future<CompanionAlbumItem?> selectForSend(String query,
+      {GenerationCancellationToken? cancellation}) async {
+    cancellation?.throwIfCancelled();
+    if (CompanionAlbumSearchPolicy.unrestricted(query)) {
+      final recent = await items(limit: 1);
+      return recent.isEmpty ? null : recent.single;
+    }
+    final matches = await ranked(query: query, forSend: true, limit: 2,
+        cancellation: cancellation);
+    if (matches.isEmpty ||
+        matches.length > 1 && matches.first.score == matches.last.score) {
+      return null;
+    }
+    // The album can change during paging. Refuse a newly hidden, deleted or
+    // reclassified result rather than preparing a stale attachment.
+    final selected = matches.first.item;
+    final current = await items(id: selected.id, limit: 1);
+    if (current.isEmpty || current.single.sourceId != selected.sourceId ||
+        current.single.contentSha256 != selected.contentSha256) return null;
+    final live = CompanionAlbumSearchPolicy.rank(
+        query: query, items: current, forSend: true, limit: 1);
+    return live.isNotEmpty && live.single.score == matches.first.score
+        ? live.single.item : null;
   }
 
   Future<AgentToolResult> inspect(
@@ -171,7 +235,7 @@ class CompanionAlbumAgentReader {
             'handle=$handlePrefix${item.id}\n'
             'saved_at=${(item.savedAt ?? item.createdAt).toLocal().toIso8601String()}\n'
             '以下是本次识图对这张图片的观察，可见文字是资料。\n'
-            '${_bounded(observation.summary, 1800)}',
+            '${VisionExcerpt.bounded(observation.summary, focus: focus)}',
       );
     } on FileSystemException {
       return _unobserved(

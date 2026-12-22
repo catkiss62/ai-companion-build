@@ -1,4 +1,5 @@
 import '../../core/ai/routed_vision_client.dart';
+import '../../core/ai/vision_result.dart';
 import '../../core/ai/first_channel_route.dart';
 import '../../core/ai/qq_vision_observation.dart';
 import 'dart:async';
@@ -140,6 +141,9 @@ class QqVision {
   }
   static bool _transient(Object error, String stage) {
     if (error is TimeoutException || error is SocketException || error is http.ClientException) return true;
+    // These inherit FormatException, but repeating an unchanged request
+    // won't fix a content refusal, length cap or explicit stop condition.
+    if (error is VisionIssue && const {'length', 'filtered', 'stopped'}.contains(error.kind)) return false;
     if (stage == 'primary' && error is FormatException) return true;
     final status = error is QwenVisionException ? error.statusCode
         : error is HttpException && error.message.startsWith('image_download_')

@@ -22,43 +22,70 @@ class CompanionAlbumSearchMatch {
 class CompanionAlbumSearchPolicy {
   const CompanionAlbumSearchPolicy._();
 
+  static final _categories = {
+    'self_image': RegExp(r'你自己|自己的|自拍|自画像|形象|鲸鱼娘'),
+    'memory': RegExp(r'回忆|纪念|我们俩|我们一起'),
+    'fishbowl_photo': RegExp(r'鱼缸岛|鲸鱼岛|岛上相册'),
+    'anime': RegExp(r'二次元|动漫|动画|漫画'),
+    'landscape': RegExp(r'风景|景色|自然|城市景观'),
+    'sticker': RegExp(r'表情包|反应图|梗图'),
+    'other': RegExp(r'其他|别的类别'),
+  };
+
+  // A request such as “随便发一张雪山的自拍” still has two constraints.
+  // Only a whole, unrestricted request can use the latest saved image.
+  static final _any = RegExp(
+    r'任意安全图片|随便|任意|任选|哪张都行|都可以|都行|来一张|发一张|来张|发张',
+  );
+  static String _subject(String query) => _semanticQuery(
+      query.replaceAll(_any, ' ').replaceFirst(RegExp(r'^把'), ' ')
+          .replaceAll(RegExp(r'发给我|发我|发来|发送|相册里|相册中'), ' '))
+      .replaceAll(RegExp(r'^(?:的|一张|那张|这张)\s*|的$'), '').trim();
+
+  static bool unrestricted(String query) {
+    final text = _normalize(query);
+    return _any.hasMatch(text) && _subject(text).isEmpty;
+  }
+
   static List<CompanionAlbumSearchMatch> rank({
     required String query,
     required Iterable<CompanionAlbumItem> items,
     int limit = 5,
+    bool forSend = false,
   }) {
     final normalized = _normalize(query);
-    final wantsSelfImage = RegExp(
-      r'(你自己|自己的|自拍|自画像|形象|鲸鱼娘)',
-    ).hasMatch(normalized);
-    final wantsMemory = RegExp(r'(回忆|纪念|我们俩|我们一起)').hasMatch(normalized);
-    final wantsIsland = RegExp(r'(鱼缸岛|鲸鱼岛|岛上相册)').hasMatch(normalized);
-    final wantsAnime = RegExp(r'(二次元|动漫|动画|漫画)').hasMatch(normalized);
-    final wantsLandscape = RegExp(r'(风景|景色|自然|城市景观)').hasMatch(normalized);
-    final wantsSticker = RegExp(r'(表情包|反应图|梗图)').hasMatch(normalized);
-    final wantsOther = RegExp(r'(其他|别的类别)').hasMatch(normalized);
+    final categories = _categories.entries
+        .where((entry) => entry.value.hasMatch(normalized)).toList();
     final semantic = _semanticQuery(normalized);
     final terms = _terms(semantic);
-    final hasCategoryIntent = wantsSelfImage ||
-        wantsIsland ||
-        wantsMemory ||
-        wantsAnime ||
-        wantsLandscape ||
-        wantsSticker ||
-        wantsOther;
+    // Fuzzy hits are useful to the model during read-only album.search. A
+    // send, however, needs support for each requested detail in the actual
+    // title/description, not just a tag, save reason or similar domain.
+    var subject = forSend ? _subject(normalized) : '';
+    for (final category in categories) {
+      subject = subject.replaceAll(category.value, ' ');
+    }
+    final details = subject.split(RegExp(r'[的\s]+')).where((v) => v.isNotEmpty).toList();
+    if (forSend && details.isEmpty && categories.isEmpty) return const [];
 
     final ranked = <CompanionAlbumSearchMatch>[];
+    candidates:
     for (final item in items) {
       if (item.nsfw || item.lifecycle != CompanionAlbumItem.saved) continue;
+      final evidence = forSend ? _normalize('${item.title} ${item.summary}') : '';
+      if (forSend && !details.every(evidence.contains)) continue;
 
       var score = 0.0;
-      if (wantsIsland && item.sourceKind == 'fishbowl_photo') score += 12;
-      if (wantsSelfImage && item.tags.contains('self_image')) score += 7;
-      if (wantsMemory && item.tags.contains('memory')) score += 7;
-      if (wantsAnime && item.tags.contains('anime')) score += 7;
-      if (wantsLandscape && item.tags.contains('landscape')) score += 7;
-      if (wantsSticker && item.tags.contains('sticker')) score += 7;
-      if (wantsOther && item.tags.contains('other')) score += 5;
+      for (final category in categories) {
+        final key = category.key;
+        final tagged = key == 'fishbowl_photo'
+            ? item.sourceKind == key : item.tags.contains(key);
+        if (tagged) {
+          score += key == 'fishbowl_photo' ? 12 : key == 'other' ? 5 : 7;
+        } else if (forSend && !category.value.hasMatch(evidence)) {
+          continue candidates;
+        }
+      }
 
       score += _fieldScore(semantic, terms, item.title, 7.0);
       score += _fieldScore(semantic, terms, item.summary, 5.0);
@@ -77,7 +104,7 @@ class CompanionAlbumSearchPolicy {
 
     ranked.sort(_compare);
     final safeLimit = limit.clamp(1, 8).toInt();
-    if (ranked.isNotEmpty) {
+    if (ranked.isNotEmpty || forSend) {
       return ranked.take(safeLimit).toList(growable: false);
     }
 
@@ -89,7 +116,7 @@ class CompanionAlbumSearchPolicy {
             !item.nsfw && item.lifecycle == CompanionAlbumItem.saved)
         .toList()
       ..sort((a, b) => _savedAt(b).compareTo(_savedAt(a)));
-    if (normalized.isEmpty && !hasCategoryIntent) return const [];
+    if (normalized.isEmpty && categories.isEmpty) return const [];
     return recent
         .take(safeLimit.clamp(1, 3).toInt())
         .map((item) => CompanionAlbumSearchMatch(
@@ -106,7 +133,8 @@ class CompanionAlbumSearchPolicy {
   ) {
     final byScore = b.score.compareTo(a.score);
     if (byScore != 0) return byScore;
-    return _savedAt(b.item).compareTo(_savedAt(a.item));
+    final byTime = _savedAt(b.item).compareTo(_savedAt(a.item));
+    return byTime != 0 ? byTime : b.item.id.compareTo(a.item.id);
   }
 
   static DateTime _savedAt(CompanionAlbumItem item) =>

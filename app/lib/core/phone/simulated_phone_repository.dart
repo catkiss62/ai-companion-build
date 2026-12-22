@@ -164,6 +164,7 @@ class SimulatedPhoneRepository {
         _noteIndexPicker = noteIndexPicker ?? Random.secure().nextInt;
 
   final AppDatabase db;
+  late final CompanionAlbumStorage albumStorage = CompanionAlbumStorage(db: db);
   final SimulatedCartGenerator _cartGenerator;
   final SimulatedDiaryGenerator _diaryGenerator;
   final SimulatedNoteGenerator _noteGenerator;
@@ -210,6 +211,7 @@ class SimulatedPhoneRepository {
   Future<SimulatedPhoneSnapshot> load({
     DateTime? now,
     bool refresh = true,
+    bool includeAlbumItems = true,
   }) async {
     await PhoneHistoryStore.migrate(await db.database);
     if (refresh) await refreshIfDue(now: now);
@@ -226,7 +228,8 @@ class SimulatedPhoneRepository {
         notesSeenAt.toString(),
       );
     }
-    final albumItems = await db.companionAlbumItems();
+    final albumItems = includeAlbumItems
+        ? await db.companionAlbumItems() : const <CompanionAlbumItem>[];
     return SimulatedPhoneSnapshot(
       enabled: await isEnabled(),
       diary: await _readList(_diaryKey),
@@ -324,7 +327,8 @@ class SimulatedPhoneRepository {
         DateTime.now().millisecondsSinceEpoch.toString(),
       );
 
-  Future<void> markAlbumRead() => db.markCompanionAlbumRead();
+  Future<void> markAlbumRead(Iterable<CompanionAlbumItem> visible) =>
+      db.markCompanionAlbumRead(visible);
 
   Future<bool> deleteBrowserVisit(String id) =>
       db.deleteCompanionBrowserVisit(id);

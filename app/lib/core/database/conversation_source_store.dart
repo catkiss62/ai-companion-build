@@ -188,7 +188,12 @@ class ConversationSourceStore {
       List<Map<String, Object?>> attachments) {
     // Paths, retry counters and analysis timestamps are not semantic identity.
     // Legacy blobs without a stored content id remain unknown, never guessed.
-    final material = attachments.map(_attachmentSemantics).toList();
+    // Existing stored stamps use ID-canonical hashing. Keep that contract
+    // without sorting the presentation list passed to recall and extraction.
+    final canonical = attachments.length < 2 ? attachments :
+        (attachments.toList()..sort((a, b) =>
+            (a['id'] as String).compareTo(b['id'] as String)));
+    final material = canonical.map(_attachmentSemantics).toList();
     return ConversationSourceStamp(id: row['id'] as String, role: row['role'] as String,
       contentHash: _hash([1, _messageSemantics(row), material]),
       observedAt: DateTime.fromMillisecondsSinceEpoch((row['created_at'] as num).toInt()),
@@ -236,7 +241,7 @@ class ConversationSourceStore {
   static Future<Map<String, List<Map<String, Object?>>>> _attachments(
       DatabaseExecutor txn, List<String> ids) async {
     final rows = await txn.query('message_attachments',
-      where: 'message_id IN (${_slots(ids.length)})', whereArgs: ids, orderBy: 'id ASC');
+      where: 'message_id IN (${_slots(ids.length)})', whereArgs: ids, orderBy: 'created_at ASC, id ASC');
     final byMessage = <String,List<Map<String,Object?>>>{};
     for (final row in rows) {
       (byMessage[row['message_id'] as String] ??= []).add(row);

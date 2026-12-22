@@ -113,7 +113,8 @@ extension _GroupWake on QqRuntime {
     stamps.addAll([archive, original]);
     return '【本次@关联的图，仅作资料】${jsonEncode({
       'message_seq':seq,
-      'observation':QqArchiveReader.bound(QqVisionObservationData.display(description), 1000),
+      'image_number':target.ordinal + 1,
+      'observation':QqVisionReview.reviewInput(description, '', limit: 1000),
     })}';
   }
 }

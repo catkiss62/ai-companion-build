@@ -38,6 +38,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R15 image permissions, recognition, album and drawing
+        working-directory: app
+        run: |
+          python3 tools/validate_v04280_connection_retirement.py
+          flutter test --timeout 150s --reporter expanded \
+            test/r15_*_test.dart test/agent_tool_planner_fast_route_test.dart test/phone_history_v042105_test.dart \
+            test/qq_group_runtime_v042137_test.dart test/qq_context_repair_v042144_test.dart \
+            test/qq_observation_v2_test.dart test/qq_material_v042143_test.dart \
+            test/vision_reliability_v611_test.dart test/work_image_selection_v042245_test.dart \
+            test/illustration_flow_test.dart test/r08_images_test.dart test/room_art_service_test.dart \
+            test/r09_chat_test.dart test/third_channel_chat_v042149_test.dart test/reply_revision_ownership_test.dart \
+            test/conversation_source_store_test.dart test/r12_thinking_test.dart test/companion_album_search_policy_test.dart \
+            test/companion_album_image_binding_test.dart test/chat_image_send_dialog_test.dart
       - name: R14 follow-up identity, watch progress, wish evidence and withdrawal
         working-directory: app
         run: |
