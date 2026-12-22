@@ -21,6 +21,9 @@ class ImageRequest {
       r'(?:上次|刚才|之前|昨天|以前)(?:你)?(?:已经)?(?:给我)?发(?:送)?(?:过|了)?(?:给我)?的?');
   static final _notRequest = RegExp(
       r'如果|假如|假设|举例|比如|复述|引用|有没有发|发过吗|保存了吗|'
+      r'(?:怎么|如何|怎样|教我).{0,8}(?:保存|收藏|发图|发送)|(?:保存|收藏|发图)(?:方式|方法|步骤)|'
+      r'(?:我|你|他|她|昨天|之前|已经|刚才|上次).{0,8}(?:保存|收藏|存下)了|'
+      r'(?:^|[，,。！？!?；;])(?:还是|先|就)?(?:取消|算了|撤销|不用了|不要了|别找了|不发了|不存了)(?:吧|了|掉)?[，,。！？!?；;]*$|'
       r'(?:为什么|怎么会|会不会|能否|是否|支不支持|支持|功能|能力).{0,20}(?:相册|联网|上网|发|保存|收藏)|'
       r'(?:照片|图片|截图|图里|图上|对方|朋友|群友).{0,6}(?:说|写|显示|要求)[的是着：:]*');
   static const _negative = r'(?:不需要|不要|不用|不必|无需|别|禁止|没让你|不许|不想|不准)';
@@ -42,7 +45,7 @@ class ImageRequest {
     // observation if one is passed by a different caller in the future.
     if (raw.contains('[用户发送了一张') || raw.contains('视觉模型观察：')) return none;
     final own = ReadInstruction.unquoted(QqContextEvidence.personalText(raw));
-    if (_notRequest.hasMatch(own)) return none;
+    if (_notRequest.hasMatch(own.replaceAll(RegExp(r'\s+'), ''))) return none;
     final text = own.replaceAllMapped(RegExp(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’|`[^`]*`'),
         (m) => _send.hasMatch(m[0]!) || _save.hasMatch(m[0]!) ? '' : m[0]!.substring(1,m[0]!.length-1)).replaceAll(RegExp(r'\s+'), ' ');
     if (!_media.hasMatch(text)) return none;
@@ -54,6 +57,9 @@ class ImageRequest {
     final historic = RegExp(r'(?:以前|上次|昨天|之前)[^，,。！!？?；;]{0,15}(?:让我|让你|叫你|请你|帮我|给我|你把)');
     final again = RegExp(r'(?:再|重新|现在|这次)(?:帮我|给我|请你|麻烦你)?(?:发|找|搜|保存|收藏|存)');
     if (historic.hasMatch(compact) && !again.hasMatch(compact)) return none;
+    // A declined lookup cannot be upgraded to a more powerful search
+    // operation merely because the sentence also says 给我找/给我搜.
+    if (RegExp(_negative + r'(?:再|去|帮我|替我|给我|上网|联网)*(?:找|搜)').hasMatch(compact)) return none;
     final save = !_noSave.hasMatch(compact) && _save.hasMatch(compact);
     final send = !_noSend.hasMatch(compact) && _send.hasMatch(compact);
     if (!send && !save) return none;

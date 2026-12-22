@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -122,7 +123,23 @@ void main() {
       expect(await db.readyImageReplyId(), isNull);
       await controller.retryImageVision(original, attachmentId: images[1].id);
       expect(requests, hasLength(1));
-      await controller.retryImageVision(original, attachmentId: images.first.id);
+      // Another text turn may still occupy the controller when the first
+      // automatic wake fires. Observe the next backoff without making a
+      // real text request or reaching into the controller's private state.
+      final nextWake = Completer<void>();
+      await runZoned(() async {
+        await controller.retryImageVision(original, attachmentId: images.first.id);
+        controller.sending = true;
+        await nextWake.future.timeout(const Duration(seconds: 10));
+        controller.sending = false;
+      }, zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          if (duration == const Duration(seconds: 4) && !nextWake.isCompleted) {
+            nextWake.complete();
+          }
+          return parent.createTimer(zone, duration, callback);
+        },
+      ));
       expect(requests.last, contains('第 1/2 张图片'));
       expect((await db.messageAttachmentsFor('user')).every(
           (a) => a.visionCompleted && a.visionAttempts == 1), isTrue, reason: controller.error);

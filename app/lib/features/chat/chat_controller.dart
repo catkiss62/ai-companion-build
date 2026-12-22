@@ -889,7 +889,10 @@ class ChatController extends ChangeNotifier {
 
   void _resumeUnfinishedVisionWhenIdle() {
     unawaited(Future<void>(() async {
-      if (_disposed || sending || analyzingImage) return;
+      // A one-shot wake may fire while this controller is regenerating.
+      // Check for queued work before going idle; the busy path below re-arms
+      // only while a real image is still pending.
+      if (_disposed) return;
       final ready = await db.readyImageReplyId();
       final pending = ready ?? await db.unfinishedVisionMessageId();
       if (pending == null || _disposed) return;
@@ -1122,12 +1125,17 @@ class ChatController extends ChangeNotifier {
     String? attachmentId,
     String telemetrySource = 'recovery',
   }) async {
-    if (_disposed || analyzingImage || sending || !await canStartTurn()) return;
+    if (_disposed) return;
+    if (analyzingImage || sending || !await canStartTurn()) {
+      if (telemetrySource != 'retry') _waitForImageLane();
+      return;
+    }
     final acquired = await db.tryAcquireLocalLease(
       'image_vision_lease',
       holdFor: const Duration(seconds: 30),
     );
     if (!acquired) {
+      if (telemetrySource != 'retry') _waitForImageLane();
       await AttachmentPipelineTelemetry.record(
         db,
         stage: 'vision',
