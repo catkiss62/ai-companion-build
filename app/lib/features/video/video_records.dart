@@ -343,8 +343,10 @@ class VideoRecords {
     });
   }
 
-  static bool discussed(String rawReply, String evidence, {String? visibleReply}) =>
-      VideoReplyEvidence.delivered(rawReply, evidence, visibleReply:visibleReply);
+  static bool discussed(String rawReply, String evidence, {
+    String? visibleReply, String? expectedId, Iterable<String> priorReads = const [],
+  }) => [evidence, ...priorReads].any((context) => VideoReplyEvidence.delivered(
+      rawReply, context, visibleReply: visibleReply, expectedId: expectedId));
 
   static Future<void> answered(DatabaseExecutor txn, String key) async {
     await txn.delete('settings', where: 'key=?', whereArgs: [key]);
@@ -803,6 +805,7 @@ class VideoRecords {
     String query,
     DateTime turnAt, {
     String previousUser = '',
+    String? videoReviewHint,
     void Function(String)? onReadCompleted,
     void Function(String)? onSelected,
     void Function(Map<String, dynamic>, int, String)? onReviewTarget,
@@ -821,7 +824,7 @@ class VideoRecords {
     final reference = RegExp(
       r'(?:上次|刚才|之前|刚刚|看过|分享|发给|发你|这[个条部]|那[个条部]).{0,12}视频|视频.{0,6}(?:里|中|看|讲|说|结尾|内容|怎么样)|分\s*[Pp]',
     );
-    final times = videoReviewTimes(q);
+    final times = videoReviewTimes(q, hint: videoReviewHint);
     final timed = times.positionMs != null;
     final reviewAt = times.reviewAt;
     final detail = timed || RegExp(
@@ -1151,6 +1154,8 @@ class VideoRecords {
         if (reviewAt != null && _hasPosition(h, reviewAt) &&
             (named || referenced || linked || justSharedFollowup || handle.isNotEmpty)) {
           onReviewTarget?.call(h, reviewAt, scope);
+        } else if (timed && times.positionsMs.length > 1 && onReviewTarget != null) {
+          data['复看状态'] = '这次只提供已存笔记，没有重新取帧。若复看位置不明，请先确认具体时点。';
         }
         final List<String> matched;
         if (timed) {

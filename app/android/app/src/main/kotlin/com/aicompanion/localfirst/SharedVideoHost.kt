@@ -72,7 +72,11 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
             preferences.edit().putString("events", history.toString()).apply()
         }
     }
+    private val releaseIdleService = Runnable { stopService() }
+    private var inNetworkGrace = false
     private fun stopService() {
+        main.removeCallbacks(releaseIdleService)
+        inNetworkGrace = false
         if (service) context.stopService(serviceIntent)
         service = false
     }
@@ -167,6 +171,12 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method == "cacheReviewVideo" &&
+            (session.isEmpty() || call.argument<String>("session") != session ||
+             dir?.name != call.argument<String>("job") || localUri != null)) {
+            result.success(false)
+            return
+        }
         if (cacheChannel.handle(call, result)) return
         val id = call.argument<String>("session").orEmpty()
         when (call.method) {
@@ -247,6 +257,19 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 return
             }
             "downloadDiagnostics" -> { result.success(preferences.getString("events", "[]")); return }
+            "waitForNetwork" -> {
+                // Keep the existing foreground slot briefly for a handoff only.
+                // Repeated failed probes must not extend the grace period.
+                if (service && !SharedVideoService.timedOut) {
+                    if (!inNetworkGrace) {
+                        inNetworkGrace = true
+                        main.postDelayed(releaseIdleService, 20_000L)
+                    }
+                    SharedVideoService.showWait(call.argument<Boolean>("mobile") == true)
+                } else stopService()
+                result.success(null)
+                return
+            }
             "finishJob" -> { stopService(); result.success(null); return }
             "resetChangedTransfer" -> {
                 val target = jobDir(requireNotNull(call.argument<String>("job")))
@@ -285,15 +308,22 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                     result.error("network", if (cellular) "等待可用网络" else "等待 Wi-Fi", chosenRoute?.waitingReason(cellular))
                     return
                 }
+                if (!review && job != null && service && SharedVideoService.timedOut) stopService()
                 if (!review && job != null && !service) {
                     try {
-                        SharedVideoService.timedOut = false
+                        SharedVideoService.prepareStart()
                         if (android.os.Build.VERSION.SDK_INT >= 26) context.startForegroundService(serviceIntent)
                         else context.startService(serviceIntent)
                         service = true
                     } catch (_: IllegalStateException) {
                         result.error("foreground","回到聊天后可继续视频任务",null); return
+                    } catch (_: SecurityException) {
+                        result.error("foreground","系统暂时不允许启动视频服务",null); return
                     }
+                } else if (!review && job != null && inNetworkGrace) {
+                    main.removeCallbacks(releaseIdleService)
+                    inNetworkGrace = false
+                    SharedVideoService.showWait(null)
                 }
                 localUri = call.argument<String>("localUri")?.let(LocalVideoInput::uri)
                 session = UUID.randomUUID().toString()
@@ -415,6 +445,7 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 val code = when {
                     e is VideoStorageFull || isStorageFull(e) -> "no_space"
                     e is VideoSourceChanged -> "source_changed"
+                    id == session && service && SharedVideoService.timedOut -> "foreground"
                     id == session && !isConnected() -> "network"
                     // Only a broken subscription POST on the same live route
                     // is eligible for the image transport's short retry.
@@ -508,6 +539,7 @@ class SharedVideoHost(activity: android.app.Activity, messenger: BinaryMessenger
                 }
             }
             return mapOf("status" to status, "body" to bytes.toByteArray(),
+                "retryAfter" to conn.getHeaderField("Retry-After").orEmpty(),
                 "location" to conn.getHeaderField("Location").orEmpty())
         } finally { sockets.remove(key); conn.disconnect() }
     }

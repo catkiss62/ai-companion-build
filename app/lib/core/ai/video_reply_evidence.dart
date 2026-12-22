@@ -22,7 +22,7 @@ class VideoReplyEvidence {
     return value;
   }
 
-  static bool delivered(String raw, String context, {String? visibleReply}) {
+  static bool delivered(String raw, String context, {String? visibleReply, String? expectedId}) {
     final tags = _tag.allMatches(raw).toList();
     final start = context.indexOf('\n{');
     if (tags.length != 1 || start < 0 || visible(raw).trim().isEmpty)
@@ -38,12 +38,22 @@ class VideoReplyEvidence {
           response.length > 300 ||
           !body.contains(response.trim()))
         return false;
-      if (proof['id'] != source['video_id'] ||
+      if ((expectedId != null && proof['id'] != expectedId) ||
+          proof['id'] != source['video_id'] ||
           proof['id'] is! String ||
           quote is! String ||
           quote.trim().isEmpty ||
           quote.length > 200)
         return false;
+      // A page can prove only what was actually returned for that minute.
+      // Never use the prompt, title, or the rest of the stored transcript.
+      if (source.containsKey('minute')) {
+        final minute = source['minute'], count = source['时段总数'];
+        final page = source['时段资料'];
+        return minute is int && count is int && minute >= 0 && minute < count &&
+            (!proof.containsKey('minute') || proof['minute'] == minute) &&
+            page is String && page.contains(quote);
+      }
       return [
         source['阅读摘要'],
         ...(source['相关时段'] as List? ?? []),

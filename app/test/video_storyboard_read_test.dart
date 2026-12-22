@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:ai_companion_localfirst/features/video/bili_source.dart';
 import 'package:ai_companion_localfirst/features/video/video_reader.dart';
 import 'package:flutter/services.dart';
@@ -28,6 +30,8 @@ void main() {
       final requests = <List<String>>[];
       final budgets = <int>[];
       final captions = <String>[];
+      var truncate = 0, omitUsage = false;
+      var gaps = false, decodeCount = 0, uploadCount = 0;
       Uint8List image(int value) => Uint8List.fromList([value]);
       host.setMockMethodCallHandler(WifiVideoClient.channel, (call) async {
         switch (call.method) {
@@ -36,8 +40,18 @@ void main() {
           case 'duration':
             return 32200;
           case 'embeddedSubtitles':
+            if (gaps) {
+              return {'cues': [
+                for (int i = 1; i <= 5; i++)
+                  {'start': i * 5000, 'end': i * 5000 + 1000, 'text': '第$i条字幕'},
+              ]};
+            }
             return <String, dynamic>{'cues': []};
           case 'audio':
+            if (gaps) {
+              decodeCount++;
+              return {'state': 'wav', 'wav': Uint8List(32044)};
+            }
             return {'state': 'silence'};
           case 'subtitleStrip':
             return {'image': image(4)};
@@ -62,10 +76,18 @@ void main() {
               'candidates': 129,
             };
           case 'request':
+            final url = call.arguments['url'] as String;
+            if (url.endsWith('/tools/asr') || url.endsWith('/speech_to_text')) {
+              uploadCount++;
+              return {'status': url.endsWith('/tools/asr') ? 403 : 404,
+                'location': '', 'body': Uint8List(0)};
+            }
             final json = jsonDecode(
               utf8.decode((call.arguments['body'] as Uint8List)),
             );
-            budgets.add(json["max_tokens"] as int);
+            budgets.add((json['max_tokens'] ?? json['max_completion_tokens']) as int);
+            final truncated = truncate > 0;
+            if (truncated) truncate--;
             final items = (json['messages'] as List).last['content'] as List;
             requests.add([
               for (final item in items)
@@ -81,12 +103,14 @@ void main() {
                   jsonEncode({
                     'choices': [
                       {
+                        if (truncated) 'finish_reason': 'length',
                         'message': {
                           'content': jsonEncode({'summary': '第26秒有角色静止镜头'}),
                         },
                       },
                     ],
-                    'usage': {'prompt_tokens': 123},
+                    if (!omitUsage || !truncated)
+                      'usage': {'prompt_tokens': 123},
                   }),
                 ),
               ),
@@ -152,6 +176,51 @@ void main() {
       await read({}, null, note: '倒计时26秒后提醒我');
       await read({}, null, note: '分别对比两个视频第26秒的结尾');
       expect(frames, [26000, 26000, 26000, 29700, null, null]);
+
+      // R16. A truncated response consumes a request, even though it cannot
+      // contribute a minute note. The final text summary has its own receipt.
+      truncate = 1;
+      final expanded = await read({}, (value) async => checkpoint = value);
+      expect(budgets.sublist(budgets.length - 3), [8192, 16384, 4096]);
+      expect(expanded.metrics, contains('成功 2 次 · 请求尝试 3 次'));
+      expect(expanded.metrics, contains('订阅 0 次 · 官方 3 次'));
+      expect(expanded.metrics, contains('输入 token 369'));
+      expect(checkpoint['tokens'], 246);
+      final afterRetry = await read(checkpoint, null);
+      expect(afterRetry.metrics, contains('输入 token 369'));
+      expect(afterRetry.metrics, contains('请求尝试 3 次'));
+      final oldCheckpoint = Map<String, dynamic>.of(checkpoint)
+        ..removeWhere((key, _) => key.endsWith('Attempts') || key == 'oldCalls')
+        ..['reports'] = 1
+        ..['tokens'] = 123;
+      final fromOld = await read(oldCheckpoint, null);
+      expect(fromOld.metrics, contains('旧时段 1 次成功，来源及重试未知'));
+      expect(fromOld.metrics, contains('输入 token 合计未知（已知 246）'));
+
+      truncate = 2;
+      omitUsage = true;
+      await expectLater(read({}, (value) async => checkpoint = value), throwsFormatException);
+      expect(checkpoint['officialAttempts'], 2);
+      expect(checkpoint['segments'], isEmpty);
+      expect(checkpoint['frames'], 0);
+      expect(checkpoint['evidence'], isEmpty);
+      expect(checkpoint['pendingAudio'], isNotEmpty);
+      final recovered = await read(checkpoint, null);
+      expect(recovered.metrics, contains('成功 2 次 · 请求尝试 4 次'));
+      expect(recovered.metrics, contains('输入 token 合计未知（已知 246，2 次未返回）'));
+      expect(recovered.evidence, hasLength(1));
+
+      await const FirstChannelPlan(enabled: true, apiKey: 'plan-fixture')
+          .save(SecureConfig.instance);
+      gaps = true;
+      final onPlan = await read({}, null);
+      expect(decodeCount, 1);
+      expect(uploadCount, 2);
+      expect(onPlan.metrics, contains('转写请求 2 次'));
+      expect(onPlan.evidence.single, contains('第5条字幕'));
+      expect(onPlan.metrics, contains('订阅 2 次 · 官方 0 次'));
+      expect(onPlan.metrics, contains('输入 token 246'));
+      await const FirstChannelPlan().save(SecureConfig.instance);
     },
   );
 }

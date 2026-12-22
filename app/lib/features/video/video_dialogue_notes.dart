@@ -145,34 +145,42 @@ extension VideoDialogueNotes on VideoRecords {
 
   static bool _isUserAssertion(String message, String quote) {
     if (quote.isEmpty || quote.length > 240) return false;
-    // Check the original sentence so extracting a fragment from a question or
-    // an attributed statement cannot turn it into the user's own observation.
-    for (final match in RegExp(r'[^。！？!?\n]+[。！？!?]?').allMatches(message)) {
-      final sentence = match[0]!.trim();
-      if (!sentence.contains(quote)) continue;
-      final clauses = sentence.split(RegExp(r'[，,；;]'));
-      final relevant =
-          clauses.where((c) => c.contains(quote)).firstOrNull ?? sentence;
-      if (RegExp(
-        r'[?？]|是不是|有没有|会不会|能不能|是什么|是谁|在哪[里儿]|(?:吗|么|对吧)[。！!]?\s*$',
-      ).hasMatch(relevant))
-        continue;
-      if (RegExp(
-        r'[，,]\s*(?:对吗|对吧|是吗|是吧|对不对|是不是)[？?。!！]?\s*$',
-      ).hasMatch(sentence))
-        continue;
-      final before = sentence.substring(
-        0,
-        sentence.indexOf(quote) + quote.length,
-      );
-      final attributed = RegExp(
-        r'听说|据说|转述|(?:群里|群友|群员|网友|有人|别人|你|他|她)(?:有人|刚才)?(?:说|猜|觉得)|可能是|也许是|我猜',
-      );
-      final claim = before
-          .split(RegExp(r'[，,；;](?=\s*(?:其实|我看到|我看见|我确认|实际上))'))
-          .last;
-      if (attributed.hasMatch(claim)) continue;
-      return true;
+    // Check every sentence touched by one continuous source span. Neither a
+    // question suffix nor an attribution prefix may be cropped out by the model.
+    final sentences = RegExp(r'[^。！？!?\n]+[。！？!?]?').allMatches(message).toList();
+    for (final hit in quote.allMatches(message)) {
+      var valid = true, evidence = false;
+      for (final sentence in sentences) {
+        if (sentence.end <= hit.start || sentence.start >= hit.end) continue;
+        final start = hit.start > sentence.start ? hit.start : sentence.start;
+        final end = hit.end < sentence.end ? hit.end : sentence.end;
+        if (message.substring(start, end).trim().isEmpty) continue;
+        evidence = true;
+        final whole = sentence[0]!.trim();
+        final prefix = message.substring(sentence.start, end);
+        final claim = prefix.split(
+          RegExp(r'[，,；;](?=\s*(?:其实|我看到|我看见|我确认|实际上))'),
+        ).last;
+        if (RegExp(r'[?？]|是不是|有没有|会不会|能不能|是什么|是谁|在哪[里儿]|(?:吗|么|对吧|对不对)[。！!]?\s*$')
+                .hasMatch(whole) ||
+            RegExp(r'听说|据说|转述|(?:群里|群友|群员|网友|朋友|有人|别人|你)(?:有人|刚才)?(?:说|猜|觉得)|可能是|也许是|我猜|我估计|好像是|[他她](?:猜|觉得)')
+                .hasMatch(claim)) {
+          valid = false;
+          break;
+        }
+        // “她说” on its own could be hearsay. A time or an explicit
+        // on-screen speaker before that line establishes in-video dialogue.
+        for (final speech in RegExp(r'[他她](?:刚才)?(?:也)?说').allMatches(claim)) {
+          final before = claim.substring(0, speech.start);
+          if (videoPositionsMs(before).isEmpty &&
+              !RegExp(r'片[中内里]|视频[中里]|画面[里中]|角色|台词').hasMatch(before)) {
+            valid = false;
+            break;
+          }
+        }
+        if (!valid) break;
+      }
+      if (valid && evidence) return true;
     }
     return false;
   }
@@ -354,6 +362,7 @@ extension VideoDialogueNotes on VideoRecords {
       // One message owns one note even when it connects two distant shots.
       // Derive times only from verified user words, never the model's summary.
       final quoted = videoPositionsMs(quote);
+      if (quoted.any((ms) => !VideoRecords._hasPosition(header, ms))) return;
       final positions = (quoted.isNotEmpty
               ? quoted
               : timeQuote is String &&

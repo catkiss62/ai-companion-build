@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show HttpDate;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:http/http.dart' as http;
 
 import '../../core/ai/deepseek_client.dart';
@@ -12,6 +14,42 @@ import '../../core/storage/secure_config.dart';
 
 typedef VideoTranscript = ({String text, int durationMs});
 
+/// One video task may reopen its reader after a network change. These limits
+/// never leave memory or affect another task, vision or text requests.
+class VideoAsrLimits {
+  VideoAsrLimits({DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
+  final DateTime Function() _clock;
+  String? _subscription, _base;
+  DateTime? _subscriptionRetry, _baseRetry;
+
+  void clear() {
+    _subscription = _base = null;
+    _subscriptionRetry = _baseRetry = null;
+  }
+
+  bool _waiting(DateTime? until) => until == null || _clock().isBefore(until);
+  bool _skipPlan(String key) => _subscription == key && _waiting(_subscriptionRetry);
+  bool _skipBase(String key) => _base == key && _waiting(_baseRetry);
+
+  DateTime _retryAfter(String? header) {
+    final now = _clock();
+    final value = header?.trim() ?? '';
+    final seconds = int.tryParse(value);
+    if (seconds != null && seconds >= 0) {
+      // More than a day already exceeds the lifetime of this short task.
+      return now.add(Duration(seconds: math.min(seconds, 86400)));
+    }
+    if (value.isNotEmpty) {
+      try {
+        return HttpDate.parse(value);
+      } catch (_) {
+        // Invalid HTTP date. Use the short local backoff below.
+      }
+    }
+    return now.add(const Duration(seconds: 20));
+  }
+}
+
 /// One reader owns one ASR transport. Each WAV is an independent request,
 /// so a failure halfway through a video can still fall back for that clip.
 class VideoAsr {
@@ -20,7 +58,8 @@ class VideoAsr {
     required this.clientFactory,
     required this.current,
     this.timeout = const Duration(seconds: 120),
-  });
+    VideoAsrLimits? limits,
+  }) : _limits = limits ?? VideoAsrLimits();
 
   final SecureConfig secure;
   final http.Client Function() clientFactory;
@@ -28,8 +67,36 @@ class VideoAsr {
   final Duration timeout;
   final _clients = <http.Client>{};
   bool _closed = false;
-  String? _unsupported;
-  DateTime? _retryAfter;
+  final VideoAsrLimits _limits;
+  int uploads = 0;
+
+  static String _baseKey(Uri uri, String key) =>
+      sha256.convert(utf8.encode(jsonEncode([uri.toString(), key.trim()]))).toString();
+
+  // Skip decoding the WAV as well as the upload only when both routes are
+  // known unavailable. The router still checks the actual target at dispatch.
+  Future<void> checkBeforeDecode() async {
+    if (_limits._base == null || !_limits._waiting(_limits._baseRetry)) return;
+    final base = await secure.readFirstProfile();
+    if (!_limits._skipBase(_baseKey(_baseUri(base.endpoint), base.apiKey))) return;
+    final plan = await FirstChannelPlan.read(secure);
+    if (_closed || !await current()) {
+      throw const GenerationSuspendedByRuntimeGateException();
+    }
+    if (!plan.active || _limits._skipPlan(plan.fingerprint)) _unavailable();
+  }
+
+  Never _unavailable() => throw StateError(_limits._baseRetry == null
+      ? '本条视频的转写接口不可用，继续读取画面和字幕'
+      : '转写接口限流，暂时跳过音轨');
+
+  Never _rejectBase(int status, String baseKey, String? retryAfter) {
+    if (const {401, 403, 404, 405, 410}.contains(status) || status == 429) {
+      _limits._base = baseKey;
+      _limits._baseRetry = status == 429 ? _limits._retryAfter(retryAfter) : null;
+    }
+    throw StateError('音轨转写失败（状态码 $status）');
+  }
 
   // The subscription uses MiniMax's native multipart API, not DeepSeek's
   // /tools/asr. Never derive the subscription host from a user-editable URL.
@@ -53,6 +120,7 @@ class VideoAsr {
     final base = await secure.readFirstProfile();
     if (base.apiKey.trim().isEmpty) throw StateError('第一通道缺少 API Key');
     final baseUri = _baseUri(base.endpoint);
+    final baseKey = _baseKey(baseUri, base.apiKey);
     final plan = await FirstChannelPlan.read(secure);
     final fingerprint = plan.fingerprint;
     Future<bool> valid() async => !_closed && await current();
@@ -63,20 +131,19 @@ class VideoAsr {
       }
     }
 
-    final skip = _unsupported == fingerprint &&
-        (_retryAfter == null || DateTime.now().isBefore(_retryAfter!));
     return FirstChannelSession().request<VideoTranscript>(
       secure: secure, apiKey: base.apiKey, endpoint: base.endpoint,
       model: 'asr', usageLane: 'video_asr',
       timeout: timeout, current: valid,
       send: (target, remaining) async {
-        if (target.isPlan && skip) {
+        if (target.isPlan && _limits._skipPlan(fingerprint)) {
           // Let the router perform its usual checks before using the base
           // profile, without another audio upload to an unsupported endpoint.
           throw const FormatException('订阅接口暂时无法转写');
         }
         await check();
         final subscription = target.isPlan;
+        if (!subscription && _limits._skipBase(baseKey)) _unavailable();
         if (subscription && (!plan.active || target.endpoint != FirstChannelPlan.endpoint ||
             target.apiKey != plan.apiKey)) {
           throw const GenerationSuspendedByRuntimeGateException();
@@ -94,12 +161,15 @@ class VideoAsr {
         _clients.add(client);
         final attempt = target.trace?.begin(plan: subscription,
             official: DeepSeekClient.isOfficialEndpoint(target.endpoint), mode: 'json');
+        String? retryAfter;
         try {
+          uploads++;
           final response = await client.send(request)
               .then(http.Response.fromStream).timeout(remaining);
           attempt?.status(response.statusCode);
           await check();
-          final result = _decode(response, subscription, wav.length);
+          retryAfter = response.headers['retry-after'];
+          final result = _decode(response, subscription, wav.length, baseKey);
           attempt?.output();
           attempt?.complete();
           return result;
@@ -108,15 +178,17 @@ class VideoAsr {
           // Only an explicit account-wide denial belongs in the shared
           // cooldown. A missing ASR entitlement must never disable vision.
           if (error.transient || error.fundsExhausted) rethrow;
-          _unsupported = fingerprint;
-          _retryAfter = error.status == 429 || error.code == 2062
-              ? DateTime.now().add(const Duration(seconds: 20)) : null;
+          if (error.invalidProfile || error.status == 429 || error.code == 2062) {
+            _limits._subscription = fingerprint;
+            _limits._subscriptionRetry = error.status == 429 || error.code == 2062
+                ? _limits._retryAfter(retryAfter) : null;
+          }
           throw const FormatException('订阅接口暂时无法转写');
         } on FormatException catch (error) {
           attempt?.failed(error);
           if (subscription) {
-            _unsupported = fingerprint;
-            _retryAfter = null;
+            _limits._subscription = fingerprint;
+            _limits._subscriptionRetry = null;
           }
           throw const FormatException('没有返回有效转写文字');
         } catch (error) {
@@ -132,18 +204,23 @@ class VideoAsr {
     );
   }
 
-  static VideoTranscript _decode(http.Response response, bool subscription, int bytes) {
+  VideoTranscript _decode(http.Response response, bool subscription, int bytes, String baseKey) {
     final status = response.statusCode;
     if (status != 200) {
       if (subscription) {
         FirstChannelFailure.check(status, utf8.decode(response.bodyBytes, allowMalformed: true));
         throw FirstChannelFailure(status);
       }
-      throw StateError('音轨转写失败（HTTP $status）');
+      _rejectBase(status, baseKey, response.headers['retry-after']);
     }
     final body = utf8.decode(response.bodyBytes);
     final data = subscription ? FirstChannelFailure.decodeEnvelope(body) : jsonDecode(body);
     if (subscription) FirstChannelFailure.checkFrame(status, data);
+    if (!subscription && data is Map && data['error'] != null) {
+      final code = FirstChannelFailure.embeddedStatus(data);
+      if (code != null) _rejectBase(code, baseKey, response.headers['retry-after']);
+      throw const FormatException('没有返回转写文字');
+    }
     if (data is! Map || data['text'] is! String) {
       throw const FormatException('没有返回转写文字');
     }

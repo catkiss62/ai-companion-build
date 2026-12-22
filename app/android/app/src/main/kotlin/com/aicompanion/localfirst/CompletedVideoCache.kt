@@ -21,10 +21,12 @@ internal class CompletedVideoCache(
 ) {
     companion object {
         const val lifetimeMs = 24L * 60 * 60 * 1000
+        const val reviewLifetimeMs = 10L * 60 * 1000
         private const val marker = "review-completed"
     }
 
-    data class Entry(val dir: File, val scope: String, val completedAt: Long, val uri: String?, val bytes: Long)
+    data class Entry(val dir: File, val scope: String, val completedAt: Long, val uri: String?, val bytes: Long,
+                     val expiresAt: Long = completedAt + lifetimeMs)
 
     private fun fresh(at: Long, now: Long) = at > 0 && at <= now && now - at < lifetimeMs
     private fun validId(id: String) = runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
@@ -42,7 +44,10 @@ internal class CompletedVideoCache(
             val available = if (uri != null) bytes == 0L && mayReadUri(uri) &&
                 (uriVersion == null || p.getProperty("uriVersion")?.let { it == uriVersion.invoke(uri) } == true)
                 else bytes in 1..maxBytes && source.isFile && source.length() == bytes
-            if (available && fresh(at, now)) Entry(dir, scope, at, uri, bytes) else null
+            val until = p.getProperty("reviewUntil")?.let {
+                it.toLong().also { deadline -> require(deadline > at && deadline - at <= reviewLifetimeMs) }
+            } ?: (at + lifetimeMs)
+            if (available && fresh(at, now) && now < until) Entry(dir, scope, at, uri, bytes, until) else null
         }.getOrNull()
     }
 
@@ -73,13 +78,17 @@ internal class CompletedVideoCache(
         entries(null).firstOrNull { it.dir.name == job && it.scope == scope }
     }
 
-    fun retain(job: String, scope: String, completedAt: Long, local: Boolean, requestedUri: String?): Boolean =
+    fun retain(job: String, scope: String, completedAt: Long, local: Boolean, requestedUri: String?,
+               reviewUntil: Long? = null): Boolean =
         synchronized(videoSourceFilesLock) {
             require(validId(job))
             val existing = entries(null)
             val current = existing.firstOrNull { it.dir.name == job }
             if (current != null) return@synchronized current.scope == scope && current.completedAt == completedAt
-            if (!fresh(completedAt, clock())) return@synchronized false
+            val now = clock()
+            if (!fresh(completedAt, now)) return@synchronized false
+            if (reviewUntil != null && (local || reviewUntil <= now ||
+                    reviewUntil - completedAt > reviewLifetimeMs)) return@synchronized false
             val task = File(taskRoot, job)
             val done = File(task, marker)
             if (!task.isDirectory || done.exists()) return@synchronized false
@@ -114,6 +123,7 @@ internal class CompletedVideoCache(
                     setProperty("scope", scope)
                     setProperty("completedAt", completedAt.toString())
                     setProperty("bytes", bytes.toString())
+                    if (reviewUntil != null) setProperty("reviewUntil", reviewUntil.toString())
                     if (uri != null) setProperty("uri", uri)
                     if (version != null) setProperty("uriVersion", version)
                 }

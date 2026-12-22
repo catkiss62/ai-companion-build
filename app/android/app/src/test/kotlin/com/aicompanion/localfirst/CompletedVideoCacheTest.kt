@@ -41,6 +41,26 @@ class CompletedVideoCacheTest {
         assertFalse(entry.dir.exists())
     }
 
+    @Test fun temporaryReviewSharesCapacityAndNeverExtendsEitherDeadline() {
+        val first = video(2)
+        val second = video(3)
+        val draft = video(4)
+        val from = now
+        assertTrue(store().retain(first.name, "", now++, false, null))
+        assertTrue(store().retain(second.name, "", now++, false, null))
+        val until = from + CompletedVideoCache.reviewLifetimeMs
+        assertFalse(store().retain(draft.name, "", now, false, null, now + CompletedVideoCache.reviewLifetimeMs + 1))
+        assertTrue(store().retain(draft.name, "", now, false, null, until))
+        ownership.clear(draft)
+        assertNull(store().lookup(first.name, ""))
+        assertEquals(until, store().lookup(draft.name, "")!!.expiresAt)
+        now = until - 1
+        assertNotNull(store().lookup(draft.name, ""))
+        now = until
+        assertNull(store().lookup(draft.name, ""))
+        assertEquals(from + 1 + CompletedVideoCache.lifetimeMs, store().lookup(second.name, "")!!.expiresAt)
+    }
+
     @Test fun originalDeadlineSurvivesRestartAccessAndRecovery() {
         val item = video(6, true)
         val done = now

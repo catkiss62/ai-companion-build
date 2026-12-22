@@ -36,7 +36,7 @@ class VideoCacheExpiryService : JobService() {
 
         internal fun schedule(context: Context, entries: List<CompletedVideoCache.Entry>, running: Int? = null) {
             val jobs = context.getSystemService(JobScheduler::class.java) ?: return
-            val at = entries.minOfOrNull { it.completedAt + CompletedVideoCache.lifetimeMs }
+            val at = entries.minOfOrNull { it.expiresAt }
             // Never replace a running expiry with its successor under the same ID:
             // jobFinished for the old run must not cancel the newly scheduled job.
             val candidates = listOf(firstJob, secondJob).filter { it != running }

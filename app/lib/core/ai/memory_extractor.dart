@@ -683,7 +683,7 @@ ${openWishes.isEmpty ? '' : '愿望私有标记：${jsonEncode(openWishes)}。�
 ${video == null ? '' : '''【已分享视频的对话笔记】
 ${jsonEncode({for (final k in ['id', 'title', 'direct', 'previous', 'notes', 'user_correction_only']) if (video.containsKey(k)) k:video[k]})}
 用户解释、纠正或明确确认该视频的具体含义、共同回忆或喜好时，返回 video_note:{video_id,kind:confirmation/explanation/correction/shared_memory/preference,text,user_quote,previous_quote?,time_quote?,replaces?}。text 用短句记谁说了什么，user_quote 逐字摘本轮用户原话。
-用户亲自指出画面、纠正以前的判断时，用 correction，逐字摘完整的具体陈述；本轮给出的相关时间逐字摘为 time_quote。用户对比同一视频两处时，user_quote 连续摘取包含两个时点和呼应关系的原话，不拼接或只截第一处。user_correction_only=true 时只收这种纠正。助手发言仅辅助识别对话归属。群友转述、猜测、纯疑问、请求复看均不能充作用户补充。
+用户亲自指出画面、纠正以前的判断时，用 correction，逐字摘完整的具体陈述；本轮给出的相关时间逐字摘为 time_quote。用户对比同一视频两处时，user_quote 连续摘取同一条用户消息里包含两个时点和呼应关系的原话，可跨句号，保留标点，不拼接或只截第一处。分清片内角色对白和片外传闻。用户明确指出某时点角色说了什么属于用户补充，不代表你亲眼看到。user_correction_only=true 时只收这种纠正。助手发言仅辅助识别对话归属。群友转述、猜测、纯疑问、请求复看均不能充作用户补充。
 修订已存笔记要用 replaces 指定旧笔记 id。只纠正当前聊天且与已存笔记无冲突时，填 correction_scope=conversation_only。
 确认上一句用 confirmation，previous_quote 逐字摘上一句的具体解释；只继承上一轮关联时，同样需要 user_quote 和 previous_quote。普通夸奖、换题、只问收到没有，两项均返回 null。
 只是继续讨论同一条视频且尚无新笔记时，可返回 video_continuation:{video_id,user_quote,previous_quote}，双引文要分别摘当轮用户和上条中属于同一视频的具体信息。

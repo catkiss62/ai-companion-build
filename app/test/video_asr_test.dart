@@ -172,6 +172,94 @@ void main() {
     expect(requests.map((r) => r.url.toString()), [_asr, _asr, _official]);
   });
 
+  for (final denial in [403, 404]) {
+    test('R16 same task stops both uploads and WAV decoding after HTTP $denial', () async {
+      respond = (r) async => http.Response('denied', r.url.toString() == _asr ? 404 : denial);
+      for (var i = 0; i < 6; i++) {
+        final clip = Uint8List(32044)..last = i;
+        await expectLater(asr.transcribe(clip), throwsStateError);
+      }
+      await expectLater(asr.checkBeforeDecode(), throwsStateError);
+      expect(requests.map((r) => r.url.toString()), [_asr, _official]);
+      expect(asr.uploads, 2);
+      expect(trace, hasLength(2));
+      expect(await FirstChannelSession.backoff(secure, _plan, 'first'), isNull);
+      expect(await FirstChannelSession.backoff(secure, _plan, 'account'), isNull);
+      await secure.saveFirstProfile('another-base-key', 'https://api.deepseek.com/chat/completions');
+      respond = (_) async => transcript('新配置', plan: false);
+      await asr.checkBeforeDecode();
+      expect((await asr.transcribe(wav)).text, '新配置');
+      expect(requests.last.headers['authorization'], 'Bearer another-base-key');
+    });
+  }
+
+  test('R16 denied endpoint is scoped to one video across reader replacement', () async {
+    await const FirstChannelPlan().save(secure);
+    final limits = VideoAsrLimits();
+    VideoAsr open() => VideoAsr(
+      secure: secure, current: () async => true, limits: limits,
+      clientFactory: () => MockClient((request) async {
+        requests.add(request);
+        return requests.length == 1 ? http.Response('no access', 403)
+            : transcript('新视频', plan: false);
+      }),
+    );
+    final first = open();
+    await expectLater(first.transcribe(wav), throwsStateError);
+    first.close();
+    final resumed = open();
+    addTearDown(resumed.close);
+    await expectLater(resumed.checkBeforeDecode(), throwsStateError);
+    await expectLater(resumed.transcribe(wav), throwsStateError);
+    expect(requests, hasLength(1));
+    limits.clear();
+    expect((await resumed.transcribe(wav)).text, '新视频');
+    expect(requests, hasLength(2));
+  });
+
+  test('R16 structured permission denial blocks only the rejected ASR address', () async {
+    await const FirstChannelPlan().save(secure);
+    respond = (_) async => http.Response('{"error":{"type":"permission_denied"}}', 200);
+    await expectLater(asr.transcribe(wav), throwsStateError);
+    await expectLater(asr.checkBeforeDecode(), throwsStateError);
+    await secure.saveFirstProfile('test-base-key', 'https://another.invalid/chat/completions');
+    respond = (_) async => transcript('另一个接口', plan: false);
+    await asr.checkBeforeDecode();
+    expect((await asr.transcribe(wav)).text, '另一个接口');
+    expect(requests.last.url.host, 'another.invalid');
+  });
+
+  test('R16 ASR retry-after limits uploads without pinning a damaged clip', () async {
+    await const FirstChannelPlan().save(secure);
+    var now = DateTime.utc(2026, 12, 22);
+    final bridge = VideoAsr(
+      secure: secure, current: () async => true,
+      limits: VideoAsrLimits(clock: () => now),
+      clientFactory: () => MockClient((request) async {
+        requests.add(request);
+        return switch (requests.length) {
+          1 => http.Response('limited', 429, headers: {'retry-after': '7'}),
+          2 => http.Response('bad clip', 422),
+          3 => http.Response('temporarily unavailable', 503),
+          _ => transcript('下一段', plan: false),
+        };
+      }),
+    );
+    addTearDown(bridge.close);
+    await expectLater(bridge.transcribe(wav), throwsStateError);
+    now = now.add(const Duration(seconds: 6));
+    await expectLater(bridge.checkBeforeDecode(), throwsStateError);
+    await expectLater(bridge.transcribe(wav), throwsStateError);
+    expect(requests, hasLength(1));
+    now = now.add(const Duration(seconds: 1));
+    for (var i = 0; i < 2; i++) {
+      await bridge.checkBeforeDecode();
+      await expectLater(bridge.transcribe(wav), throwsStateError);
+    }
+    expect((await bridge.transcribe(wav)).text, '下一段');
+    expect(requests, hasLength(4));
+  });
+
   test('retry one cut-off subscription envelope before fallback', () async {
     respond = (_) async => requests.length == 1
         ? http.Response('{"text":', 200) : transcript('恢复');

@@ -61,7 +61,7 @@ internal class VideoCacheChannel(
         val job = call.argument<String>("job").orEmpty()
         val unavailable: Any? = when (call.method) {
             "pruneVideoCache" -> emptyList<String>()
-            "cacheCompletedVideo", "hasCachedVideo" -> false
+            "cacheCompletedVideo", "cacheReviewVideo", "hasCachedVideo" -> false
             else -> null
         }
         worker.execute {
@@ -73,6 +73,13 @@ internal class VideoCacheChannel(
                     when (call.method) {
                         "pruneVideoCache" -> cache.prune(scope)
                             .also(::schedule).map { it.dir.name }
+                        "cacheReviewVideo" -> {
+                            if (generation != readGeneration) return@synchronized false
+                            // A unique, disposable download ID. Never refresh the original share's deadline.
+                            val until = requireNotNull(call.argument<Number>("reviewUntil")).toLong()
+                            cache.retain(job, scope, System.currentTimeMillis(), false, null,
+                                reviewUntil = until).also { schedule(cache.prune()) }
+                        }
                         "cacheCompletedVideo" -> {
                             val saved = completed(scope, job) ?: return@synchronized false
                             cache.retain(job, scope, requireNotNull(call.argument<Number>("completedAt")).toLong(),
@@ -91,7 +98,7 @@ internal class VideoCacheChannel(
                         "hasCachedVideo" -> cache.lookup(job, scope) != null
                         else -> {
                             val source = cache.lookup(job, scope) ?: return@synchronized null
-                            expiresAt = source.completedAt + CompletedVideoCache.lifetimeMs
+                            expiresAt = source.expiresAt
                             val ms = requireNotNull(call.argument<Number>("atMs")).toLong()
                             val input = LocalVideoInput(context, source.uri?.let(LocalVideoInput::uri), source.dir)
                             val bytes = runCatching {
@@ -121,6 +128,6 @@ internal class VideoCacheChannel(
 
     companion object {
         private val methods = setOf("pruneVideoCache", "deleteCachedVideo", "clearVideoCache",
-            "cacheCompletedVideo", "hasCachedVideo", "cachedVideoFrame", "cachedSubtitleStrip")
+            "cacheCompletedVideo", "cacheReviewVideo", "hasCachedVideo", "cachedVideoFrame", "cachedSubtitleStrip")
     }
 }

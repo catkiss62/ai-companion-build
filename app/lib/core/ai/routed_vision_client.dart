@@ -75,7 +75,8 @@ class RoutedVisionClient extends QwenVisionClient {
 class VisionRoutingTransport extends http.BaseClient {
   VisionRoutingTransport({required this.secure, this.db, required this.qq,
     this.firstModel, http.Client Function()? clientFactory, this.current, this.route, this.onFirstReceipt,
-    this.firstTargetCurrent, this.usageLane, this.requestTimeout = const Duration(seconds: 120)})
+    this.firstTargetCurrent, this.usageLane, this.onFirstAttempt,
+    this.requestTimeout = const Duration(seconds: 120)})
     : clientFactory = clientFactory ?? http.Client.new;
   final SecureConfig secure;
   final AppDatabase? db;
@@ -83,6 +84,8 @@ class VisionRoutingTransport extends http.BaseClient {
   final ImageVisionRoute? route;
   final Future<DeepSeekModelProfile> Function()? firstModel;
   final FirstVisionReceipt? onFirstReceipt;
+  // A local view of each attempt, not a replacement for either ledger.
+  final void Function(bool plan, bool official, Object? usage)? onFirstAttempt;
   final FirstVisionTargetCheck? firstTargetCurrent;
   final String? usageLane;
   final Duration requestTimeout;
@@ -331,6 +334,9 @@ class VisionRoutingTransport extends http.BaseClient {
       attempt?.finish(suspended: invalid || _closed);
       timer.cancel(); _active.remove(client); client.close();
       if (first && attempted && await sourceCurrent()) {
+        try {
+          onFirstAttempt?.call(plan, DeepSeekClient.isOfficialEndpoint(endpoint), usage);
+        } catch (_) { /* A display failure cannot suppress the billing receipt. */ }
         try {
           final receipt = onFirstReceipt;
           if (plan) {

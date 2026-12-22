@@ -120,25 +120,59 @@ int? videoShareFocusMs(String note, int durationMs) =>
 
 int? videoPositionMs(String text) => videoPositionsMs(text).firstOrNull;
 
-({int? positionMs, int? reviewAt, List<int> positionsMs}) videoReviewTimes(String text) {
+// Only a multiple-anchor, explicit visual request can add one closed
+// question to the existing router. No new classification request is made.
+final _reviewVerb = RegExp(
+  r'再看|重看|重新看|仔细看|复看|回看|看一[眼下]|看看|帮(?:我|忙)看|核实|核对|确认一下|请看|你看|能否看|^看',
+);
+final _declined = RegExp(r'(?:别|不(?:要|用|必|需要)|无需|禁止)(?:帮我|你)?(?:重新|仔细|再|回|复)?(?:看|核对|核实)');
+final _clauseBreak = RegExp(r'[，,。；;！？!?\n]');
+final _comparison = RegExp(r'联系|关联|关系|区别|差别|对比|比较|呼应|一样|相同|不同|同一句|两者|两处有');
+
+List<int> videoReviewCandidates(String text) {
+  if (!_reviewVerb.hasMatch(text)) return const [];
   final positions = videoPositionsMs(text);
-  final position = positions.firstOrNull;
-  int? reviewAt;
-  if (position != null && _hasReviewIntent(text)) {
-    reviewAt = position;
-    // "37秒是开场，再看看4分14" has two topical anchors but the fresh
-    // frame is wanted at the second. Leave the evidence in narrative order.
-    if (positions.length > 1) {
-      final ask = RegExp(r'再看|重新看|仔细看|复看|回看|看一眼|看看|核实|核对')
-          .allMatches(text).lastOrNull;
-      if (ask != null) {
-        final clause = text.substring(ask.end).split(RegExp(r'[，,。！？!?]')).first;
-        final target = videoPositionMs(clause);
-        if (target != null && positions.contains(target)) reviewAt = target;
-      }
+  return positions.length == 2 ? positions : const [];
+}
+
+int? _oneReview(String text, List<int> positions, String? hint) {
+  if (positions.isEmpty) return null;
+  if (positions.length == 1) return _hasReviewIntent(text) ? positions.first : null;
+  if (positions.length > 2 || !_reviewVerb.hasMatch(text) ||
+      hint == 'notes' || hint == 'ambiguous') return null;
+
+  final direct = <int>{}, declined = <int>{};
+  for (final part in text.split(_clauseBreak)) {
+    final clause = part.trim();
+    final at = videoPositionsMs(clause).where(positions.contains).toSet();
+    if (_declined.hasMatch(clause)) {
+      if (at.isEmpty) return null;
+      declined.addAll(at);
+    } else if (at.length == 1 && _reviewVerb.hasMatch(clause) &&
+        !_comparison.hasMatch(clause)) {
+      direct.add(at.single);
     }
   }
-  return (positionMs: position, positionsMs: positions, reviewAt: reviewAt);
+  direct.removeAll(declined);
+  if (direct.length == 1) return direct.single;
+  // A semantic answer is a candidate from this turn, never a free-form time.
+  // A conflicting/unknown time, a refusal or a comparison cannot select a frame.
+  if (_comparison.hasMatch(text) || _declined.hasMatch(text)) return null;
+  if (hint != null) {
+    final selected = int.tryParse(hint);
+    return selected != null && positions.contains(selected) ? selected : null;
+  }
+  // An explicit request to inspect both in order still has a one-frame cap.
+  // Keep the first there only. A bare pair or an unresolved pronoun gets notes.
+  final askBoth = RegExp(r'(?:再看|重新看|回看|复看|仔细看|帮我看)(?:看)?\s*(?:《[^》]+》)?\s*⏱\s*(?:和|及|、)\s*⏱(?:的?(?:屏幕|画面|镜头))?[啊吧呀。！!\s]*$');
+  return askBoth.hasMatch(maskVideoPositions(text)) ? positions.first : null;
+}
+
+({int? positionMs, int? reviewAt, List<int> positionsMs}) videoReviewTimes(
+    String text, {String? hint}) {
+  final positions = videoPositionsMs(text);
+  return (positionMs: positions.firstOrNull, positionsMs: positions,
+      reviewAt: _oneReview(text, positions, hint));
 }
 
 bool requestsVideoReview(String text) =>
@@ -146,7 +180,7 @@ bool requestsVideoReview(String text) =>
 
 bool _hasReviewIntent(String text) {
   if (_excludedVideoTime.hasMatch(text) ||
-      RegExp(r'(?:别|无需|不用|不必|不要)(?:重新|再|回|复)?看').hasMatch(text)) return false;
+      _declined.hasMatch(text)) return false;
   final ask = RegExp(
     r'(?:^|请|你|帮我)看\s*(?:第|[\d零〇一二两三四五六七八九十百千]+\s*[:：分秒])|再看|重看|复看|回看|仔细看|重新看|看一眼|帮我看|帮忙看|你看[看下]|看看|核对|核实|确认一下|请看|(?:能|有没)看[得到见出]|你看[到见清出].{0,15}[吗么没？?]|能否看|有没有看|是不是.{0,9}(?:漏|没看)',
   ).hasMatch(text);

@@ -60,6 +60,12 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       held = false,
       switching = false;
   int voiceVersion = 0, cardVersion = 0;
+  bool requestingCamera = false, requestingMic = false, micDenied = false;
+  int? startingGeneration;
+  String? cameraPermissionIssue, micIssue;
+  static const cameraRequired = '打开相机需要相机权限';
+  static const micRequired = '使用语音输入需要麦克风权限，也可以打字';
+  static const speechUnavailable = '系统语音识别不可用，可以使用输入法语音';
   double zoom = 1, aspect = 0.75;
   List<double> levels = [1];
   LensTurn? subtitle;
@@ -86,7 +92,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   }
 
   bool get active =>
-      mounted && foreground && !manual && granted && started && !switching;
+      mounted && !disposing && !exiting && foreground && !manual && granted && started && !switching;
   Future<T?> native<T>(String method, [Map<String, Object> args = const {}]) =>
       channel.invokeMethod<T>(method, {'id': view, ...args});
 
@@ -101,25 +107,79 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   }
 
   Future<void> permission() async {
+    if (requestingCamera || view == null || exiting || disposing) return;
+    requestingCamera = true;
     try {
-      granted = await native<bool>('permission') == true;
-      if (!mounted) return;
-      setState(() => status = granted ? null : '打开相机需要相机权限');
-      if (granted) await start();
+      final ok = await native<bool>('permission') == true;
+      if (!mounted || exiting || disposing) return;
+      setState(() {
+        granted = ok;
+        cameraPermissionIssue = ok ? null : cameraRequired;
+      });
     } on PlatformException catch (e) {
-      if (mounted) setState(() => status = e.message);
+      if (mounted) setState(() => cameraPermissionIssue = e.message ?? cameraRequired);
+    } finally {
+      requestingCamera = false;
+    }
+    if (granted) await start();
+  }
+
+  void updateMic(bool allowed, {bool available = true}) {
+    micReady = available && allowed;
+    micDenied = available && !allowed;
+    micIssue = !available ? speechUnavailable : micDenied ? micRequired : null;
+  }
+
+  // Android can deliver the permission result on either side of resumed.
+  // A check started during an explicit request must never overwrite its result.
+  Future<void> resumeCamera() async {
+    if (view == null || disposing || exiting) return;
+    final token = cameraGeneration, card = cardVersion;
+    final checkCamera = !requestingCamera;
+    final checkMic = voiceOpen && !requestingMic;
+    try {
+      final grants = await native<Map<Object?, Object?>>(
+        'permissionStatus', {'voice': checkMic},
+      );
+      if (!mounted || !foreground || token != cameraGeneration || exiting) return;
+      if (grants != null) {
+        setState(() {
+          if (checkCamera && !requestingCamera && grants['camera'] is bool) {
+            granted = grants['camera'] == true;
+            cameraPermissionIssue = granted ? null : cameraRequired;
+          }
+          if (checkMic && voiceOpen && cardVersion == card && !requestingMic) {
+            updateMic(grants['mic'] == true, available: grants['speech'] == true);
+          }
+        });
+      }
+    } on PlatformException catch (e) {
+      if (!mounted || token != cameraGeneration) return;
+      setState(() => status = e.message ?? '无法检查权限，请重新进入镜头');
+      return;
+    }
+    await start();
+  }
+
+  Future<void> openPermissionSettings() async {
+    try {
+      await native<void>('permissionSettings');
+    } on PlatformException catch (e) {
+      if (mounted) setState(() => status = e.message ?? '请在系统设置中检查应用权限');
     }
   }
 
   Future<void> start() async {
     final token = cameraGeneration;
     if (!mounted ||
+        disposing || exiting || startingGeneration == token ||
         !foreground ||
         manual ||
         !granted ||
         view == null ||
         started)
       return;
+    startingGeneration = token;
     try {
       final ok = await native<bool>('start') == true;
       if (!mounted || token != cameraGeneration || !ok) return;
@@ -152,6 +212,8 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       });
     } on PlatformException catch (e) {
       if (mounted && token == cameraGeneration) setState(() => status = e.message);
+    } finally {
+      if (startingGeneration == token) startingGeneration = null;
     }
   }
 
@@ -188,6 +250,8 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   void pause() {
     cameraGeneration++;
     invalidateRecording();
+    subtitleTimer?.cancel();
+    subtitle = null;
     switching = false;
     interrupt();
     timer?.cancel();
@@ -202,7 +266,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     if (foreground == visible) return;
     foreground = visible;
     if (visible) {
-      unawaited(start());
+      unawaited(resumeCamera());
     } else {
       pause();
     }
@@ -234,6 +298,8 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     invalidateRecording();
     setState(() {
       voiceOpen = false;
+      requestingMic = micReady = micDenied = false;
+      micIssue = null;
       draft.clear();
     });
   }
@@ -246,23 +312,31 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     if (!active) return;
     interrupt();
     FocusManager.instance.primaryFocus?.unfocus();
-    final generation = ++cardVersion;
     setState(() {
       typing = false;
       voiceOpen = true;
-      micReady = false;
       status = null;
+    });
+    await requestMic();
+  }
+
+  Future<void> requestMic() async {
+    if (!voiceOpen || requestingMic || !foreground || exiting || disposing) return;
+    final generation = ++cardVersion;
+    setState(() {
+      requestingMic = true;
+      micReady = micDenied = false;
+      micIssue = null;
     });
     try {
       final ok = await native<bool>('micPermission') == true;
       if (mounted && voiceOpen && generation == cardVersion)
-        setState(() {
-          micReady = ok;
-          if (!ok) status = '使用语音输入需要麦克风权限，也可以打字';
-        });
+        setState(() => updateMic(ok));
     } on PlatformException catch (e) {
       if (mounted && generation == cardVersion)
-        setState(() => status = e.message);
+        setState(() => micIssue = e.message ?? speechUnavailable);
+    } finally {
+      if (mounted && generation == cardVersion) setState(() => requestingMic = false);
     }
   }
 
@@ -276,13 +350,21 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
       draft.clear();
       listening = true;
       held = true;
-      status = null;
+      micIssue = null;
     });
     try {
       final words = await native<String>('startVoice');
       if (mounted && token == voiceVersion && words != null) draft.text = words;
     } on PlatformException catch (e) {
-      if (mounted && token == voiceVersion) setState(() => status = e.message);
+      if (mounted && token == voiceVersion) setState(() {
+        if (e.code == 'mic' || e.code == 'speech') {
+          updateMic(false, available: e.code != 'speech');
+          recordingPointer = null;
+          held = false;
+        } else {
+          micIssue = e.message ?? '语音识别失败，可以再说一次或打字';
+        }
+      });
     } finally {
       if (mounted && token == voiceVersion) {
         voiceTimeout?.cancel();
@@ -298,12 +380,14 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
     unawaited(native<void>('endVoice').catchError((Object _) {}));
     voiceTimeout = Timer(const Duration(seconds: 8), () {
       invalidateRecording();
-      if (mounted) setState(() => status = '未收到识别文字，可以再说一次');
+      if (mounted) setState(() => micIssue = '未收到识别文字，可以再说一次');
     });
   }
 
   Future<void> changeZoom(double level) async {
     if (confirming || !active || level == zoom) return;
+    if (listening || held) invalidateRecording();
+    subtitleTimer?.cancel();
     interrupt();
     final token = cameraGeneration;
     setState(() {
@@ -673,9 +757,13 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
               Icon(manual ? Icons.pause_circle_outline_rounded : Icons.center_focus_weak_rounded,
                 color: colors.primary, size: 30),
               const SizedBox(height: 8),
-              if (!granted && status != null)
-                TextButton(onPressed: permission, child: Text(status!, textAlign: TextAlign.center))
-              else
+              if (!granted && cameraPermissionIssue != null) ...[
+                Text(cameraPermissionIssue!, textAlign: TextAlign.center),
+                Wrap(alignment: WrapAlignment.center, children: [
+                  TextButton(onPressed: permission, child: const Text('重试相机授权')),
+                  TextButton(onPressed: openPermissionSettings, child: const Text('系统设置')),
+                ]),
+              ] else
                 Text(manual ? '取景已暂停' : '等待相机',
                     style: TextStyle(color: colors.onSurfaceVariant)),
             ],
@@ -706,30 +794,47 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
               ),
             ],
           ),
-          ValueListenableBuilder<TextEditingValue>(
-            valueListenable: draft,
-            builder: (_, value, _) => value.text.isEmpty
-                ? LensVoiceWave(held: held) : const SizedBox.shrink(),
-          ),
-          Padding(padding: const EdgeInsets.only(top: 8, bottom: 14),
-            child: LensVoiceButton(held: held, listening: listening,
-              onDown: (event) {
-                if (recordingPointer != null || !micReady || !active || listening) return;
-                recordingPointer = event.pointer;
-                unawaited(record());
-              },
-              onUp: (event) {
-                if (recordingPointer != event.pointer) return;
-                recordingPointer = null;
-                release();
-              },
-              onCancel: (event) {
-                if (recordingPointer != event.pointer) return;
-                invalidateRecording();
-                setState(() {});
-              },
+          if (micIssue != null)
+            Text(micIssue!, textAlign: TextAlign.center,
+                style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          if (!micReady) ...[
+            if (requestingMic)
+              const Text('正在检查语音输入权限')
+            else
+              Wrap(alignment: WrapAlignment.center, children: [
+                TextButton(onPressed: requestMic,
+                    child: Text(micDenied ? '重试麦克风授权' : '重新检查')),
+                if (micDenied)
+                  TextButton(onPressed: openPermissionSettings, child: const Text('系统设置')),
+              ]),
+          ] else if (!active)
+            const Text('取景恢复后可录音')
+          else ...[
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: draft,
+              builder: (_, value, _) => value.text.isEmpty
+                  ? LensVoiceWave(held: held) : const SizedBox.shrink(),
             ),
-          ),
+            Padding(padding: const EdgeInsets.only(top: 8, bottom: 14),
+              child: LensVoiceButton(held: held, listening: listening,
+                onDown: (event) {
+                  if (recordingPointer != null || !micReady || !active || listening) return;
+                  recordingPointer = event.pointer;
+                  unawaited(record());
+                },
+                onUp: (event) {
+                  if (recordingPointer != event.pointer) return;
+                  recordingPointer = null;
+                  release();
+                },
+                onCancel: (event) {
+                  if (recordingPointer != event.pointer) return;
+                  invalidateRecording();
+                  setState(() {});
+                },
+              ),
+            ),
+          ],
           ValueListenableBuilder<TextEditingValue>(
             valueListenable: draft,
             builder: (_, value, _) {
@@ -894,7 +999,7 @@ class _LensPageState extends State<LensPage> with WidgetsBindingObserver {
   final draftFocus = FocusNode();
   @override
   Widget build(BuildContext context) {
-    final error = status ?? cameraError;
+    final error = status ?? cameraPermissionIssue ?? cameraError;
     final headline = error ?? (userBusy ? '小鲸鱼正在看…' : manual ? '已暂停'
         : active || switching ? '取景中' : '等待相机');
     final theme = Theme.of(context);

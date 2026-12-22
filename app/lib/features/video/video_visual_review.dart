@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
@@ -26,6 +27,23 @@ class _PickedReviewSource {
   }
 }
 
+// Only the active, explicitly enabled Bili record may use a re-downloaded
+// track. This binding is process local. The native cache enforces both its
+// original capacity and this fixed deadline, even when Dart is suspended.
+class _ReviewWindow {
+  _ReviewWindow(this.scope, this.id, this.bv, this.cid);
+  final String scope, id, bv;
+  final int cid;
+  final int until = DateTime.now().add(const Duration(minutes: 10)).millisecondsSinceEpoch;
+  Timer? timer;
+  String? draft;
+
+  bool matches(String activeScope, Map header) =>
+      scope == activeScope && id == header['id'] && header['source'] == 'bili' &&
+      bv == header['bv'] && cid == header['cid'] &&
+      DateTime.now().millisecondsSinceEpoch < until;
+}
+
 class VideoReviewResult {
   VideoReviewResult(
     this.id,
@@ -48,6 +66,47 @@ class VideoVisualReview {
   final AppDatabase db;
   static const _host = WifiVideoClient.channel;
   static _PickedReviewSource? _picked;
+  static _ReviewWindow? _window;
+  static final reuseChanges = ValueNotifier<int>(0);
+
+  static bool reusing(String scope, Map header) =>
+      _window?.matches(scope, header) == true;
+
+  static Future<void> _removeDraft(String scope, String draft) async {
+    try {
+      await _host.invokeMethod<void>('deleteCachedVideo', {'scope': scope, 'job': draft});
+    } on PlatformException {
+      // The native deadline and startup pruning still apply.
+    }
+  }
+
+  static void _forgetWindow() {
+    final old = _window;
+    if (old == null) return;
+    _window = null;
+    old.timer?.cancel();
+    final draft = old.draft;
+    if (draft != null) unawaited(_removeDraft(old.scope, draft));
+    reuseChanges.value++;
+  }
+
+  static void setReuse(String scope, Map header, bool enabled) {
+    if (reusing(scope, header) == enabled) return;
+    if (!enabled) {
+      _forgetWindow();
+      return;
+    }
+    if (header['source'] != 'bili' || header['id'] is! String ||
+        header['bv'] is! String || header['cid'] is! int) return;
+    _forgetWindow();
+    final window = _window = _ReviewWindow(
+      scope, header['id'] as String, header['bv'] as String, header['cid'] as int,
+    );
+    window.timer = Timer(const Duration(minutes: 10), () {
+      if (identical(window, _window)) _forgetWindow();
+    });
+    reuseChanges.value++;
+  }
   static final _inFlight = <Object, ({String scope, String id})>{};
 
   static Future<void> clearJob(String job) async {
@@ -62,6 +121,8 @@ class VideoVisualReview {
     bool matches(String s, String key) =>
         (scope == null || scope == s) && (id == null || id == key);
     _inFlight.removeWhere((_, entry) => matches(entry.scope, entry.id));
+    final window = _window;
+    if (window != null && matches(window.scope, window.id)) _forgetWindow();
     final file = _picked;
     if (file != null && matches(file.scope, file.id)) {
       _picked = null;
@@ -182,6 +243,8 @@ class VideoVisualReview {
       _inFlight.remove(token);
       return missing('指定时间超出所选视频的时长');
     }
+    final reuse = reusing(scope, header) ? _window : null;
+    final cachedJob = reuse?.draft ?? job;
     final times = window(timeMs, duration);
     final frames = <int, Uint8List>{};
     Uint8List? subtitleStrip;
@@ -214,7 +277,7 @@ class VideoVisualReview {
       for (final ms in times) {
         final frame = await _host.invokeMethod<Uint8List>('cachedVideoFrame', {
           'scope': scope,
-          'job': job,
+          'job': cachedJob,
           'atMs': ms,
         });
         if (frame != null && frame.isNotEmpty) frames[ms] = frame;
@@ -222,6 +285,19 @@ class VideoVisualReview {
       if (!frames.containsKey(timeMs)) {
         frames.clear();
         await check();
+        // A cache hit with a decoder miss is not a reason to download the
+        // same bytes again. An evicted entry may be fetched on a new request.
+        if (cachedJob != job) {
+          if (!identical(reuse, _window) || !reusing(scope, header)) {
+            return missing('临时复用已关闭或过期');
+          }
+          if (await _host.invokeMethod<bool>('hasCachedVideo', {
+                'scope': scope, 'job': cachedJob,
+              }) == true) {
+            return missing('该时刻临时原片解码未取得画面');
+          }
+          await check();
+        }
         final local = header['source'] == 'local';
         final source = _picked;
         if (local &&
@@ -291,13 +367,36 @@ class VideoVisualReview {
           });
           subtitleStrip = strip['image'] as Uint8List?;
         }
+        if (!local && reuse != null && identical(reuse, _window) &&
+            reuse.matches(scope, header)) {
+          await check();
+          if (identical(reuse, _window)) {
+            try {
+              final kept = await _host.invokeMethod<bool>('cacheReviewVideo', {
+                'scope': scope, 'job': draft, 'session': active.id, 'reviewUntil': reuse.until,
+              });
+              if (kept == true) {
+                if (identical(reuse, _window) && reuse.matches(scope, header)) {
+                  reuse.draft = draft;
+                } else {
+                  await _removeDraft(scope, draft);
+                }
+              }
+            } on PlatformException {
+              // The optional copy must not discard a successfully decoded frame.
+            }
+          }
+        }
       } else if (wantsSubtitles) {
         subtitleStrip = await _host.invokeMethod<Uint8List>(
           'cachedSubtitleStrip',
-          {'scope': scope, 'job': job, 'atMs': timeMs},
+          {'scope': scope, 'job': cachedJob, 'atMs': timeMs},
         );
       }
       if (!frames.containsKey(timeMs)) return missing('该时刻原片解码未取得画面');
+      if (cachedJob != job && (!identical(reuse, _window) || !reusing(scope, header))) {
+        return missing('临时复用已关闭或过期');
+      }
       await check();
       if (reader == null) {
         temporary = const Uuid().v4();

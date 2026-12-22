@@ -21,14 +21,37 @@ class BrainWorkFence {
     return rows.isEmpty ? '' : rows.first['value'] as String? ?? '';
   }
 
-  static Future<bool> workAllowed(DatabaseExecutor db) async =>
-      await value(db, 'active_brain') != '0' &&
-      await value(db, 'transfer_lock') != '1' &&
-      (await value(db, 'snapshot_recovery_pending_v1')).isEmpty;
+  // One snapshot per poll. These six small keys are indexed. Only the
+  // presence of pending recovery is needed, never its (potentially large) body.
+  static const _identityKeys = {
+    'state_lineage_id', 'state_generation', 'runtime_state_epoch_v1',
+  };
+
+  static Future<bool> _current(DatabaseExecutor db, Map<String, String> expected) async {
+    final rows = await db.rawQuery("""
+      SELECT key, CASE WHEN key = 'snapshot_recovery_pending_v1'
+        THEN CASE WHEN COALESCE(value, '') = '' THEN '' ELSE 'pending' END
+        ELSE COALESCE(value, '') END AS current_value
+      FROM settings WHERE key IN ('active_brain', 'transfer_lock',
+        'snapshot_recovery_pending_v1', 'state_lineage_id', 'state_generation',
+        'runtime_state_epoch_v1')
+    """);
+    final state = {for (final row in rows) row['key'] : row['current_value']};
+    if (state['active_brain'] == '0' || state['transfer_lock'] == '1' ||
+        (state['snapshot_recovery_pending_v1'] ?? '') != '') return false;
+    for (final key in _identityKeys) {
+      if (expected.containsKey(key) && (state[key] ?? '') != expected[key]) return false;
+    }
+    return true;
+  }
+
+  static Future<bool> workAllowed(DatabaseExecutor db) => _current(db, const {});
 
   Future<bool> matches(DatabaseExecutor db) async {
-    if (!await workAllowed(db)) return false;
-    for (final entry in {...identity, ...expectedSettings}.entries) {
+    final expected = {...identity, ...expectedSettings};
+    if (!await _current(db, expected)) return false;
+    for (final entry in expected.entries) {
+      if (_identityKeys.contains(entry.key)) continue;
       // Compare in SQLite so even large settings never enter a CursorWindow.
       final rows = await db.rawQuery(
         "SELECT COALESCE((SELECT COALESCE(value, '') = ? FROM settings "

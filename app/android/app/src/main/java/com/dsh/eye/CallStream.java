@@ -38,6 +38,7 @@ import java.util.List;
 final class CallStream {
 
     private Pipeline pipe;
+    private int deliveredThrough;
     private long t0Ms;
     /** 最近封出来的一张（预览在 draft 空的时候用它 —— 刚发完那一瞬间 draft 是空的）。 */
     private Pipeline.Sheet last;
@@ -85,6 +86,7 @@ final class CallStream {
 
     synchronized void close() {
         pipe = null;
+        deliveredThrough = 0;
         last = null;
         batch = 1;
     }
@@ -146,6 +148,17 @@ final class CallStream {
      * `pending > 0`，行为逐位相同。
      */
     synchronized boolean ready() { return pending() >= batch; }
+
+    // A retained change is actionable before the history sheet fills. Ignore
+    // a late decision about a frame already delivered by a manual glance.
+    synchronized boolean hasNewScene() {
+        if (pipe == null || pipe.stats().frames == 0) return false;
+        return deliveredThrough == 0 || pipe.stats().lastSceneFrame > deliveredThrough;
+    }
+
+    synchronized void acknowledgeLiveFrame() {
+        if (pipe != null) deliveredThrough = pipe.stats().frames;
+    }
 
     /** 插话：**立刻**截断出图（不等判据，也不排队）。用户问的是"现在"。 */
     synchronized Pipeline.Sheet takeNow(long atMs, String why) {

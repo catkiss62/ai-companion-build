@@ -15,6 +15,7 @@ import '../../core/diagnostics/video_reply_diagnostic.dart';
 import '../../core/platform/android_bridge.dart';
 import 'bili_source.dart';
 import 'video_reader.dart';
+import 'video_asr.dart';
 import 'video_visual_review.dart';
 import 'video_share_reply_queue.dart';
 import 'video_records.dart';
@@ -346,6 +347,13 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   VideoReader? _reader;
   BrainWorkFence? _readingOwner;
   bool _waitingForDevice = false;
+  final _asrLimits = VideoAsrLimits();
+  bool _waitingForForeground = false;
+  bool _handledResume = false;
+  bool get waitingForForeground => phase == 'waiting' && _waitingForForeground;
+  int _retrySeconds = 5;
+  int _scheduleRevision = 0;
+
 
   // The native manifest already carries the restore scope across launches.
   // Never renew a running reader's identity during a network retry.
@@ -375,10 +383,13 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   bool get locked => _finishing || busy || pending || phase == 'catalogPaused';
   bool get showCard => id.isNotEmpty && (pending || phase == 'completed');
   ({String short, String full})? get vpnWait =>
-      phase == 'waiting' && !_waitingForDevice && !mobile ? videoVpnWaitHint(_vpnWaitReason) : null;
-  String get panelStatus => vpnWait?.full ?? status;
+      phase == 'waiting' && !_waitingForDevice && !_waitingForForeground && !mobile ? videoVpnWaitHint(_vpnWaitReason) : null;
+  String get panelStatus => waitingForForeground
+      ? '系统暂时不允许启动视频服务。进度已保存，回到应用后会重试，也可点「继续阅读」。'
+      : vpnWait?.full ?? status;
   String get shortStatus => switch (phase) {
     'paused' => '视频已暂停',
+    'waiting' when _waitingForForeground => '回到应用后继续视频阅读',
     'waiting' => _waitingForDevice ? '等待本机恢复工作' : vpnWait?.short ?? (mobile ? '视频等待网络' : '视频等待 Wi-Fi'),
     'failed' || 'changed' => '视频待处理',
     'completed' => '视频阅读完成',
@@ -413,7 +424,9 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     _finishing = false;
     _scope = scope;
     _readingOwner = null;
-    _waitingForDevice = false;
+    _waitingForDevice = _waitingForForeground = false;
+    _asrLimits.clear();
+    _retrySeconds = 5;
     _retry?.cancel();
     final reader = _reader;
     _reader = null;
@@ -536,6 +549,8 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       sharedAt = v['at'];
       sharedNote = v['note'];
       phase = v['phase'];
+      _waitingForForeground = phase == 'waiting' && v['waitForeground'] == true &&
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
       if (phase == 'canceled') {
         await records.pending(scope, {'id':id}, clear:true);
         await _clear(id);
@@ -620,7 +635,10 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           return;
         }
         if (_followup && !_needsDurationCheck) _scheduleReceipt(id);
-        if (phase == 'waiting') _schedule(immediate: true);
+        if (phase == 'waiting') {
+          _stage(shortStatus);
+          _schedule(immediate: true);
+        }
       }
     } catch (e) {
       if (generation == _generation) error = videoError(e);
@@ -634,8 +652,17 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && phase == 'waiting')
-      _schedule(immediate: true);
+    if (state != AppLifecycleState.resumed) {
+      _handledResume = false;
+      return;
+    }
+    if (phase != 'waiting' || _disposed) return;
+    if (_waitingForForeground) {
+      if (_handledResume) return;
+      _waitingForForeground = false;
+      _handledResume = true;
+    }
+    _schedule(immediate: true);
   }
 
   static int _analysisPercent(Map<String, dynamic> data) {
@@ -679,6 +706,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         'note': sharedNote,
         'mobile': mobile,
         'uniform': uniform,
+        if (!completed && waitingForForeground) 'waitForeground': true,
         'checkpoint': completed ? const {} : _checkpoint,
         'error': error,
         if (r != null) ...{
@@ -716,6 +744,8 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _resetClipOptions() {
+    uniform = false;
+    _asrLimits.clear();
     if (id.isNotEmpty || listing != null || phase == 'canceled') {
       mobile = false;
       note.clear();
@@ -778,6 +808,10 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         if (g != _generation) return;
         _preciseDurationMs = null;
         sizeInfo = null;
+        if (listing != null &&
+            (listing!.bvid != value.bvid || part?.cid != value.initial?.cid)) {
+          _resetClipOptions();
+        }
         listing = value;
         part = value.initial;
         if (part == null) error = '链接指定的分 P 不在当前目录，请重新选择';
@@ -822,7 +856,9 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     if (!verifyBeforeShare) _replies.cancel();
     percent = 0;
     _readingOwner = null;
-    _waitingForDevice = false;
+    _waitingForDevice = _waitingForForeground = _handledResume = false;
+    _asrLimits.clear();
+    _retrySeconds = 5;
     id = _draftJob ?? const Uuid().v4();
     _draftJob = null;
     _followup = true;
@@ -845,14 +881,18 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
 
   void _schedule({bool immediate = false}) {
     _retry?.cancel();
+    final revision = ++_scheduleRevision;
+    if (_disposed || waitingForForeground) return;
     _retry = Timer(
-      immediate ? Duration.zero : const Duration(seconds: 5),
+      immediate ? Duration.zero : Duration(seconds: _retrySeconds),
       () async {
-        if (phase != 'waiting' || changing) return;
+        if (phase != 'waiting' || changing || _disposed || _waitingForForeground) return;
+        if (!immediate) _retrySeconds = (_retrySeconds * 2).clamp(5, 60).toInt();
         final g = _generation;
         try {
           final waitForDevice = !await _eligible(g);
-          if (_disposed || g != _generation || phase != 'waiting' || changing) return;
+          if (_disposed || g != _generation || revision != _scheduleRevision ||
+              phase != 'waiting' || changing) return;
           if (_waitingForDevice != waitForDevice) {
             _waitingForDevice = waitForDevice;
             _stage(shortStatus);
@@ -864,7 +904,8 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
           final network = await _host.invokeMethod<Object?>('network', {
             'mobile': mobile, 'withReason': true,
           });
-          if (g != _generation || phase != 'waiting' || changing) return;
+          if (g != _generation || revision != _scheduleRevision ||
+              phase != 'waiting' || changing) return;
           final reason = network is Map ? network['reason'] : null;
           if (_vpnWaitReason != reason) {
             _vpnWaitReason = reason;
@@ -877,7 +918,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         } catch (_) {
           /* The Android host can be between activities. */
         }
-        if (g == _generation && phase == 'waiting') _schedule();
+        if (g == _generation && revision == _scheduleRevision && phase == 'waiting') _schedule();
       },
     );
   }
@@ -921,6 +962,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     _retry?.cancel();
     final g = ++_generation;
     final resuming = pending;
+    _waitingForForeground = false;
     _failedRouteRevision = null;
     _vpnWaitReason = null;
     phase = verifyBeforeShare ? 'checkingDuration' : 'running';
@@ -967,6 +1009,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       await requireOwner();
       _waitingForDevice = false;
       reader = await VideoReader.begin(
+        asrLimits: _asrLimits,
         current: current,
         job: id,
         mobile: mobile,
@@ -974,6 +1017,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       );
       if (g != _generation) return;
       _reader = reader;
+      _retrySeconds = 5;
       await requireOwner();
       final value = await reader.read(
         listing!,
@@ -1094,8 +1138,9 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       if (e is PlatformException && e.code == 'media_unavailable') {
         _failedRouteRevision = reader?.networkRevision;
       }
-      var waiting =
-          e is PlatformException && {'network', 'foreground'}.contains(e.code);
+      _waitingForForeground = e is PlatformException && e.code == 'foreground';
+      var waiting = _waitingForForeground ||
+          (e is PlatformException && e.code == 'network');
       if (!waiting &&
           !changed &&
           !(e is PlatformException && e.code == 'no_space') &&
@@ -1127,7 +1172,11 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       await reader?.close();
       if (g == _generation) {
         _reader = null;
-        if (phase != 'waiting' || suspended) await _host.invokeMethod<void>('finishJob');
+        if (phase == 'waiting' && !suspended && !_waitingForForeground) {
+          await _host.invokeMethod<void>('waitForNetwork', {'mobile': mobile});
+        } else {
+          await _host.invokeMethod<void>('finishJob');
+        }
         if (g == _generation) {
           _finishing = false;
           _stage(phase == 'waiting' ? shortStatus : '');
@@ -1156,6 +1205,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
         : null;
     if (network != null) mobile = network;
     phase = next;
+    if (next != 'waiting') _waitingForForeground = false;
     error = '';
     _stage(
       next == 'paused'
@@ -1168,12 +1218,17 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       if (id.isNotEmpty && part != null) await _persist(updateChat: true);
       await (stopping ?? reader?.close());
       if (g != _generation) return;
-      if (next != 'waiting') await _host.invokeMethod<void>('finishJob');
+      if (next == 'waiting' && !_waitingForForeground) {
+        await _host.invokeMethod<void>('waitForNetwork', {'mobile': mobile});
+      } else {
+        await _host.invokeMethod<void>('finishJob');
+      }
       if (g != _generation) return;
       if (next == 'canceled' && id.isNotEmpty) {
         await _clear(id);
         if (g != _generation) return;
         id = '';
+        _resetClipOptions();
         if (isLocal) {
           _forgetLocal();
           listing = null;

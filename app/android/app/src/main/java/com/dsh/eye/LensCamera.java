@@ -27,12 +27,14 @@ public final class LensCamera implements CameraEngine.Sink {
     private final long opened = SystemClock.elapsedRealtime();
     private volatile boolean active = true;
     private volatile String status = "正在打开相机";
-    private byte[] rgb, latest, previousSheet;
+    // CameraEngine calls preview then JPEG on its single camera handler.
+    // Only this generation owns the scratch pixels. No entry retains them.
+    private final byte[] scoreRgb = new byte[WIDTH * HEIGHT * 3];
+    private boolean scoreReady;
+    private byte[] latest, previousSheet;
     private long lastFrame, sheetAt, batches, frames;
     private int imageWidth, imageHeight;
     public synchronized boolean ready() { return active && latest != null; }
-    private boolean firstTravel = true;
-    private boolean pendingChange;
 
     public LensCamera(Activity activity, FrameLayout host, LensZoom zoom) {
         this.activity = activity;
@@ -80,18 +82,19 @@ public final class LensCamera implements CameraEngine.Sink {
     }
 
     @Override public void onPreviewBitmap(Bitmap bitmap) {
+        scoreReady = false;
         if (!active) { bitmap.recycle(); return; }
         Bitmap scaled = Bitmap.createScaledBitmap(bitmap, WIDTH, HEIGHT, true);
         scaled.getPixels(pixels, 0, WIDTH, 0, 0, WIDTH, HEIGHT);
         if (scaled != bitmap) scaled.recycle();
-        byte[] color = new byte[pixels.length * 3];
+        byte[] color = scoreRgb;
         int i = 0;
         for (int pixel : pixels) {
             color[i++] = (byte)(pixel >> 16);
             color[i++] = (byte)(pixel >> 8);
             color[i++] = (byte)pixel;
         }
-        rgb = color;
+        scoreReady = true;
         if (camera.hasLivePreview() || !previewQueued.compareAndSet(false, true)) { bitmap.recycle(); return; }
         activity.runOnUiThread(() -> {
             previewQueued.set(false);
@@ -105,14 +108,14 @@ public final class LensCamera implements CameraEngine.Sink {
 
     @Override public synchronized void onJpeg(byte[] jpeg, int w, int h, int rotation) {
         long now = SystemClock.elapsedRealtime();
-        byte[] score = rgb;
-        rgb = null;
-        if (!active || score == null || jpeg == null || now - opened < CallCapture.WARMUP_MS) return;
+        boolean sampled = scoreReady;
+        scoreReady = false;
+        if (!active || !sampled || jpeg == null || now - opened < CallCapture.WARMUP_MS) return;
         frames++;
         imageWidth = w; imageHeight = h;
         latest = jpeg;
         lastFrame = now;
-        stream.push(System.currentTimeMillis(), score, jpeg);
+        stream.push(System.currentTimeMillis(), scoreRgb, jpeg);
         if (!stream.ready()) return;
         Pipeline.Sheet sheet = stream.take();
         if (sheet == null) return;
@@ -125,7 +128,6 @@ public final class LensCamera implements CameraEngine.Sink {
             if (packed != null) {
                 previousSheet = packed;
                 sheetAt = now;
-                pendingChange = true;
                 batches++;
             }
         }
@@ -141,8 +143,12 @@ public final class LensCamera implements CameraEngine.Sink {
         reply.put("frames", frames);
         reply.put("batches", batches);
         if (statsOnly || !active || latest == null || SystemClock.elapsedRealtime() - lastFrame > 2200) return reply;
-        if (glance) { reply.put("frame", latest); return reply; }
-        if (!user && !firstTravel && !pendingChange) return reply;
+        if (!user && !glance && !stream.hasNewScene()) return reply;
+        if (glance) {
+            stream.acknowledgeLiveFrame();
+            reply.put("frame", latest);
+            return reply;
+        }
         byte[] context = SystemClock.elapsedRealtime() - sheetAt <= 60000 ? previousSheet : null;
         if (user) {
             Pipeline.Sheet current = stream.takeNow(System.currentTimeMillis(), "user");
@@ -153,8 +159,7 @@ public final class LensCamera implements CameraEngine.Sink {
         }
         reply.put("frame", latest);
         if (context != null) reply.put("sheet", context);
-        pendingChange = false;
-        firstTravel = false;
+        stream.acknowledgeLiveFrame();
         return reply;
     }
 

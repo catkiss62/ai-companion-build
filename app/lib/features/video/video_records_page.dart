@@ -347,8 +347,24 @@ class _VideoRecordPageState extends State<_VideoRecordPage> {
                       Text(
                         '分享时间 · ${DateTime.fromMillisecondsSinceEpoch(h['at']).toLocal().toString().substring(0, 16)}',
                       ),
-                    ] else
+                    ] else ...[
                       Text('BV号 · ${h['bv']}'),
+                      if (h['source'] == 'bili' && h['cid'] is int)
+                        ValueListenableBuilder<int>(
+                          valueListenable: VideoVisualReview.reuseChanges,
+                          builder: (context, _, child) => SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('临时复用这条视频，限 10 分钟'),
+                            subtitle: Text(
+                              '原片失效后核对画面会重新下载视频轨，'
+                              '${h['reviewMobile'] == true ? '允许使用流量' : '仅使用 Wi-Fi'}。'
+                              '开启后只复用这条，和原片共用 2 个缓存名额。关闭或清理缓存即结束。',
+                            ),
+                            value: VideoVisualReview.reusing(scope, h),
+                            onChanged: (value) => VideoVisualReview.setReuse(scope, h, value),
+                          ),
+                        ),
+                    ],
                     if ((h['author'] ?? '') != '') Text('UP主 · ${h['author']}'),
                     if (h['note'] != '') Text('分享附言 · ${h['note']}'),
                   ],

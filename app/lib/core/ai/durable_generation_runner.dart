@@ -956,6 +956,7 @@ class DurableGenerationRunner {
           int? reviewAt;
           String? reviewScope;
           sharedVideoContext = await records.chatContext(user.content, user.createdAt,
+            videoReviewHint: nsfwRoute.videoReviewHint,
             previousMessageId: previous.lastOrNull?.id ?? '',
             previousAt: previous.lastOrNull?.createdAt,
             onSelected: (id) => selectedVideoId = id,
@@ -2761,7 +2762,6 @@ $finalGenerationReminder
         videoResponseKey = null;
       } else if (videoRead != null && videoRead.submittedArguments['handle'] is String) {
         selectedVideoId = videoRead.submittedArguments['handle'] as String;
-        sharedVideoContext = videoRead.promptData;
         final raw = await db.getSetting('${VideoRecords.headers}$selectedVideoId');
         videoResponseKey = null;
         if (raw != null && raw != 'null') {
@@ -2875,7 +2875,12 @@ $finalGenerationReminder
               }
             }
           },
-          answeredVideoKey: VideoRecords.discussed(generated.content, sharedVideoContext, visibleReply:assistant.content) ? videoResponseKey : null,
+          answeredVideoKey: videoResponseKey != null && selectedVideoId != null &&
+              VideoRecords.discussed(generated.content, sharedVideoContext,
+                expectedId: selectedVideoId, visibleReply: assistant.content,
+                priorReads: videoReads
+                    .where((r) => r.submittedArguments['handle'] == selectedVideoId)
+                    .map((r) => r.promptData)) ? videoResponseKey : null,
           recallSnapshot: promptBuild.recallTrace?.snapshot(submittedMessages,
               finalTextFromThird ? 'third' : finalTextFromGemini ? 'second' : 'first',
               memoryToolLines: agentToolResults.expand((result) => result.memoryToolLines),

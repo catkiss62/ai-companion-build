@@ -1,3 +1,4 @@
+import '../../features/video/video_review_time.dart';
 import 'first_channel_model.dart';
 import '../agent/semantic_tool_route.dart';
 import '../agent/turn_task_intent.dart';
@@ -36,6 +37,7 @@ class NsfwRouteDecision {
     this.toolRoute = const SemanticToolRoute(),
     this.islandPhotoHint,
     this.islandPhotoView,
+    this.videoReviewHint,
   });
 
   final bool active;
@@ -54,6 +56,7 @@ class NsfwRouteDecision {
   final SemanticToolRoute toolRoute;
   final String? islandPhotoHint;
   final bool? islandPhotoView;
+  final String? videoReviewHint;
 }
 
 /// A small pre-generation model pass that decides which prompt layers the
@@ -98,6 +101,7 @@ class NsfwContextRouter {
         source: 'replay_${await db.getSetting('nsfw_route_source') ?? 'stored'}',
         taskIntent: _readTaskIntent(await db.getSetting('route_task_intent_v1'), turnId, sourceKey),
         toolRoute: saved.route,
+        videoReviewHint: saved.videoReview,
         islandPhotoHint: islandPhotoCandidate ? saved.hint : null,
         islandPhotoView: islandPhotoCandidate ? saved.view : null,
         historicalWebIds: _readWebIds(await db.getSetting('route_web_ids_v1')),
@@ -159,6 +163,7 @@ class NsfwContextRouter {
       works: creativeTargets ?? await CreativeStore(db).conversationTargets(recent),
       catalog: await CedarToyActivityStore(db).loadCatalog());
     final toolQuestions = await SemanticToolQuestions.load(db);
+    final videoTimes = videoReviewCandidates(latestUserText);
     final details = <String, JevChoiceDecision>{};
     final jev = await jevGateway.chooseMany(
       state: <String, Object?>{
@@ -185,6 +190,12 @@ class NsfwContextRouter {
         ...WebKnowledgeSelection.questions(historicalWebCandidates),
         ...taskQuestions.questions,
         ...toolQuestions.questions,
+        if (videoTimes.length == 2) 'video_review': JevChoiceQuestion(
+          '只判断本轮用户明确要求重新取图的时间。词序可以前后颠倒，排除已理解、否定和仅作背景的时点。'
+          '只比较两段、引用旧话、无复看要求选 notes。指代不清选 ambiguous。不要猜视频。',
+          {'first':'第一处（${videoTimes.first} 毫秒）', 'second':'第二处（${videoTimes.last} 毫秒）',
+           'notes':'只使用资料', 'ambiguous':'复看位置不清楚'}, optional: true),
+
         if (islandPhotoCandidate) ...{
           'island_photo_view': const JevChoiceQuestion(
             '只判断这句话是否需要她实际查看已有鱼缸岛照片的画面。'
@@ -306,6 +317,14 @@ class NsfwContextRouter {
         gameAttitudeCertain: details['game_attitude']?.ambiguous != true,
         taskIntent: taskQuestions.interpret(jev, details: details),
         toolRoute: toolQuestions.interpret(jev, details: details),
+        videoReviewHint: videoTimes.length != 2 ? null :
+            details['video_review']?.ambiguous == true ? 'ambiguous' :
+            switch (jev['video_review']) {
+              'first' => videoTimes.first.toString(),
+              'second' => videoTimes.last.toString(),
+              'notes' || 'ambiguous' => jev['video_review'],
+              _ => null,
+            },
         islandPhotoHint: islandPhotoCandidate && details['island_photo']?.ambiguous == false
             ? jev['island_photo'] : null,
         islandPhotoView: islandPhotoCandidate && details['island_photo_view']?.ambiguous == false
@@ -465,13 +484,14 @@ $latestUserText''',
     }
   }
 
-  static ({SemanticToolRoute route, String? hint, bool? view}) _readToolRoute(
+  static ({SemanticToolRoute route, String? hint, bool? view, String? videoReview}) _readToolRoute(
       String? raw, String turnId, String sourceKey) {
-    const empty = (route: SemanticToolRoute(), hint: null, view: null);
+    const empty = (route: SemanticToolRoute(), hint: null, view: null, videoReview: null);
     try {
       final saved = jsonDecode(raw ?? '{}');
       if (saved is! Map || saved['turn_id'] != turnId || saved['source_key'] != sourceKey) return empty;
       return (route: SemanticToolRoute.decode(saved['route']),
+          videoReview: saved['video_review'] is String ? saved['video_review'] as String : null,
           hint: saved['island_photo'] is String ? saved['island_photo'] as String : null,
           view: saved['island_photo_view'] is bool ? saved['island_photo_view'] as bool : null);
     }
@@ -518,6 +538,7 @@ $latestUserText''',
     await db.setSetting('route_web_ids_v1', jsonEncode(decision.historicalWebIds));
     await db.setSetting('route_tool_intent_v1', jsonEncode({
       'turn_id': turnId, 'source_key': sourceKey, 'route': decision.toolRoute.toJson(),
+      if (decision.videoReviewHint != null) 'video_review': decision.videoReviewHint,
       if (decision.islandPhotoHint != null) 'island_photo': decision.islandPhotoHint,
       if (decision.islandPhotoView != null) 'island_photo_view': decision.islandPhotoView,
     }));

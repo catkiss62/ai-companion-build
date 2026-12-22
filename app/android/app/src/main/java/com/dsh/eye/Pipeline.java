@@ -172,7 +172,7 @@ final class Pipeline {
     /** 待判/已留的一帧。字段与 `pipeline.js` 的 entry 对齐。 */
     static final class Entry {
         double t;
-        byte[] buf;
+        int number;            // 采样顺序，含等待后续帧确认的候选
         Double score;          // 当前帧 vs 上一帧
         Double raw;
         double gain = 1;
@@ -193,7 +193,7 @@ final class Pipeline {
         Double prev;           // 上一帧的 score
         float[] hsv;
         long wall;
-        /** 原始 JPEG。pipeline 里的 `buf` 是为了打分降采样过的 rgb24，拼图要用这一份。 */
+        /** 保存独立 JPEG 供拼图使用。评分用 RGB 在 score 返回后即可复用。 */
         byte[] jpeg;
         // 留下之后才有的
         int tier;
@@ -226,6 +226,7 @@ final class Pipeline {
     /** 统计（`status` 用）。 */
     static final class Stats {
         int frames;
+        int lastSceneFrame;
         int kept;
         int cuts;
         int marks;
@@ -462,6 +463,7 @@ final class Pipeline {
         if ("cut".equals(via)) stats.cuts += 1;
         else if ("mark".equals(via)) stats.marks += 1;
         else if ("floor".equals(via)) stats.floors += 1;
+        if ("cut".equals(via) || "mark".equals(via)) stats.lastSceneFrame = entry.number;
         if (o.oneShot && frames.size() == 1) { o.oneShot = false; flush(entry.t, "oneshot"); return true; }
         checkFlush(entry.t);
         return true;
@@ -727,7 +729,7 @@ final class Pipeline {
         }
         Entry entry = new Entry();
         entry.t = t;
-        entry.buf = buf;
+        entry.number = stats.frames;
         entry.score = s;
         entry.raw = r.rawScore;
         entry.gain = r.gain;

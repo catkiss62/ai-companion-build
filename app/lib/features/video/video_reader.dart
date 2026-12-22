@@ -62,7 +62,10 @@ class WifiVideoClient extends http.BaseClient {
       return http.StreamedResponse(
         Stream.value(r['body'] as Uint8List),
         r['status'] as int,
-        headers: {'location': r['location'] as String},
+        headers: {
+          'location': r['location'] as String,
+          if (r['retryAfter'] is String) 'retry-after': r['retryAfter'] as String,
+        },
       );
     } on PlatformException catch (error) {
       if (!subscriptionVision) rethrow;
@@ -156,14 +159,16 @@ class VideoReading {
 }
 
 class VideoReader {
-  VideoReader._(this.id, [this._ownerCurrent]);
+  VideoReader._(this.id, [this._ownerCurrent, this._asrLimits]);
   final Future<bool> Function()? _ownerCurrent;
+  final VideoAsrLimits? _asrLimits;
   Future<bool> _current() async =>
       !closed && (_ownerCurrent == null || await _ownerCurrent()) && !closed;
   final String id;
   late final wifi = WifiVideoClient(id, current: _current);
   late final source = BiliSource(wifi);
   late final asr = VideoAsr(
+    limits: _asrLimits,
     secure: SecureConfig.instance,
     clientFactory: () => WifiVideoClient(id, current: _current),
     current: _current,
@@ -173,23 +178,44 @@ class VideoReader {
     db: AppDatabase.instance,
     qq: false,
     route: ImageVisionRoute.first,
+    onFirstAttempt: _observeAttempt,
     current: _current,
     clientFactory: () => WifiVideoClient(id, current: _current),
   );
   bool closed = false;
   String? _suggestedTitle;
   int modelCalls = 0, inputTokens = 0, usageReports = 0, asrMs = 0;
+  int _plan = 0, _official = 0, _custom = 0;
+  int get attempts => _plan + _official + _custom;
+
+  void _observeAttempt(bool plan, bool official, Object? usage) {
+    if (plan) {
+      _plan++;
+    } else if (official) {
+      _official++;
+    } else {
+      _custom++;
+    }
+    if (usage is! Map) return;
+    final count = usage['prompt_tokens'] ?? usage['input_tokens'];
+    if (count is num && count.isFinite && count >= 0 && count == count.truncateToDouble()) {
+      inputTokens += count.toInt();
+      usageReports++;
+    }
+  }
+
   static Future<VideoReader> begin({
     String? job,
     bool mobile = false,
     String? localUri,
     Future<bool> Function()? current,
+    VideoAsrLimits? asrLimits,
   }) async => VideoReader._(
     (await WifiVideoClient.channel.invokeMethod<String>('begin', {
       'job': job,
       if (localUri != null) 'localUri': localUri,
       'mobile': mobile,
-    }))!, current,
+    }))!, current, asrLimits,
   );
   static Future<VideoReader> beginReview({required String job, required bool mobile, String? localUri}) async =>
       VideoReader._((await WifiVideoClient.channel.invokeMethod<String>('beginReview', {
@@ -204,6 +230,10 @@ class VideoReader {
     wifi.close();
     await WifiVideoClient.channel.invokeMethod<void>('end', {'session': id});
   }
+
+  bool _mustStop(Object error) => closed ||
+      error is GenerationSuspendedByRuntimeGateException ||
+      error is PlatformException && const {'network', 'foreground'}.contains(error.code);
 
   Future<Map> native(String method, Map<String, Object> args) async {
     if (method == 'download' && !await _current()) {
@@ -255,12 +285,6 @@ class VideoReader {
     if (r.statusCode == 429) throw StateError('识图服务限流或额度不足，可稍后继续阅读');
     if (r.statusCode != 200) throw StateError('第一通道分析失败（HTTP ${r.statusCode}）');
     final root = jsonDecode(utf8.decode(r.bodyBytes));
-    modelCalls++;
-    final usage = root['usage']?['prompt_tokens'];
-    if (usage is int) {
-      inputTokens += usage;
-      usageReports++;
-    }
     var raw = (root['choices'][0]['message']['content'] as String).trim();
     raw = raw
         .replaceFirst(RegExp(r'^\x60\x60\x60(?:json)?\s*'), '')
@@ -272,7 +296,9 @@ class VideoReader {
         title.trim().runes.length <= 40) {
       _suggestedTitle = title.trim().split('\n').first;
     }
-    return (fields['summary'] as String).trim();
+    final result = (fields['summary'] as String).trim();
+    modelCalls++;
+    return result;
   }
 
   Future<String> transcribe(Uint8List wav) async {
@@ -407,7 +433,7 @@ class VideoReader {
       try {
         subs = await source.subtitles(video.bvid, part);
       } catch (e) {
-        if (closed || e is GenerationSuspendedByRuntimeGateException || e is PlatformException && e.code == 'network') rethrow;
+        if (_mustStop(e)) rethrow;
       }
     } else if (hasUnread) {
       try {
@@ -421,7 +447,7 @@ class VideoReader {
           }
         }
       } catch (e) {
-        if (closed || e is GenerationSuspendedByRuntimeGateException || e is PlatformException && e.code == 'network') rethrow;
+        if (_mustStop(e)) rethrow;
         warnings.add('内嵌字幕未能读取，继续检查音轨');
       }
     }
@@ -441,7 +467,7 @@ class VideoReader {
       try {
         tracks = await source.tracks(video.bvid, part, audioOnly: true);
       } catch (e) {
-        if (closed || e is GenerationSuspendedByRuntimeGateException || e is PlatformException && e.code == 'network') rethrow;
+        if (_mustStop(e)) rethrow;
         warnings.add(videoError(e));
       }
     }
@@ -457,9 +483,8 @@ class VideoReader {
         downloadBytes += info['bytes'] as int;
         canDecodeAudio = true;
       } catch (e) {
-        if (closed || e is GenerationSuspendedByRuntimeGateException ||
-            e is PlatformException &&
-                {'network', 'source_changed', 'no_space'}.contains(e.code))
+        if (_mustStop(e) || e is PlatformException &&
+            const {'source_changed', 'no_space'}.contains(e.code))
           rethrow;
         warnings.add(videoError(e));
       }
@@ -482,6 +507,14 @@ class VideoReader {
     var windowsWithAudio = checkpoint['audio'] as int? ?? 0;
     final asksSubtitles = requestsVideoSubtitles(note);
     modelCalls = checkpoint['calls'] as int? ?? 0;
+    // Old checkpoints contain only accepted responses. Do not invent a
+    // provider or a retry count for those windows.
+    final oldCalls = checkpoint['oldCalls'] as int? ??
+        (checkpoint.containsKey('planAttempts') ? 0 : modelCalls);
+    _plan = checkpoint['planAttempts'] as int? ?? 0;
+    _official = checkpoint['officialAttempts'] as int? ?? 0;
+    _custom = checkpoint['customAttempts'] as int? ?? 0;
+    asr.uploads = checkpoint['audioAttempts'] as int? ?? 0;
     inputTokens = checkpoint['tokens'] as int? ?? 0;
     usageReports = checkpoint['reports'] as int? ?? 0;
     asrMs = checkpoint['asrMs'] as int? ?? 0;
@@ -501,11 +534,36 @@ class VideoReader {
         if (captionCount != null) 'captionCount': captionCount,
         'pendingAudio': Map.of(pendingAudio),
         'calls': modelCalls,
+        'oldCalls': oldCalls,
+        'planAttempts': _plan,
+        'officialAttempts': _official,
+        'customAttempts': _custom,
+        'audioAttempts': asr.uploads,
         'tokens': inputTokens,
         'reports': usageReports,
         'asrMs': asrMs,
         'warnings': warnings.toList(),
       });
+    }
+
+    // Retain receipt counts after an exhausted retry. A failed window must
+    // not advance the cursor or discard its already transcribed audio.
+    Future<String> analyze(String instruction, String content,
+        List<Uint8List> images, String task, [int? minute]) async {
+      final before = attempts;
+      try {
+        return await summary(instruction, content, images, task, minute);
+      } catch (error) {
+        if (before != attempts && !closed &&
+            error is! GenerationSuspendedByRuntimeGateException) {
+          try {
+            if (await _current()) await commitWindow();
+          } catch (_) {
+            // Keep the original network or provider error for the task.
+          }
+        }
+        rethrow;
+      }
     }
 
     for (
@@ -521,13 +579,13 @@ class VideoReader {
       final dialogue = await collectVideoDialogue(
         cues: cues, local: local, gaps: missing(start), canDecode: canDecodeAudio,
         cache: pendingAudio, checkpoint: commitWindow,
-        readAudio: (gap) => native('audio', {'start': gap.start, 'end': gap.end}),
+        readAudio: (gap) async {
+          await asr.checkBeforeDecode();
+          return native('audio', {'start': gap.start, 'end': gap.end});
+        },
         transcribe: transcribe,
         reportError: (range, error) {
-          if (closed || error is GenerationSuspendedByRuntimeGateException ||
-              error is PlatformException && error.code == 'network') {
-            throw error;
-          }
+          if (_mustStop(error)) throw error;
           warnings.add('$range ${videoError(error)}');
         },
       );
@@ -547,13 +605,10 @@ class VideoReader {
           });
           subtitleStripImage = strip['image'] as Uint8List?;
         } catch (e) {
-          if (closed || e is GenerationSuspendedByRuntimeGateException || e is PlatformException && e.code == 'network') rethrow;
+          if (_mustStop(e)) rethrow;
           if (explicitStrip) warnings.add('$label 未能取得画面字幕区域');
         }
       }
-      // commitWindow below includes this completed minute's evidence and counts.
-      windowsWithAudio += dialogue.transcribed;
-      pendingAudio.clear();
       final sheet = await native('frames', {
         'start': start,
         'end': end,
@@ -576,9 +631,14 @@ class VideoReader {
         if (!uniform && ranges.isNotEmpty)
           '镜头内候选首末与代表时刻（毫秒）：${ranges.map((r) => r.join('/')).join(', ')}',
       ].join('\n');
-      frames += times.length;
-      pageCount += pages.length;
-      evidence.add('$sound：$words\n$layout');
+      void finishWindow(String text) {
+        windowsWithAudio += dialogue.transcribed;
+        pendingAudio.clear();
+        frames += times.length;
+        pageCount += pages.length;
+        evidence.add('$sound：$words\n$layout');
+        segments.add('$label $text');
+      }
       final detail = sheet['detail'] as Uint8List?;
       final images = [
         ...pages,
@@ -586,12 +646,12 @@ class VideoReader {
         ?subtitleStripImage,
       ];
       if (images.isEmpty && words.trim().isEmpty) {
-        segments.add('$label 本段对照采样没有画面或可用对白');
+        finishWindow('本段对照采样没有画面或可用对白');
         await commitWindow();
         continue;
       }
       final previous = VideoStory.history(segments);
-      final observations = await summary(
+      final observations = await analyze(
         VideoStory.minute,
         '稿件：${video.title}，P${part.number} ${part.title}。时段 $label。附言：$note\n'
         '${previous.isEmpty ? "" : "前情摘录（仅供联系上下文）\n$previous\n"}'
@@ -601,7 +661,7 @@ class VideoReader {
         '${subtitleStripImage != null ? "最后一张是带时码的画面下部候选字带，仅读取清晰文字，作为画面文字单独标记。" : ""}',
         images, 'videoMinute', start ~/ 60000,
       );
-      segments.add('$label $observations');
+      finishWindow(observations);
       await commitWindow();
     }
     boundary?.call();
@@ -609,7 +669,7 @@ class VideoReader {
     progress?.call(96);
     status('正在整理阅读结果');
     final notes=await VideoNotes.merge(segments, merged, note:note,
-        compress:(chunk)=>summary(
+        compress:(chunk)=>analyze(
           VideoStory.merge,
           '附言：$note\n$chunk', const [], 'videoMerge'),
         save:commitWindow,boundary:()=>boundary?.call());
@@ -619,18 +679,25 @@ class VideoReader {
     final titleInstruction = requestTitle
         ? '同一 JSON 的 title 字段用简短中文写画面或对白可证实的标题。内容不明确时留空。'
         : '';
-    final reply = await summary(
+    final reply = await analyze(
       '${VideoStory.whole}$titleInstruction',
       '${video.title} · $sourceLabel\n附言：$note\n'
           '${VideoStory.material(segments, evidence, notes)}\n资料限制：${warnings.take(4).join('；')}',
       const [], 'videoFinal',
     );
+    final unknown = attempts + oldCalls - usageReports;
+    final tokens = oldCalls == 0 && unknown == 0 ? '$inputTokens'
+        : '合计未知（已知 $inputTokens${unknown > 0 ? "，$unknown 次未返回" : ""}）';
     final metrics =
-        '${uniform ? "均匀对照" : "镜头选帧"} · $frames 帧 · ${segments.length} 个时段 · $modelCalls 次文本/识图调用'
+        '${uniform ? "均匀对照" : "镜头选帧"} · $frames 帧 · ${segments.length} 个时段'
         ' · 分镜 $pageCount 页${unknownOldPages ? "（旧时段页数未记录）" : ""}'
-        '\n输入 token ${usageReports == modelCalls ? "$inputTokens" : "部分用量未返回（已知 $inputTokens）"}'
+        '\n文本与识图成功 $modelCalls 次 · 请求尝试 ${oldCalls > 0 ? "至少 " : ""}${attempts + oldCalls} 次'
+        '\n订阅 $_plan 次 · 官方 $_official 次${_custom == 0 ? "" : " · 自定义 $_custom 次"}'
+        '${oldCalls == 0 ? "" : " · 旧时段 $oldCalls 次成功，来源及重试未知"}'
+        '\n输入 token $tokens（含重试和订阅，非官方账单）'
         ' · ${local ? "手机相册" : "媒体 ${(downloadBytes / 1048576).toStringAsFixed(1)} MiB"} · 用时 ${clock.elapsed.inSeconds} 秒'
         '\n字幕 ${captionCount == null ? '条数未知' : '$captionCount 条'} · 转写 $windowsWithAudio 段 / ${asrMs ~/ 1000} 秒'
+        ' · 转写请求 ${oldCalls > 0 ? "已记录 " : ""}${asr.uploads} 次'
         '${local ? "" : " · 视频轨续传：${transfer["resumed"] == true ? "已核对字节偏移" : "未验证"}"}';
     return VideoReading(
       reply,

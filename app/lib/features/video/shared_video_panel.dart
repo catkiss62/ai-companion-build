@@ -165,6 +165,9 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('这条视频允许使用流量'),
+                  subtitle: task.isLocal ? null : const Text(
+                    '也适用于这条视频的复看。缓存失效后核对画面会重新下载视频轨，可在阅读记录开启临时复用。',
+                  ),
                   value: task.mobile,
                   onChanged: task.changing || task.phase == 'resolving'
                       ? null
@@ -237,7 +240,8 @@ Future<void> showSharedVideo(BuildContext context, SharedVideoTask task) async {
                     onPressed: task.pause,
                     child: Text(task.pauseLabel),
                   ),
-                if (task.phase == 'catalogPaused' ||
+                if (task.waitingForForeground ||
+                    task.phase == 'catalogPaused' ||
                     task.phase == 'paused' ||
                     task.phase == 'failed')
                   FilledButton(

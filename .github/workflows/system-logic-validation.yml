@@ -38,6 +38,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R16 lens motion, cooldown and RGB reuse replay
+        working-directory: app
+        run: bash test/native/r16_lens_replay.sh
+      - name: R16 video recovery, time selection, audio, evidence and lens lifecycle
+        working-directory: app
+        run: |
+          flutter test --timeout 150s --reporter expanded \
+            test/r16_*_test.dart test/video_*_test.dart test/shared_video_*_test.dart \
+            test/lens_*_test.dart test/brain_work_fence_test.dart test/first_channel_vision_plan_test.dart \
+            test/jev_decision_gateway_test.dart
       - name: R15 image permissions, recognition, album and drawing
         working-directory: app
         run: |

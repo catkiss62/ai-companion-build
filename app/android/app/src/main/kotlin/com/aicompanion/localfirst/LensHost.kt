@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import android.speech.RecognizerIntent
@@ -64,6 +66,24 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
                 return@setMethodCallHandler
             }
             when (call.method) {
+                "permissionStatus" -> {
+                    // A lifecycle resume only observes grants. Never prompt or record here.
+                    val grants = mutableMapOf("camera" to hasCamera())
+                    if (call.argument<Boolean>("voice") == true) {
+                        grants["mic"] = hasMic()
+                        grants["speech"] = canRecognizeSpeech()
+                    }
+                    result.success(grants)
+                }
+                "permissionSettings" -> {
+                    try {
+                        activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", activity.packageName, null)))
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("settings", "请在系统设置中打开本应用的权限管理", null)
+                    }
+                }
                 "permission" -> {
                     if (hasCamera()) result.success(true)
                     else if (permission != null) result.error("busy", "正在等待相机权限", null)
@@ -102,8 +122,8 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
                     }
                 }
                 "micPermission" -> {
-                    if (!SpeechRecognizer.isRecognitionAvailable(activity))
-                        result.error("voice", "系统语音识别不可用，可以使用输入法语音", null)
+                    if (!canRecognizeSpeech())
+                        result.error("speech", "系统语音识别不可用，可以使用输入法语音", null)
                     else if (hasMic()) result.success(true)
                     else if (micPermission != null) result.error("busy", "正在等待麦克风权限", null)
                     else {
@@ -112,7 +132,9 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
                     }
                 }
                 "startVoice" -> {
-                    if (!resumed || voice != null || !hasMic()) result.error("voice", "暂时无法开始录音", null)
+                    if (!hasMic()) result.error("mic", "使用语音输入需要麦克风权限，也可以打字", null)
+                    else if (!canRecognizeSpeech()) result.error("speech", "系统语音识别不可用，可以使用输入法语音", null)
+                    else if (!resumed || voice != null) result.error("voice", "暂时无法开始录音", null)
                     else { voice = result; listen() }
                 }
                 "endVoice" -> {
@@ -151,6 +173,9 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
         })
     }
 
+    private fun canRecognizeSpeech() = runCatching {
+        SpeechRecognizer.isRecognitionAvailable(activity)
+    }.getOrDefault(false)
     private fun hasMic() = activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     private fun hasCamera() = activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     private fun voiceIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -164,11 +189,11 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
         voice?.success(words)
         voice = null
     }
-    private fun voiceError(message: String) {
+    private fun voiceError(message: String, code: String = "voice") {
         val pending = voice
         voice = null
         finishVoice()
-        pending?.error("voice", message, null)
+        pending?.error(code, message, null)
     }
     private fun listen() {
         if (voice == null) return
@@ -178,10 +203,18 @@ class LensHost(private val activity: Activity, engine: FlutterEngine) {
             recognizer = listener
             listener.setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
-                    if (recognizer === listener) finishVoice(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
+                    if (recognizer !== listener) return
+                    val words = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (words.isNullOrBlank()) voiceError("这次没有识别到语音，可以再说一次或打字")
+                    else finishVoice(words)
                 }
                 override fun onError(error: Int) {
-                    if (recognizer === listener) voiceError("这次没有识别到语音，可以再说一次或打字")
+                    if (recognizer !== listener) return
+                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        voiceError("使用语音输入需要麦克风权限，也可以打字", "mic")
+                    } else {
+                        voiceError("这次没有识别到语音，可以再说一次或打字")
+                    }
                 }
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
