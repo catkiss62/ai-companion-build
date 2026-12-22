@@ -39,7 +39,18 @@ class WishStore {
       {String? revoked, int? revision}) async {
     final raw = await BrainWorkFence.value(tx, stateKey);
     if (raw.isEmpty || (revoked != null && !raw.contains(revoked))) return [];
-    final items = decode(raw);
+    // Optional legacy data must not prevent retiring a reply or restoring
+    // the rest of a backup. Leave unreadable JSON untouched for recovery.
+    final List<CompanionWish> items;
+    try {
+      items = decode(raw);
+    } on FormatException {
+      return [];
+    } on TypeError {
+      return [];
+    } on ArgumentError {
+      return [];
+    }
     final changed = await WishSourceHistory.reconcile(tx, items,
         revoked: revoked, revision: revision);
     if (changed && (revoked != null || await BrainWorkFence.workAllowed(tx))) {

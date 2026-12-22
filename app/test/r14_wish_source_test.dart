@@ -115,6 +115,28 @@ void main() {
     expect((await WishStore(db).load()).single.progress, isEmpty);
   });
 
+  test('旧愿望数据损坏不应阻断重生，也不覆盖原值', () async {
+    await turn();
+    const damaged = '{"items":[{"evidence_ids":["chat:a"]';
+    await db.setSetting(WishStore.stateKey, damaged);
+    expect(await db.restartLatestCompletedReply('a'), isNotNull);
+    expect(await db.getSetting(WishStore.stateKey), damaged);
+  });
+
+  test('同一消息修订后保留有新版凭据的进展', () async {
+    await turn();
+    final old = progress(wish('w'), 'chat:u', mine).copyWith(evidenceIds: ['chat:u']);
+    await (await db.database).execute(
+        "UPDATE messages SET source_revision = source_revision + 1 WHERE id='u'");
+    sources = await WishEngine(db).collect(now, wishes: [old]);
+    final current = progress(old, 'chat:u', '确认喜欢薄荷绿');
+    await save([current]);
+    final restored = (await WishStore(db).load()).single;
+    expect(restored.progress, '确认喜欢薄荷绿');
+    expect(restored.evidenceIds, contains('chat:u'));
+    expect(restored.sourceHistory, hasLength(1));
+  });
+
   test('失效消息修订不能继续支撑导入的完成记录或展示投影', () async {
     await turn();
     await save([finish(wish('w'))]);

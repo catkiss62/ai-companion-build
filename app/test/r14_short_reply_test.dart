@@ -26,7 +26,7 @@ void main() {
       {'id':'w', 'state':state, 'quote':answer, 'confidence':.98,
        'same_target':true, 'observed':true, 'evidence_id':'chat:u',
        'progress':'用户回应了数字谜题的邀请', 'wish_quote':'数字谜题'},
-      if (ambiguous) {'id':'b','state':'unchanged','reason_code':'target_ambiguous'},
+      if (ambiguous) {'id':'b','state':'unchanged','reason_code':'target_ambiguous','evidence_ids':[]},
     ]};
     if (checkMaterial) {
       expect(WishReviewMaterial.responseError(items, payload, {'chat:q','chat:u'}), isNull);

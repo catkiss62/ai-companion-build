@@ -9,7 +9,7 @@ abstract final class WishSourceHistory {
       Iterable<WishEvidence> accepted) {
     final refs = [
       for (final e in accepted)
-        if (e.messageId != null)
+        if (e.messageId != null && e.messageRevision != null)
           {'id': e.messageId, 'revision': e.messageRevision, 'key': e.id},
     ];
     // Standalone game/lens receipts supersede earlier chat judgements.
@@ -84,8 +84,12 @@ abstract final class WishSourceHistory {
           restore = null;
         }
       }
-      bool removed(String key) => dropped.contains(key) ||
-          revoked != null && (key == 'chat:$revoked' || key.startsWith('photo:$revoked:'));
+      final protected = {
+        for (final frame in kept)
+          for (final ref in _refs(frame)) ref['key'],
+      };
+      bool removed(String key) => !protected.contains(key) && (dropped.contains(key) ||
+          revoked != null && (key == 'chat:$revoked' || key.startsWith('photo:$revoked:')));
       final notes = w.notes.where((n) => !n.ids.any(removed)).toList();
       final ids = w.evidenceIds.where((id) => !removed(id)).toList();
       if (kept.length == w.sourceHistory.length && notes.length == w.notes.length &&

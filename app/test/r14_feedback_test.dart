@@ -100,6 +100,7 @@ void main() {
     ('朋友说车票买好了', 'resolved'),
     ('等我买好了', 'resolved'),
     ('车票买好了以后再说', 'resolved'),
+    ('车票买好之后再联系', 'deferred'),
     ('我还没买好呢', 'resolved'),
     ('我明天买好了', 'resolved'),
     ('作业写好了', 'resolved'),

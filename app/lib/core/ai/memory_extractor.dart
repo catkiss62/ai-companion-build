@@ -1377,6 +1377,11 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     final thread = await db.unfinishedThreadById(id);
     if (thread == null || !thread.isActive) return false;
     final clause = _answerClause(text, '${thread.title} ${thread.detail} ${thread.topicKey}');
+    // "买好了以后再说" makes the conversation conditional on a future
+    // result. It gives neither a result nor a replacement follow-up time.
+    if (decision.outcome == 'deferred' && RegExp(
+        r'(?:好|完|到|妥|成|清|上|搞定)了?(?:以后|之后|后)再(?:说|聊|谈|告诉|联系|决定)')
+        .hasMatch(clause)) return false;
     final supports = switch (decision.outcome) {
       'resolved' => MemoryLifecyclePolicy.isExplicitCompletion(clause),
       'dismissed' => decision.stopAskingOnly ? _stopFollowup(clause)
