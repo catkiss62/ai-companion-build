@@ -29,9 +29,12 @@ class _PauseAtBoundary implements Exception {
 class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
   SharedVideoTask({
     AppDatabase? database,
+    Timer Function(Duration, void Function())? retryTimer,
     DeepSeekClient Function(Future<bool> Function() abortWhen)? createReplyClient,
   }) : _db = database ?? AppDatabase.instance,
+       _retryTimer = retryTimer ?? Timer.new,
        _createReplyClient = createReplyClient;
+  final Timer Function(Duration, void Function()) _retryTimer;
   final DeepSeekClient Function(Future<bool> Function() abortWhen)? _createReplyClient;
   final AppDatabase _db;
   StreamSubscription<String>? _scopeChanges;
@@ -884,7 +887,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
     _retry?.cancel();
     final revision = ++_scheduleRevision;
     if (_disposed || waitingForForeground) return;
-    _retry = Timer(
+    _retry = _retryTimer(
       immediate ? Duration.zero : Duration(seconds: _retrySeconds),
       () async {
         if (phase != 'waiting' || changing || _disposed || _waitingForForeground) return;

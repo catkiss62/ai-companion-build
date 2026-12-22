@@ -159,23 +159,19 @@ void main() {
         default: return null;
       }
     });
+    // Only accelerate this task's network retry. SQLite and MethodChannel
+    // timeouts use the same durations and must retain their real clocks.
+    task.dispose();
+    task = SharedVideoTask(database: db, retryTimer: (duration, callback) {
+      if (duration == Duration.zero) return Timer(duration, callback);
+      delays.add(duration.inSeconds);
+      if (delays.length < 6) return Timer(const Duration(milliseconds: 1), callback);
+      if (!timersObserved.isCompleted) timersObserved.complete();
+      return Timer(duration, callback);
+    });
     await task.initialize();
-    await runZoned(() async {
-      await task.resume();
-      await timersObserved.future.timeout(const Duration(seconds: 3));
-    }, zoneSpecification: ZoneSpecification(
-      createTimer: (self, parent, zone, duration, callback) {
-        if (task.phase == 'waiting' && duration >= const Duration(seconds: 5) &&
-            const [5, 10, 20, 40, 60].contains(duration.inSeconds)) {
-          delays.add(duration.inSeconds);
-          if (delays.length < 6) {
-            return parent.createTimer(zone, const Duration(milliseconds: 1), callback);
-          }
-          if (!timersObserved.isCompleted) timersObserved.complete();
-        }
-        return parent.createTimer(zone, duration, callback);
-      },
-    ));
+    await task.resume();
+    await timersObserved.future.timeout(const Duration(seconds: 3));
     expect(delays, [5, 10, 20, 40, 60, 60]);
     expect(calls, containsAllInOrder(['begin', 'end', 'waitForNetwork']));
     expect(calls.where((c) => c == 'begin'), hasLength(1));
