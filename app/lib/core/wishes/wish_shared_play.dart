@@ -2,13 +2,15 @@ import 'dart:convert';
 
 import '../mcp/cedar_toy_activity.dart';
 import 'companion_wish.dart';
+import 'wish_game_verdict.dart';
 
 /// Only server-reported actions count. Invitations, turn hints and submitted
 /// local parameters have no authority over what another player actually did.
 class WishSharedPlay {
   static List<WishEvidence> collect(CedarGameSession session, DateTime now) {
     if (!session.mode.supportsSharedParticipation) return [];
-    final sides = <String,Map<String,({String event, DateTime at, String action})>>{};
+    final sides = <String,Map<String,({String event, DateTime at, String action, bool solved})>>{};
+    final rounds = <String,({DateTime at, Map<String, bool> verdict})>{};
     for (final e in session.events.where((e) => e.kind == 'outcome')) {
       if (e.createdAt.isAfter(now)) continue;
       final text = e.summary.split('[MCP_STRUCTURED_CONTENT]').last.trim();
@@ -19,6 +21,9 @@ class WishSharedPlay {
       final room = data['room'] is Map ? data['room'] as Map : data;
       final roomId = (room['room_id'] ?? data['room_id'] ?? room['id'])?.toString();
       if (roomId == null || roomId.isEmpty) continue;
+      // Do not copy the latest room result to a different historical round.
+      final currentRound = room['round_id'] ?? room['puzzle_id'] ?? room['match_id'] ??
+          data['round_id'] ?? data['puzzle_id'] ?? data['match_id'];
       final members = room['participants'] ?? data['participants'] ?? room['players'];
       final aliases = <String,String>{};
       if (members is List) {
@@ -32,6 +37,14 @@ class WishSharedPlay {
               aliases.update(alias,(old) => old == side ? side : '',ifAbsent:() => side);
             }
           }
+        }
+      }
+      if (currentRound != null && currentRound.toString().trim().isNotEmpty) {
+        final scope = jsonEncode([roomId,currentRound.toString()]);
+        final verdict = WishGameVerdict.fields(room);
+        final old = rounds[scope];
+        if (verdict.isNotEmpty && (old == null || !old.at.isAfter(e.createdAt))) {
+          rounds[scope] = (at:e.createdAt, verdict:verdict);
         }
       }
       for (final key in ['moves','answers','submissions','events','history']) {
@@ -55,15 +68,17 @@ class WishSharedPlay {
           final at = _time(row['created_at'] ?? row['timestamp'] ?? row['at'] ?? row['time']);
           if (at == null || at.isAfter(now) || at.isAfter(e.createdAt.add(const Duration(seconds:1)))) continue;
           final round = row['round_id'] ?? row['puzzle_id'] ?? row['match_id'] ??
-              room['round_id'] ?? room['puzzle_id'] ?? room['match_id'] ??
-              data['round_id'] ?? data['puzzle_id'] ?? data['match_id'];
+              currentRound;
           if (round == null || round.toString().trim().isEmpty) continue;
           final scope = jsonEncode([roomId,round.toString()]);
           final pair = sides.putIfAbsent(scope,() => {});
           final prior = pair[side];
           if (prior == null || at.isAfter(prior.at)) {
             final description = row['puzzle'] ?? row['title'] ?? room['title'] ?? '';
-            pair[side!] = (event:e.id,at:at,action:'$description ${action is String ? action : jsonEncode(action)}'.trim());
+            final result = WishGameVerdict.fields(row);
+            final solved = result['failed'] != true && (result['solved'] == true ||
+                result['correct'] == true || result['is_correct'] == true);
+            pair[side!] = (event:e.id,at:at,solved:solved,action:'$description ${action is String ? action : jsonEncode(action)}'.trim());
           }
         }
       }
@@ -74,9 +89,16 @@ class WishSharedPlay {
       if (user == null || ai == null) continue;
       final first = user.at.isBefore(ai.at) ? user.at : ai.at;
       final last = user.at.isAfter(ai.at) ? user.at : ai.at;
+      final round = rounds[entry.key];
+      final observed = round != null && !round.at.isBefore(last) ? round : null;
+      final verdict = <String,bool>{
+        if (user.solved || ai.solved) 'solved': true,
+        if (observed != null) ...observed.verdict,
+      };
       final text = '${session.displayName} 同局 ${entry.key}\n用户操作：${user.action}\n小鲸鱼操作：${ai.action}';
       result.add(WishEvidence(id:'shared:${session.gameId}:${entry.key}:${user.event}:${ai.event}',
-          kind:'shared_play',gameId:session.gameId,text:text,at:last,sharedStart:first));
+          kind:'shared_play',gameId:session.gameId,text:text,at:last,sharedStart:first,
+          sharedOutcomeAt: observed?.at, gameOutcome:verdict.isEmpty ? null : jsonEncode(verdict)));
     }
     return result;
   }

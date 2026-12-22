@@ -20,6 +20,7 @@ class CompanionWish {
     this.baseline = '',
     this.evidenceIds = const [],
     this.notes = const [],
+    this.sourceHistory = const [],
     this.evidenceQuote = '',
     this.expressedAt,
     this.contactAttemptAt,
@@ -40,6 +41,8 @@ class CompanionWish {
     this.needsStory = false,
     this.previousCriterion = '',
   });
+  // Local undo metadata is deliberately omitted from reviewer material.
+  final List<Map<String, dynamic>> sourceHistory;
   final List<WishNote> notes;
   final String completionKind;
   // 空值来自旧存档，仍按原文和约定复查。新愿望区分分享、明确互换、共玩。
@@ -173,6 +176,7 @@ class CompanionWish {
     DateTime? intentionNotBeforeAt,
     List<String>? evidenceIds,
     List<WishNote>? notes,
+    List<Map<String, dynamic>>? sourceHistory,
     String? evidenceQuote,
     bool? manualHold,
     bool? protectSoloArchive,
@@ -191,6 +195,7 @@ class CompanionWish {
     progress: progress ?? this.progress,
     interest: interest ?? this.interest,
     sourceIds: sourceIds,
+    sourceHistory: sourceHistory ?? this.sourceHistory,
     notes: {'completed','satisfied','abandoned','archived_solo'}.contains(state ?? this.state)
         ? const [] : notes ?? this.notes,
     baseline: baseline,
@@ -214,6 +219,10 @@ class CompanionWish {
     completionKind: completionKind,
     participation: participation, videoId: videoId, needsStory: needsStory, previousCriterion: previousCriterion,
   );
+  Map<String, Object?> forStorage() => {
+    ...toJson(),
+    if (sourceHistory.isNotEmpty) 'source_history_v1': sourceHistory,
+  };
   Map<String, Object?> toJson() => {
     'id': id,
     'goal': goal,
@@ -273,6 +282,9 @@ class CompanionWish {
       interest: ((m['interest'] as num?)?.toDouble() ?? .5).clamp(0, 1),
       sourceIds: list('source_ids'),
       notes: WishNote.decode(m['private_notes']),
+      sourceHistory: m['source_history_v1'] is List
+          ? (m['source_history_v1'] as List).whereType<Map<String,dynamic>>().take(8).toList()
+          : const [],
       baseline: text('baseline'),
       evidenceIds: list('evidence_ids'),
       evidenceQuote: text('evidence_quote'),
@@ -338,11 +350,11 @@ class WishNote {
   /// Both capture paths check the original condition and the identified speaker's
   /// own words. Paired context IDs are supplied only by the verified chat turn.
   static WishNote? fromSource(CompanionWish wish, Map fields, WishEvidence source,
-      {List<String>? turnIds}) {
+      {List<String>? turnIds, String? questionId}) {
     final kind = fields['kind'], change = fields['change'], quote = fields['quote'];
     if (!kinds.contains(kind) || !wish.containsClause(fields['wish_quote']) ||
         change is! String || change.trim().length < 4 || change.length > 240 ||
-        quote is! String || quote.trim().length < 2 || quote.length > 1200) return null;
+        quote is! String || quote.trim().length < (questionId == null ? 2 : 1) || quote.length > 1200) return null;
     final speaker = switch (source.kind) {
       'user_text' => 'user', 'assistant_text' => 'assistant',
       'user_photo' when {'user_photo','user_visual'}.contains(wish.completionKind) => 'user_photo',
@@ -361,7 +373,7 @@ class WishNote {
       'game_result' => source.quotesOutcome(quote.trim()),
       _ => source.text.contains(quote.trim()),
     };
-    return matches ? WishNote(kind as String, turnIds ?? [source.id], change: change.trim()) : null;
+    return matches ? WishNote(kind as String, turnIds ?? [if (questionId != null) questionId, source.id], change: change.trim()) : null;
   }
 
   static List<WishNote> decode(Object? raw) {
@@ -401,21 +413,25 @@ class WishEvidence {
     required this.at,
     this.gameId = '',
     this.proposalIds = const [],
+    this.messageId, this.messageRevision,
     this.fullReplyRef,
     this.pairedUserId,
     this.proactive = false,
     this.ownSpeechOnly = false,
     this.truncated = false,
     this.sharedStart,
+    this.sharedOutcomeAt,
     this.gameOutcome,
     this.caption,
     this.vision,
     this.timeKnown = true,
   });
+  final String? messageId;
+  final int? messageRevision;
   final List<String> proposalIds;
   final String? fullReplyRef, pairedUserId;
   final bool ownSpeechOnly, truncated, proactive;
-  final DateTime? sharedStart;
+  final DateTime? sharedStart, sharedOutcomeAt;
 
   bool matchesExchangeQuote(Object? value) => value is String && value.trim().isNotEmpty &&
       (matchesDeliveryQuote(value) || !truncated && value.trim() == text.trim());
@@ -450,51 +466,47 @@ class WishEvidence {
 
   bool quotesOutcome(String quote) => (gameOutcome ?? text).contains(quote);
 
-  bool contradictsGameCriterion(String criterion, String quote) {
-    final wantsFailure = RegExp(r'体验失败|观察失败|(?:猜错|答错|失败)(?:一次|时的反应|的结果)|不要求(?:答对|猜对|成功)|无论.{0,4}(?:成败|对错)').hasMatch(criterion);
-    final actionOnly = RegExp(r'尝试|提交|试一次|试一试').hasMatch(criterion) &&
-        !RegExp(r'猜中|猜对|答对|正确|通关|获胜|赢得|赢下|破解|解开|解出').hasMatch(criterion);
-    if (wantsFailure || actionOnly || !RegExp(r'猜中|猜对|答对|解开|解出|破解|通关|获胜|赢得|赢下|成功|solve|win|guess correctly',caseSensitive:false).hasMatch(criterion)) return false;
-    final outcome=(gameOutcome ?? text).trim();
-    const marker='[MCP_STRUCTURED_CONTENT]';
-    final split=outcome.lastIndexOf(marker);
-    final prose=split<0 ? outcome : outcome.substring(0,split);
-    final data=split<0 ? outcome : outcome.substring(split+marker.length).trim();
-    if (data.startsWith('{')) {
-      try {
-        final root=jsonDecode(data);
-        if (root is Map) {
-          for (final verdict in [root,root['result'],root['outcome']].whereType<Map>()) {
-            final keys = {
-              if (RegExp(r'猜|答|谜|解开|破解|解出|solve|guess',caseSensitive:false).hasMatch(criterion))
-                ...['correct','is_correct','solved'],
-              if (RegExp(r'获胜|胜利|通关|赢得|赢下|win',caseSensitive:false).hasMatch(criterion))
-                ...['won','solved'],
-              'success',
-            };
-            if (keys.any((key)=>verdict[key]==false) ||
-                ['verdict','status','result','outcome'].any((key)=>
-                    const {'wrong','incorrect','lost','defeat','failed'}.contains(verdict[key]))) return true;
-          }
-        }
-      } on FormatException { /* Other games return only text. */ }
-    }
-    final statements=prose.split(RegExp(r'[。！？!？;；\n]'));
-    final failure=RegExp(r'^(?:可惜[，, ]*)?(?:(?:你|本次|这次|本轮)(?:的猜测|作答|回答|提交)?[，,：: ]*)?(?:猜错了?|答错了?|答案错误|回答错误|猜测错误|回答不正确|未猜中|未通过|挑战失败|未通关|wrong answer\b|incorrect\b|you lost\b)(?:$|[，,：:！!\s])',caseSensitive:false);
-    if (statements.any((line)=>failure.hasMatch(line.trim()))) return true;
-    final echo=RegExp(r'^(?:你(?:提交|输入|填写)的(?:猜测|答案|作答)|你的(?:猜测|作答|答案)|your (?:guess|answer|submission))\s*(?:是|为|[:：])',caseSensitive:false);
-    return statements.any((s)=>echo.hasMatch(s.trim()) && s.contains(quote)) &&
-        !statements.any((s)=>!echo.hasMatch(s.trim()) &&
-            RegExp(r'答对|猜对|正确答案|猜中|成功|恭喜|通关|胜利|correct|solved',caseSensitive:false).hasMatch(s));
-  }
+  static final _uncertain = RegExp(
+    r'未能|未见|没有|没发现|未发现|不像|模糊|分辨不|看不清|没看清|不清楚|看不出|辨认不|认不出|难以|无法|不确定|不能确定|不能确认|不敢确定|好像|似乎|疑似|也许|或许|可能|是不是|不一定|看起来像|像是|并非|没看到|不是|不见|未看到|不太像|并无|无明显|看不到|不敢肯定|无法确认|[?？]',
+  );
 
-  bool confirmsLensObservation(String quote) {
-    if (kind != 'lens_observation' || quote.trim().length < 3) return false;
-    final uncertain = RegExp(r'未能|未见|没有|未发现|不像|模糊|分辨不|看不清|没看清|不清楚|看不出|辨认不|认不出|难以|无法|不确定|不能确定|不能确认|不敢确定|好像|似乎|疑似|也许|或许|可能|是不是|不一定|看起来像|像是|并非|没看到|不是|不见');
-    // Do not allow an isolated noun to reverse the meaning of its source.
-    return (vision ?? '').split(RegExp(r'[。！？；;!?\n]')).any((sentence) =>
-        sentence.trim() == quote.trim().replaceFirst(RegExp(r'[。！？；;!?]$'), '').trim() &&
-        !uncertain.hasMatch(sentence));
+  bool confirmsLensObservation(String quote) =>
+      kind == 'lens_observation' && quote.trim().length >= 3 && confirmsVision(quote);
+
+  // Validate the full observation around the verbatim quote. A bare noun
+  // cut out of a denial is not a positive observation. When a different
+  // object is negated, allow the reviewer to cite the affirmative clause.
+  bool confirmsVision(String quote, {String target = ''}) {
+    if (kind != 'lens_observation' && kind != 'user_photo') return false;
+    final actual = vision ?? (kind == 'user_photo' && text.startsWith('视觉识别：') ? text.substring('视觉识别：'.length) : '');
+    final words = quote.replaceFirst(RegExp(r'^视觉识别：'), '').trim()
+        .replaceFirst(RegExp(r'[。！；;!]$'), '').trim();
+    if (words.isEmpty || !actual.contains(words)) return false;
+    bool mentionsTarget(String part) {
+      for (var i = 0; i + 1 < part.length; i++) {
+        final pair = part.substring(i, i + 2);
+        if (target.contains(pair)) return true;
+      }
+      return false;
+    }
+    for (final raw in actual.split(RegExp(r'(?<=[。！？；;!?])|[\r\n]+'))) {
+      final sentence = raw.trim().replaceFirst(RegExp(r'[。！；;!]$'), '').trim();
+      if (!sentence.contains(words)) continue;
+      if (!_uncertain.hasMatch(sentence)) {
+        if (kind == 'user_photo' || words == sentence ||
+            sentence.split(RegExp('[，,]')).any((part) => part.trim() == words)) return true;
+        continue;
+      }
+      final parts = sentence.split(RegExp('[，,]')).map((part) => part.trim()).toList();
+      if (parts.length < 2 || target.isEmpty) continue;
+      final caveats = parts.where(_uncertain.hasMatch);
+      // Never discard an unscoped qualification such as “但看不清”.
+      if (caveats.any((part) => mentionsTarget(part) ||
+          !RegExp(r'(?:没有|未见|没看到|看不到|未发现|并无|未看到)(?:任何|别的|其他)?[一-鿿a-zA-Z0-9]+').hasMatch(part))) continue;
+      if (parts.any((part) => !_uncertain.hasMatch(part) && mentionsTarget(part) &&
+          (words == sentence || words == part || kind == 'user_photo' && part.contains(words)))) return true;
+    }
+    return false;
   }
 
   bool quotesVision(String quote) {
@@ -512,6 +524,7 @@ class WishEvidence {
     if (proposalIds.isNotEmpty && kind == 'user_text') 'preceding_assistant_ids': proposalIds,
     if (truncated) 'truncated': true,
     if (sharedStart != null) 'first_action_at': sharedStart!.toIso8601String(),
+    if (sharedOutcomeAt != null) 'shared_outcome_at': sharedOutcomeAt!.toIso8601String(),
     if (fullReplyRef != null) 'full_reply_ref': fullReplyRef,
     if (vision == null) 'text': text,
     if (gameOutcome != null) 'returned_outcome': gameOutcome,

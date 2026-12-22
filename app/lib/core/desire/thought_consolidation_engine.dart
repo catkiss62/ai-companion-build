@@ -57,7 +57,8 @@ class ThoughtConsolidationEngine {
         return const ThoughtConsolidationResult(scanned: 0, merged: 0);
       }
 
-      final thoughts = await db.lifecycleThoughts(limit: 320);
+      final thoughts = (await db.lifecycleThoughts(limit: 320))
+          .where((thought) => thought.source != 'deferred_followup').toList();
       var merged = 0;
       final consumed = <String>{};
 

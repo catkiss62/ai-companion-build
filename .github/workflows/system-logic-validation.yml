@@ -38,6 +38,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R14 follow-up identity, watch progress, wish evidence and withdrawal
+        working-directory: app
+        run: |
+          python3 tools/validate_v04280_connection_retirement.py
+          mapfile -t cases < <(printf '%s\n' test/r14_*_test.dart test/*wish*_test.dart | sort -u)
+          flutter test --timeout 150s --reporter expanded "${cases[@]}" \
+            test/proactive_feedback_v10_test.dart test/proactive_outcome_v610_test.dart \
+            test/proactive_topic_evidence_test.dart test/thread_closure_v592_test.dart \
+            test/lifecycle_v610_test.dart test/thread_undo_v610_test.dart \
+            test/turn_context_v609_test.dart test/lens_memory_test.dart
       - name: R13 memory order, restored proposals, diary, dreams and index lifetime
         working-directory: app
         run: |

@@ -6,6 +6,7 @@ import '../memory/memory_revision.dart';
 import '../models/memory_item.dart';
 import 'interaction_session_undo.dart';
 import 'thread_undo.dart';
+import '../wishes/wish_store.dart';
 
 /// Links derived records to the exact expression used to produce them.
 /// User facts and external effects remain independent of a rewritten reply.
@@ -436,6 +437,9 @@ abstract final class DerivedSourceStore {
   static Future<Set<String>> revoke(DatabaseExecutor txn, String sourceId, int revision, {bool keepUserBasis = true}) async {
     final tables = (await txn.rawQuery("SELECT name FROM sqlite_master WHERE type='table'")).map((r) => r['name']).toSet();
     if (!tables.contains('derived_source_links')) return const <String>{};
+    if (tables.contains('settings')) {
+      await WishStore.reconcile(txn, revoked: sourceId, revision: revision);
+    }
     if (tables.containsAll(['unfinished_threads','settings'])) {
       await ThreadUndo.revoke(txn, sourceId, revision, keepUserBasis: keepUserBasis);
     }

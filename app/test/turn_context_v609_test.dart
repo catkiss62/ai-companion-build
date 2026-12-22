@@ -7,6 +7,7 @@ import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/desire_state.dart';
 import 'package:ai_companion_localfirst/core/models/self_experience.dart';
 import 'package:ai_companion_localfirst/core/relationship/relationship_presentation.dart';
+import 'package:ai_companion_localfirst/core/wishes/wish_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -73,12 +74,17 @@ void main() {
           sourceMessageId: user.id, evidenceSource: entry.value);
     }
     expect(await thought(joint), isTrue);
+    Future<bool> usedAsInspiration() async =>
+        (await WishEngine(db).collect(now.add(const Duration(minutes: 1))))
+            .any((e) => e.kind == 'inspiration' && e.text == '我选红门');
+    expect(await usedAsInspiration(), isTrue);
     await captureCard();
     expect(await db.restartLatestCompletedReply('a'), isNotNull);
     expect((await db.recentRelationshipEvents()).single.summary, '周六看花');
     expect((await db.activeUnfinishedThreads()).single.title, '周六看花');
     expect(await db.postTurnThoughtCandidates(), isEmpty);
     expect((await db.latestDailyContinuity()).single.cares, isEmpty);
+    expect(await usedAsInspiration(), isFalse);
     expect(await thought(joint), isFalse);
     expect(await db.cancelGenerationJobByUser(jobId), isTrue);
     expect(await db.pendingRelationshipEvents(), isEmpty);

@@ -35,6 +35,14 @@ class ProactiveTopicEvidence {
     r'第\s*[0-9一二三四五六七八九十百两]+\s*[集季话]|(?:还|正|正在|接着|继续)看|看(?:到|完)|追(?:到|完)|刷完|重[看刷]|二刷|不(?:看|追)了|弃剧',
   );
   static final _viewingDone = RegExp(r'看完|追完|刷完');
+  static final _viewingPart = RegExp(
+    r'(?:第.{1,8}?|[0-9０-９一二三四五六七八九十百两几半多]+|[这那本上下]一?|前|后)\s*[集季话]|[上下前后]半部',
+  );
+  static final _plannedViewing = RegExp(
+    r'明天|明晚|后天|下周|下星期|下个?月|过[一二两几0-9]天|待会|等会|回头再|有空再|到时候|'
+    r'(?:今晚|今天|稍后|一会儿?)再|(?:我会|将会|争取|计划|预计|准备|打算).{0,12}$',
+  );
+  static final _clauseBreak = RegExp(r'[，,。；;！!\n]');
   static final _workDone = RegExp(r'做完|做好|弄完|搞定|完成');
   static final _cancelled = RegExp(r'不(?:看|追|做|弄)了|弃剧|放弃了|取消了');
   static final _uncertain = RegExp(
@@ -126,12 +134,20 @@ class ProactiveTopicEvidence {
       return _ongoing.hasMatch(text) ? TopicProgress.ongoing : null;
     }
     if (_cancelled.hasMatch(text)) return TopicProgress.cancelled;
-    if ((viewing ? _viewingDone : _workDone).hasMatch(text)) {
-      final completion = (viewing ? _viewingDone : _workDone).firstMatch(text)!;
-      final whole = RegExp(r'全剧|整部|全集|整剧|大结局|最后一[集话]|全部').hasMatch(text);
-      if (viewing && !whole &&
-          RegExp(r'第.{1,8}[集季话]|这[一]?集|那集|一集|半集').hasMatch(text))
-        return TopicProgress.ongoing;
+    // Scope belongs to the completion clause. A season can be "全部看完"
+    // without completing the show. A title can itself contain dates or numbers.
+    if (viewing) text = text.replaceAll(_titles, '《》');
+    final completion = viewing
+        ? _viewingDone.allMatches(text).lastOrNull
+        : _workDone.firstMatch(text);
+    if (completion != null) {
+      if (viewing) {
+        final before = text.substring(0, completion.start).split(_clauseBreak).last;
+        final after = text.substring(completion.end).split(_clauseBreak).first;
+        if (_plannedViewing.hasMatch(before) || after.trim() == '吧') return null;
+        final scope = '$before $after'.replaceAll(RegExp(r'最后一[集话]'), '');
+        if (_viewingPart.hasMatch(scope)) return TopicProgress.ongoing;
+      }
       if (_ongoing.hasMatch(text.substring(completion.end)))
         return TopicProgress.ongoing;
       return TopicProgress.completed;

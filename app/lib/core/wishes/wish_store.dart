@@ -5,6 +5,7 @@ import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../database/conversation_source_store.dart';
 import 'companion_wish.dart';
+import 'wish_source_history.dart';
 
 class WishStore {
   WishStore(this.db);
@@ -27,7 +28,27 @@ class WishStore {
 
   Future<List<CompanionWish>> load() async {
     if (await db.getSetting(enabledKey) == '0') return [];
-    return decode(await db.getSetting(stateKey) ?? '');
+    final raw = await db.getSetting(stateKey) ?? '';
+    if (!raw.contains('"source_history_v1"')) return decode(raw);
+    return (await db.database).transaction((tx) => reconcile(tx));
+  }
+
+  // Keep all projections in sync with a withdrawal in the same transaction.
+  // A later restore can also load a state whose message revision is stale.
+  static Future<List<CompanionWish>> reconcile(DatabaseExecutor tx,
+      {String? revoked, int? revision}) async {
+    final raw = await BrainWorkFence.value(tx, stateKey);
+    if (raw.isEmpty || (revoked != null && !raw.contains(revoked))) return [];
+    final items = decode(raw);
+    final changed = await WishSourceHistory.reconcile(tx, items,
+        revoked: revoked, revision: revision);
+    if (changed && (revoked != null || await BrainWorkFence.workAllowed(tx))) {
+      for (final entry in projection(items).entries) {
+        await tx.insert('settings', {'key': entry.key, 'value': entry.value},
+            conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+    }
+    return items;
   }
 
   Future<bool> save(
@@ -50,7 +71,7 @@ class WishStore {
   static Map<String,String> projection(List<CompanionWish> items) => {
         stateKey: jsonEncode({
           'version': 2,
-          'items': items.map((e) => e.toJson()).toList(),
+          'items': items.map((e) => e.forStorage()).toList(),
         }),
         activeKey: jsonEncode(
           items.where((e) => e.active).map((e) => e.publicEntry()).toList(),
@@ -70,8 +91,14 @@ class WishStore {
       };
 
   Future<void> initialize() async {
-    if (await db.getSetting(stateKey) != null || !await db.brainWorkAllowed())
+    final existing = await db.getSetting(stateKey);
+    if (existing != null) {
+      if (existing.contains('"source_history_v1"')) {
+        await (await db.database).transaction((tx) => reconcile(tx));
+      }
       return;
+    }
+    if (!await db.brainWorkAllowed()) return;
     final fence = await db.captureBrainWorkFence(settingKeys: [enabledKey]);
     if (fence == null) return;
     final items = <CompanionWish>[];
@@ -245,7 +272,7 @@ class WishStore {
     DateTime? now,
   }) async {
     final instant = now ?? DateTime.now();
-    final wishes = (await load())
+    final eligible = (await load())
         .where(
           (w) =>
               (w.active ||
@@ -262,8 +289,11 @@ class WishStore {
               (gameId.isEmpty || (w.route == 'game' && w.gameId == gameId)) &&
               (selectedId.isEmpty || w.id == selectedId),
         )
-        .take(4)
         .toList();
+    // Reserve the four existing prompt slots for live wishes before
+    // offering recent history. An explicit ID remains an exact filter.
+    final wishes = eligible.where((w) => w.active)
+        .followedBy(eligible.where((w) => !w.active)).take(4).toList();
     if (wishes.isEmpty) return '';
     final videos = wishes.any((w) => w.videoId.isNotEmpty || w.goal.contains('视频'))
         ? await WishVideoFacts.load(await db.database) : const WishVideoFacts([]);

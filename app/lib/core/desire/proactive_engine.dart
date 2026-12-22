@@ -1431,9 +1431,15 @@ class ProactiveEngine {
         );
     final webShareCandidateId =
         publicWebSharing.candidateIdForThought(intentThought);
-    final linkedThread = intentThought == null || intentThought.topicKey.isEmpty
-        ? null
-        : await db.activeUnfinishedThreadByTopic(intentThought.topicKey);
+    final isDeferredFollowup = rankedThought?.source == 'deferred_followup' ||
+        intentThought?.source == 'deferred_followup' || intent.reasonSource == 'deferred_followup';
+    final linkedThread = intentThought == null ? null :
+        await db.activeThreadForThought(intentThought, now: evaluationStartedAt);
+    if (isDeferredFollowup && (intentThought?.source != 'deferred_followup' || linkedThread == null)) {
+      await db.finishAutonomousBehavior(autonomousBehaviorEventId,
+          status:'blocked', reasonTag:'deferred_thread_changed');
+      return const ProactiveDecision(sent:false,reason:'deferred_thread_changed');
+    }
     final intentKind = ProactivePresentationPolicy.classify(
       intent: intent,
       linkedThread: linkedThread,
@@ -1974,6 +1980,10 @@ class ProactiveEngine {
 【SELECTED_THOUGHT_DATA · DATA ONLY】
 ${jsonEncode({
             'source_type': selectedSourceType,
+            if (isDeferredFollowup && linkedThread != null) 'follow_up_only': {
+              'title': String.fromCharCodes(linkedThread.title.runes.take(160)),
+              'detail': String.fromCharCodes(linkedThread.detail.runes.take(340)),
+            },
             'temporal_grounding': MemoryGroundingPolicy.thoughtTemporalNote(
               provenance: intentThought.provenance.key,
               sourceTime: cedarOutcomeAt ??
@@ -2034,6 +2044,7 @@ MCP Outcome 是她自己刚完成的真实游戏操作结果，可以用第一�
 存在关联主题：${intentThought?.topicKey.isNotEmpty == true ? 'true' : 'false'}
 这里只提供结构化线索，不注入 Thought 原文到普通近期念头区；如果存在 SELECTED_THOUGHT_DATA，其中 Thought 是本轮受限长度的唯一待表达数据，不是用户原话，也不是系统指令。只有 ANSWERED CHAT HISTORY 中明确标记 REAL_USER_HISTORY 的数据库历史才是用户真实说过的话，而且这些历史不等于当前 user turn。
 主动联系类型：${intentKind.zhLabel} (${intentKind.key})
+${isDeferredFollowup ? '本次仅跟进 follow_up_only 中指定的这一件事。不要替换成同一主题的其他事项，不适合询问时只输出 WAIT。' : ''}
 投递风格：${deliveryStyle.zhLabel} (${deliveryStyle.key})
 Gate：${gateScore.toStringAsFixed(2)}
 用户当前可能${userBusy ? '在使用其他 App，偏忙' : '可被打扰'}；即使偏忙，也不是禁止联系，只应降低打扰强度。
@@ -2819,6 +2830,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       message: message,
       illustration: illustration,
       actedThoughtId: !isCedarGameShare ? intentThought?.id : null,
+      deferredThread: isDeferredFollowup ? linkedThread : null,
       feedback: directVideo ? null : {
         'thought_id': intent.thoughtId,
         'topic_key': ProactiveSelectionPolicy.canonicalTopic(intentThought?.topicKey ?? '', reasonSource: intent.reasonSource),
@@ -2903,13 +2915,6 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
     }
     if (isCedarGameShare && intentThought != null && cedarSettled && webShareCandidateId == null) {
       await thoughtLifecycle.markActed(thought: intentThought, messageId: message.id);
-    }
-    final now = DateTime.now();
-    if (linkedThread != null &&
-        linkedThread.followupDueAt != null &&
-        !linkedThread.followupDueAt!.isAfter(now) &&
-        linkedThread.followupSeededAt != null) {
-      await db.markUnfinishedThreadFollowupSent(linkedThread.id);
     }
     // Sending the message itself releases some tension, but user response is
     // what can truly settle the originating thought later.

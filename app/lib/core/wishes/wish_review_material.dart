@@ -168,7 +168,9 @@ class WishReviewMaterial {
       } else if (!const {'active','completed','satisfied','paused','abandoned'}.contains(row['state'])) {
         return 'invalid_state';
       } else if (row['quote'] is! String || (row['quote'] as String).trim().isEmpty ||
-          (row['quote'] as String).trim().length < 3 && !const {'verified_user_delivery','conversation_settlement'}.contains(row['speech_act']) ||
+          (row['quote'] as String).trim().length < 3 &&
+              !const {'paused','abandoned','active'}.contains(row['state']) &&
+              !const {'verified_user_delivery','conversation_settlement'}.contains(row['speech_act']) ||
           row['confidence'] is! num || row['same_target'] is! bool ||
           row['state'] == 'completed' && row['observed'] is! bool) {
         return 'malformed_update';

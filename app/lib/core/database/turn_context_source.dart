@@ -83,7 +83,14 @@ class TurnContextSource {
   // Legacy assistant thoughts have no revision. The revision setting is
   // also written on insertion, so it only proves a withdrawal if the reply
   // is gone. A revised reply can support a thought fed after that rewrite.
-  static final thought = _supported('thought', 'thoughts') + """
+  static final _liveFollowup = """(thoughts.source <> 'deferred_followup' OR EXISTS (
+      SELECT 1 FROM unfinished_threads t WHERE t.status='active'
+        AND t.topic_key=thoughts.topic_key AND t.followup_due_at IS NOT NULL
+        AND t.followup_seeded_at IS NOT NULL AND t.followup_run_token='thought:' || thoughts.id
+        AND ${threadWhere('t')}))""";
+  static final thought = "$_thoughtSource AND $_liveFollowup";
+  static final thoughtForReply = "$_thoughtSource AND ($_liveFollowup OR thoughts.action_count > 0)";
+  static final _thoughtSource = _supported('thought', 'thoughts') + """
     AND (thoughts.source NOT GLOB 'conversation_turn:*' OR
       EXISTS (SELECT 1 FROM derived_source_links l
         WHERE l.owner_kind='thought' AND l.owner_id=thoughts.id) OR

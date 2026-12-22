@@ -20,6 +20,7 @@ import '../memory/memory_successor_recall.dart';
 import '../models/room_background_config.dart';
 import '../ai/final_reply_control.dart';
 import 'derived_source_store.dart';
+import '../wishes/wish_store.dart';
 import 'turn_context_source.dart';
 import 'thread_undo.dart';
 import 'interaction_session_undo.dart';
@@ -9042,6 +9043,7 @@ class AppDatabase {
     String? cedarShareThoughtId,
     String? cedarShareGameId,
     String? actedThoughtId,
+    UnfinishedThread? deferredThread,
     Map<String, Object?>? feedback,
     DateTime? deliveryAt,
   }) async {
@@ -9140,6 +9142,19 @@ class AppDatabase {
       if (pendingMediaOwner != null && !await _pendingMediaCanCommit(
           txn, pendingMediaOwner, message.attachments, message.id)) return 'pending_media_stale';
 
+      // Consume only the selected one-shot and only inside the message
+      // transaction. An insert failure rolls back the consumption as well.
+      if (deferredThread != null) {
+        if (actedThoughtId == null || feedback?['thought_id'] != actedThoughtId ||
+            feedback?['thread_id'] != deferredThread.id ||
+            !await _consumeDeferredThread(txn, deferredThread, actedThoughtId, sentAt)) {
+          return 'deferred_thread_changed';
+        }
+      } else if (actedThoughtId != null && (await txn.query('thoughts',
+          columns: ['id'], where: "id=? AND source='deferred_followup'",
+          whereArgs: [actedThoughtId], limit: 1)).isNotEmpty) {
+        return 'deferred_thread_changed';
+      }
       await ConversationSourceStore.insertMessage(txn, message.toDb(),
         conflictAlgorithm: ConflictAlgorithm.abort);
       if (islandKeepsake != null && islandShareGuard != null) {
@@ -11759,11 +11774,16 @@ class AppDatabase {
     return {...latin, ...chinese};
   }
 
-  Future<List<CompanionThought>> activeThoughts({int limit = 20}) async {
-    final db = await database;
+  Future<List<CompanionThought>> activeThoughts({int limit = 20}) async =>
+      activeThoughtsInTransaction(await database, limit: limit);
+
+  Future<List<CompanionThought>> activeThoughtsInTransaction(
+      DatabaseExecutor db, {int limit = 20, String? onlyId}) async {
     final rows = await db.query(
       'thoughts',
-      where: "lifecycle_state IN ('active','fixation','acted','residual') AND ${TurnContextSource.thought}",
+      where: "lifecycle_state IN ('active','fixation','acted','residual') AND ${TurnContextSource.thought}"
+          "${onlyId == null ? '' : ' AND id = ?'}",
+      whereArgs: onlyId == null ? null : [onlyId],
       orderBy: 'strength DESC, updated_at DESC',
       limit: limit + 12,
     );
@@ -11773,7 +11793,7 @@ class AppDatabase {
   // External evidence identities cannot be revised as ordinary chat topics.
   static const postTurnThoughtSourceWhere =
       "source NOT LIKE 'mcp/%' AND source NOT LIKE 'public_web_candidate:%' "
-      "AND source <> 'presence/phone_activity'";
+      "AND source NOT IN ('presence/phone_activity','deferred_followup')";
 
   Future<List<CompanionThought>> postTurnThoughtCandidates({int limit = 8}) async {
     final sql = await database;
@@ -12004,7 +12024,10 @@ class AppDatabase {
 
   Future<CompanionThought?> thoughtById(String id) async {
     final db = await database;
-    final rows = await db.query('thoughts', where: 'id = ? AND ${TurnContextSource.thought}', whereArgs: [id], limit: 1);
+    // Sent reminders remain readable for their reply, but must never
+    // return to the active candidate pool once their one-shot is consumed.
+    final rows = await db.query('thoughts', where:
+        'id = ? AND ${TurnContextSource.thoughtForReply}', whereArgs: [id], limit: 1);
     return rows.isEmpty ? null : CompanionThought.fromDb(rows.first);
   }
 
@@ -12014,7 +12037,7 @@ class AppDatabase {
     final db = await database;
     final rows = await db.query(
       'thoughts',
-      where: 'last_outbound_message_id = ? AND ${TurnContextSource.thought}',
+      where: 'last_outbound_message_id = ? AND ${TurnContextSource.thoughtForReply}',
       whereArgs: [normalized],
       orderBy: 'updated_at DESC',
       limit: 1,
@@ -12191,6 +12214,15 @@ class AppDatabase {
     });
   }
 
+  // Bind an extracted answer to the actual task and schedule presented to
+  // the model. Merely displaying a thread can touch updated_at.
+  static String proactiveThreadVersion(UnfinishedThread? thread) => thread == null
+      ? '' : sha256.convert(utf8.encode(jsonEncode([
+          thread.id, thread.createdAt.millisecondsSinceEpoch, thread.sourceMessageId,
+          thread.title, thread.detail, thread.topicKey, thread.followupCount,
+          thread.followupDueAt?.millisecondsSinceEpoch, thread.lastFollowupAt?.millisecondsSinceEpoch,
+        ]))).toString();
+
   Future<bool> applyProactiveThreadOutcomeOnce({
     required String threadId,
     required String outcome,
@@ -12198,6 +12230,7 @@ class AppDatabase {
     DateTime? followupDueAt,
     TurnContextSource? evidenceSource,
     bool stopAskingOnly = false,
+    String? expectedThreadVersion,
   }) async {
     final db = await database;
     return db.transaction<bool>((txn) async {
@@ -12213,6 +12246,8 @@ class AppDatabase {
         return true;
       }
       if (row['status'] != 'active' || responseMessageId.trim().isEmpty) return false;
+      if (expectedThreadVersion != null &&
+          proactiveThreadVersion(UnfinishedThread.fromDb(row)) != expectedThreadVersion) return false;
       if (evidenceSource != null &&
           (evidenceSource.user.id != responseMessageId || !await evidenceSource.current(txn))) {
         return false;
@@ -16795,6 +16830,7 @@ class AppDatabase {
   /// explicitly recalled older thread as the local collection grows.
   Future<List<UnfinishedThread>> relevantActiveUnfinishedThreads(
     String query, {
+    bool dedupe = true,
     int limit = 3,
   }) async {
     if (limit <= 0) return const [];
@@ -16821,7 +16857,7 @@ class AppDatabase {
           clean,
           '${item.title} ${item.detail} ${item.topicKey}',
         ) || !UnfinishedThreadPolicy.matches(tokens, item) ||
-            !seen.add(UnfinishedThreadPolicy.identity(item))) continue;
+            (dedupe && !seen.add(UnfinishedThreadPolicy.identity(item)))) continue;
         selected.add(item);
         if (selected.length >= limit) return selected;
       }
@@ -16896,7 +16932,7 @@ class AppDatabase {
     );
   }
 
-  Future<String?> claimUnfinishedThreadFollowupSeed(String id) async {
+  Future<String?> claimUnfinishedThreadFollowupSeed(String id, {UnfinishedThread? expected}) async {
     final db = await database;
     final now = DateTime.now().millisecondsSinceEpoch;
     final staleBefore = now - const Duration(minutes: 5).inMilliseconds;
@@ -16909,8 +16945,14 @@ class AppDatabase {
         'updated_at': now,
       },
       where:
-          "id = ? AND status = 'active' AND followup_due_at IS NOT NULL AND followup_due_at <= ? AND followup_seeded_at IS NULL AND (followup_run_token = '' OR followup_claimed_at IS NULL OR followup_claimed_at < ?)",
-      whereArgs: [id, now, staleBefore],
+          "id = ? AND status = 'active' AND followup_due_at IS NOT NULL AND followup_due_at <= ? AND "
+          "followup_seeded_at IS NULL AND "
+          "(followup_run_token = '' OR followup_claimed_at IS NULL OR followup_claimed_at < ?)"
+          "${expected == null ? '' : ' AND updated_at=? AND followup_due_at=? AND followup_seeded_at IS ?'}",
+      whereArgs: [id, now, staleBefore, if (expected != null) ...[
+        expected.updatedAt.millisecondsSinceEpoch, expected.followupDueAt?.millisecondsSinceEpoch,
+        expected.followupSeededAt?.millisecondsSinceEpoch,
+      ]],
     );
     return changed == 1 ? token : null;
   }
@@ -16931,6 +16973,8 @@ class AppDatabase {
 
   Future<bool> applyDeferredFollowupSeedAtomic({
     required String threadId,
+    UnfinishedThread? expected,
+    BrainWorkFence? workFence,
     required String claimToken,
     required String topicKey,
     required String thoughtText,
@@ -16938,122 +16982,108 @@ class AppDatabase {
     required double thoughtStrength,
     required Map<DriveKey, double> pulses,
   }) async {
-    if (claimToken.isEmpty || topicKey.trim().isEmpty) return false;
+    final legacySeed = expected?.followupSeededAt?.millisecondsSinceEpoch;
+    if (claimToken.isEmpty != (legacySeed != null) || topicKey.trim().isEmpty) return false;
     final db = await database;
     return db.transaction<bool>((txn) async {
+      if (workFence != null && !await workFence.matches(txn)) return false;
       final threads = await txn.query(
         'unfinished_threads',
         where:
-            "id = ? AND status = 'active' AND followup_seeded_at IS NULL AND followup_run_token = ? AND ${TurnContextSource.thread}",
-        whereArgs: [threadId, claimToken],
+            "id = ? AND status = 'active' AND followup_seeded_at IS ? AND followup_run_token = ? AND ${TurnContextSource.thread}",
+        whereArgs: [threadId, legacySeed, claimToken],
         limit: 1,
       );
       if (threads.isEmpty) return false;
+      final live = UnfinishedThread.fromDb(threads.single);
+      if (live.topicKey != topicKey || (expected != null &&
+          (live.title != expected.title || live.detail != expected.detail ||
+           live.sourceMessageId != expected.sourceMessageId ||
+           live.followupDueAt != expected.followupDueAt))) return false;
       final now = DateTime.now();
+      if (!live.followupDue(now)) return false;
       final nowMs = now.millisecondsSinceEpoch;
 
-      final stateRows = await txn.query('desire_state', where: 'id = 1', limit: 1);
-      final snapshot = stateRows.isEmpty
-          ? DesireSnapshot()
-          : DesireSnapshot.decode(stateRows.first['json'] as String);
-      final drives = Map<DriveKey, double>.from(snapshot.drives);
-      for (final entry in pulses.entries) {
-        final anchor = snapshot.baselines[entry.key] ??
-            DesireSnapshot.defaultBaselines()[entry.key] ??
-            0.2;
-        drives[entry.key] = ((drives[entry.key] ?? anchor) +
-                entry.value.clamp(-0.35, 0.35).toDouble())
-            .clamp(0.0, 1.0)
-            .toDouble();
-      }
-      final nextSnapshot = snapshot.copyWith(drives: drives);
-      await txn.insert(
-        'desire_state',
-        {
-          'id': 1,
-          'json': nextSnapshot.encode(),
-          'updated_at': nowMs,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-      await _recordDesireEventsTxn(
-        txn,
-        eventKind: 'experience',
-        source: 'deferred_followup',
-        deltas: _desireDeltas(snapshot, nextSnapshot),
-        snapshot: nextSnapshot,
-        instant: now,
-      );
-
-      final normalizedTopic = topicKey.trim().toLowerCase();
-      final matches = await txn.query(
-        'thoughts',
-        where: 'drive_key = ? AND topic_key = ? AND ${TurnContextSource.thought}',
-        whereArgs: [thoughtDrive.name, normalizedTopic],
-        orderBy: 'updated_at DESC',
-        limit: 1,
-      );
-      if (matches.isEmpty) {
-        final thoughtId = _uuid.v4();
-        await txn.insert('thoughts', {
-          'id': thoughtId,
-          'text': thoughtText.trim(),
-          'drive_key': thoughtDrive.name,
-          'kind': thoughtStrength >= 0.68 ? 'fixation' : 'flit',
-          'strength': thoughtStrength.clamp(0.08, 0.70),
-          'born_at': nowMs,
-          'updated_at': nowMs,
-          'fed_count': 1,
-          'source': 'deferred_followup',
-          'last_fed_at': nowMs,
-          'lifecycle_state': thoughtStrength >= 0.68 ? 'fixation' : 'active',
-          'action_count': 0,
-          'last_acted_at': null,
-          'last_satisfied_at': null,
-          'last_resurfaced_at': null,
-          'resurfaced_count': 0,
-          'residual_strength': 0.0,
-          'last_outbound_message_id': null,
-          'topic_key': normalizedTopic,
-          'merged_count': 0,
-          'last_merged_at': null,
-          'snoozed_until': null,
-        });
-        await TurnContextSource.inherit(txn, 'thread', threadId, thoughtId);
-      } else {
-        final thought = CompanionThought.fromDb(matches.first);
-        final fed = thought.fedCount + 1;
-        final nextStrength =
-            (thought.strength * 0.88 + thoughtStrength * 0.55 + 0.06)
-                .clamp(0.0, 1.0)
-                .toDouble();
-        final fixation = fed >= 3 || nextStrength >= 0.68;
-        await txn.update(
-          'thoughts',
+      // Legacy seeds had no durable thought identity. Rebind them once
+      // without repeating the original drive pulse.
+      if (legacySeed == null) {
+        final stateRows = await txn.query('desire_state', where: 'id = 1', limit: 1);
+        final snapshot = stateRows.isEmpty
+            ? DesireSnapshot()
+            : DesireSnapshot.decode(stateRows.first['json'] as String);
+        final drives = Map<DriveKey, double>.from(snapshot.drives);
+        for (final entry in pulses.entries) {
+          final anchor = snapshot.baselines[entry.key] ??
+              DesireSnapshot.defaultBaselines()[entry.key] ??
+              0.2;
+          drives[entry.key] = ((drives[entry.key] ?? anchor) +
+                  entry.value.clamp(-0.35, 0.35).toDouble())
+              .clamp(0.0, 1.0)
+              .toDouble();
+        }
+        final nextSnapshot = snapshot.copyWith(drives: drives);
+        await txn.insert(
+          'desire_state',
           {
-            'strength': nextStrength,
-            'fed_count': fed,
-            'kind': fixation ? 'fixation' : thought.kind,
-            'lifecycle_state': fixation ? 'fixation' : 'active',
-            'last_fed_at': nowMs,
+            'id': 1,
+            'json': nextSnapshot.encode(),
             'updated_at': nowMs,
           },
-          where: 'id = ?',
-          whereArgs: [thought.id],
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        await _recordDesireEventsTxn(
+          txn,
+          eventKind: 'experience',
+          source: 'deferred_followup',
+          deltas: _desireDeltas(snapshot, nextSnapshot),
+          snapshot: nextSnapshot,
+          instant: now,
         );
       }
+
+      final normalizedTopic = topicKey.trim().toLowerCase();
+      // A due request is a separate action even when a sibling has
+      // the same drive, title or topic. Its UUID is the delivery version.
+      final thoughtId = _uuid.v4();
+      await txn.insert('thoughts', {
+        'id': thoughtId,
+        'text': thoughtText.trim(),
+        'drive_key': thoughtDrive.name,
+        'kind': thoughtStrength >= 0.68 ? 'fixation' : 'flit',
+        'strength': thoughtStrength.clamp(0.08, 0.70),
+        'born_at': nowMs,
+        'updated_at': nowMs,
+        'fed_count': 1,
+        'source': 'deferred_followup',
+        'last_fed_at': nowMs,
+        'lifecycle_state': thoughtStrength >= 0.68 ? 'fixation' : 'active',
+        'action_count': 0,
+        'last_acted_at': null,
+        'last_satisfied_at': null,
+        'last_resurfaced_at': null,
+        'resurfaced_count': 0,
+        'residual_strength': 0.0,
+        'last_outbound_message_id': null,
+        'topic_key': normalizedTopic,
+        'merged_count': 0,
+        'last_merged_at': null,
+        'snoozed_until': null,
+      });
+      await TurnContextSource.inherit(txn, 'thread', threadId, thoughtId);
 
       final changed = await txn.update(
         'unfinished_threads',
         {
           'followup_seeded_at': nowMs,
-          'followup_run_token': '',
+          // The claim has ended. This tagged value is a reference,
+          // never a valid claim, and all reschedule/close paths clear it.
+          'followup_run_token': 'thought:$thoughtId',
           'followup_claimed_at': null,
           'updated_at': nowMs,
         },
         where:
-            "id = ? AND status = 'active' AND followup_seeded_at IS NULL AND followup_run_token = ? AND ${TurnContextSource.thread}",
-        whereArgs: [threadId, claimToken],
+            "id = ? AND status = 'active' AND followup_seeded_at IS ? AND followup_run_token = ? AND ${TurnContextSource.thread}",
+        whereArgs: [threadId, legacySeed, claimToken],
       );
       if (changed != 1) throw StateError('deferred_followup_claim_lost');
       return true;
@@ -17094,23 +17124,47 @@ class AppDatabase {
     );
   }
 
-  Future<void> markUnfinishedThreadFollowupSent(String id) async {
-    final db = await database;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    await db.rawUpdate(
-      '''
+  Future<UnfinishedThread?> activeThreadForThought(CompanionThought thought,
+      {required DateTime now}) async {
+    if (thought.topicKey.isEmpty) return null;
+    if (thought.source != 'deferred_followup') {
+      // A topic is not a foreign key when two tasks share it.
+      return threadForClosure(topicKey: thought.topicKey);
+    }
+    final sql = await database;
+    final rows = await sql.query('unfinished_threads',
+        where: "status='active' AND topic_key=? AND followup_run_token=? "
+            "AND followup_seeded_at IS NOT NULL AND followup_due_at<=? "
+            "AND ${TurnContextSource.thread}",
+        whereArgs: [thought.topicKey, 'thought:${thought.id}', now.millisecondsSinceEpoch],
+        limit: 2);
+    return rows.length == 1 ? UnfinishedThread.fromDb(rows.single) : null;
+  }
+
+  Future<bool> _consumeDeferredThread(DatabaseExecutor tx, UnfinishedThread thread,
+      String thoughtId, DateTime at) async {
+    if (!thread.followupDue(at) || thread.followupSeededAt == null ||
+        await BrainWorkFence.value(tx, 'deferred_followup_enabled') == '0') return false;
+    final limit = int.tryParse(await BrainWorkFence.value(tx, 'max_deferred_followups')) ?? 1;
+    final thought = await tx.query('thoughts', columns: ['id'],
+        where: "id=? AND source='deferred_followup' AND topic_key=? "
+            "AND lifecycle_state IN ('active','fixation') AND ${TurnContextSource.thought}",
+        whereArgs: [thoughtId, thread.topicKey], limit: 1);
+    if (thought.isEmpty) return false;
+    final instant = at.millisecondsSinceEpoch;
+    final changed = await tx.rawUpdate('''
       UPDATE unfinished_threads
       SET followup_count = followup_count + 1,
-          last_followup_at = ?,
-          followup_due_at = NULL,
-          followup_seeded_at = NULL,
-          followup_run_token = '',
-          followup_claimed_at = NULL,
-          updated_at = ?
-      WHERE id = ? AND status = 'active' AND followup_due_at IS NOT NULL AND followup_due_at <= ?
-      ''',
-      [now, now, id, now],
-    );
+          last_followup_at = ?, followup_due_at = NULL, followup_seeded_at = NULL,
+          followup_run_token = '', followup_claimed_at = NULL, updated_at = ?
+      WHERE id = ? AND status = 'active' AND topic_key = ? AND title = ?
+        AND detail = ? AND source_message_id IS ? AND followup_count < ?
+        AND followup_due_at = ? AND followup_seeded_at = ? AND followup_run_token = ?
+        AND ${TurnContextSource.thread}
+    ''', [instant, instant, thread.id, thread.topicKey, thread.title, thread.detail,
+      thread.sourceMessageId, limit.clamp(0, 3), thread.followupDueAt!.millisecondsSinceEpoch,
+      thread.followupSeededAt!.millisecondsSinceEpoch, 'thought:$thoughtId']);
+    return changed == 1;
   }
 
   Future<List<UnfinishedThread>> dueUnfinishedThreadFollowups({
@@ -17124,7 +17178,7 @@ class AppDatabase {
     final at = (now ?? DateTime.now()).millisecondsSinceEpoch;
     final rows = await db.query(
       'unfinished_threads',
-      where: "${TurnContextSource.thread} AND status = ? AND followup_due_at IS NOT NULL AND followup_due_at <= ? AND followup_seeded_at IS NULL AND followup_count < ? AND (followup_run_token = '' OR followup_claimed_at IS NULL OR followup_claimed_at < ?)",
+      where: "${TurnContextSource.thread} AND status = ? AND followup_due_at IS NOT NULL AND followup_due_at <= ? AND (followup_seeded_at IS NULL OR followup_run_token = '') AND followup_count < ? AND (followup_run_token = '' OR followup_claimed_at IS NULL OR followup_claimed_at < ?)",
       whereArgs: [
         'active',
         at,
@@ -22369,6 +22423,7 @@ class AppDatabase {
         "CASE WHEN expires_at > ${DateTime.now().millisecondsSinceEpoch} THEN 'unread' ELSE 'reviewed' END "
         "ELSE lifecycle_state END, share_stage_token = '', share_stage_until = 0");
       await ConversationSourceStore.initializeSequences(txn);
+      await WishStore.reconcile(txn);
       await CreativeContract.establishInspirationBoundary(txn);
       // Metadata is always rechecked against restored canonical text.
       await ConversationHistoryCatalog.rebuild(txn);

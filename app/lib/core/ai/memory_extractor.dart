@@ -31,6 +31,7 @@ import '../diagnostics/conversation_initiative_telemetry.dart';
 import '../models/chat_message.dart';
 import '../models/desire_state.dart';
 import '../models/proactive_feedback.dart';
+import '../models/unfinished_thread.dart';
 import '../models/proactive_topic_feedback_policy.dart';
 import '../models/post_turn_job.dart';
 import '../creative/creative_store.dart';
@@ -369,7 +370,10 @@ class MemoryExtractor {
           .map((t) => {'drive': t.driveKey, 'topic_key': t.topicKey,
             'text': t.text.length > 400 ? t.text.substring(0, 400) : t.text}).toList());
       final proactiveFeedback = await db.proactiveFeedbackForUserResponse(user.id);
-      final proactiveContext = await _buildProactiveContext(proactiveFeedback);
+      final threadId = proactiveFeedback?.threadId;
+      final proactiveThread = threadId == null || threadId.isEmpty
+          ? null : await db.unfinishedThreadById(threadId);
+      final proactiveContext = await _buildProactiveContext(proactiveFeedback, proactiveThread);
       final previousAssistant = proactiveFeedback == null
           ? await _previousOrdinaryAssistant(user.createdAt)
           : null;
@@ -583,6 +587,7 @@ ${CedarGameArrangementStore.instruction}
    - dismissed：明确不想继续、不要再提或拒绝该主题；
    - redirected：回应后明显转去别的话题。
    没有主动消息上下文时 outcome=none。proactive_followup 与 threads 必须一致：deferred 不应同时 resolve 同一话题，resolved 才应真正关闭已完成事项，dismissed 表示用户不希望继续该主题。仅凭“别再问”“别催了”不得把计划写成取消。问句、否定、未来打算、转述和另一个事项的进展都不能作为该事项已完成或已取消的证据。
+   逐件核对本次实际追问。resolved 时 user_evidence_quote 逐字摘出含对象和结果的完整分句。紧接唯一明确追问的简短结果（如“买好了”）可用原短答。别把旁边另一件事的结果移给它。
    当 outcome=deferred 时可额外给 followup_after_hours：用户明确说“晚点/今晚/明天”等时，估计一次自然再跟进的等待时间，范围 6~72 小时；不确定或不适合再跟进则填 0。系统最多只会自动再跟进一次，它不是提醒器。
 16. 如果【生成时特殊风格来源】不是“无”，这轮是双方知情参与的临时试穿体验：真实共同经历、用户明确偏好和关系变化仍可整理；临时身体结构、机械机制、特殊能力、语言规则与风格人格不得写成 ai_self、current_fact 或当前现实。不要仅因试穿设定本身生成 thought、thread 或关系变化。系统会对共同经历加来源标记，不要自行删除该语义。
 17. 如果【上一条普通 AI 回复】不是“无”，判断 ordinary_desire_response。它只处理上一条 AI 是否真的表达了自己的需要、好奇、观点、自主分享、共同活动邀请、亲密靠近或希望用户回应：
@@ -621,7 +626,7 @@ thread action：open / update / resolve / dismiss。update/resolve/dismiss 必�
   "threads":[{"action":"open","thread_id":"","topic_key":"user.return_tonight","title":"等用户今晚回来","detail":"用户说晚些时候会回来继续聊","importance":0.66}],
   "relationship_events":[{"kind":"promise","topic_key":"user.return_tonight","summary":"用户说晚些时候会回来继续聊天","intensity":0.55,"valence":0.35}],
   "session_update":{"action":"none","kind":"roleplay","title":"","premise":"","boundaries":[],"continuity_note":""},
-  "proactive_followup":{"outcome":"none","resolution":0.0,"timing_fit":0.0,"topic_fit":0.0,"followup_after_hours":0},
+  "proactive_followup":{"outcome":"none","user_evidence_quote":"","resolution":0.0,"timing_fit":0.0,"topic_fit":0.0,"followup_after_hours":0},
   "ordinary_desire_response":{"had_ai_bid":false,"drive":"attachment","action":"reach_out","outcome":"none","resolution":0.0},
   "learning_signals":[{"target_id":"","scope":"user_preference","subject_key":"user.preference.communication.less_formal","proposition":"用户偏好更少客气、更自然直接的交流","polarity":"support","evidence_kind":"explicit_preference","evidence_quote":"你也不用跟我说话真的客气","assistant_expression_quote":"","confidence":0.94}],
   "desire_pulses":{"curiosity":0.01,"reflection":0.01}
@@ -694,6 +699,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         // Replace any model-supplied value: this authority belongs exclusively
         // to the pre-request local read, including on durable worker replay.
         result.remove(PostTurnReextract.requestKey);
+        result['_local_followup_version_v1'] = AppDatabase.proactiveThreadVersion(proactiveThread);
         result['_local_video_discussion'] = video;
         result['_local_wish_ids'] = openWishes.map((w) => w['id']).toList();
         result['_local_game_arrangements_v1'] = gameArrangements?.toJson() ?? const {};
@@ -729,7 +735,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       final proactiveOutcome = await _parseProactiveOutcome(
         proactiveFeedback,
         ownerOnly ? null : result['proactive_followup'],
-        userText: personalText,
+        user: user, userText: personalText,
       );
       final ordinaryDesireOutcome = OrdinaryDesireResponseOutcome.parse(
         hasPreviousOrdinaryAssistant: previousAssistant != null,
@@ -770,7 +776,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         }
         if (worldBookContext.knowledgeSources.isEmpty && result['_local_wish_ids'] is List) {
           await WishStore(db).noteTurn(result['wish_notes'], result['_local_memory_time_sources_v1'],
-              (result['_local_wish_ids'] as List).whereType<String>().toList(), userText:user.content, assistantText:assistant.content);
+              (result['_local_wish_ids'] as List).whereType<String>().toList(), userText:personalText, assistantText:assistant.content);
         }
         await CedarGameArrangementStore(db).applyExtraction(result['game_arrangements'],
           localContext: result['_local_game_arrangements_v1'],
@@ -831,7 +837,8 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           );
           await _guardPostTurnJob(job);
         }
-        await _applyProactiveFollowup(proactiveFeedback, proactiveOutcome, user);
+        await _applyProactiveFollowup(proactiveFeedback, proactiveOutcome, user,
+            result['_local_followup_version_v1'] as String?);
       }
       await _guardPostTurnJob(job);
       if (job == null) {
@@ -1237,11 +1244,11 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
     );
   }
 
-  Future<String> _buildProactiveContext(ProactiveFeedback? feedback) async {
+  Future<String> _buildProactiveContext(
+      ProactiveFeedback? feedback, UnfinishedThread? thread) async {
     if (feedback == null) return '无。本轮不是对 AI 主动消息的回应。';
     final outbound = await db.messageById(feedback.proactiveMessageId);
     final thought = feedback.thoughtId == null ? null : await db.thoughtById(feedback.thoughtId!);
-    final thread = feedback.threadId == null ? null : await db.unfinishedThreadById(feedback.threadId!);
     return '''
 feedback_id=${feedback.id}
 topic_key=${feedback.topicKey}
@@ -1327,17 +1334,57 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       r'(?:别|不要|不用|不必|无需)(?:你|再|一直|总|老是|继续)*(?:催|追问|问|提醒|提起|提|说|聊)(?:我|这个|这事|这件事|这个话题)*)'
       r'[了啦咯喽哟啊呀呢吧]*$').hasMatch(MemoryLifecyclePolicy.compact(text));
 
-  Future<bool> _addressesQuestion(ProactiveFeedback feedback, String text) async {
+  // The object and its status must come from the same clause. A later
+  // mention of that object takes priority over an earlier claim.
+  static final _answerBreak = RegExp(r'[，,。！!；;\n]+|但是|不过|可是|另外|然后|至于|而且|但');
+  static String _answerClause(String text, String target) {
+    final parts = text.split(_answerBreak).map((s) => s.trim()).where((s) => s.isNotEmpty);
+    final subject = _objectText(target);
+    return parts.toList().reversed.firstWhere((part) =>
+        MemoryRetrievalPolicy.hasDirectTextEvidence(_objectText(part), subject),
+        orElse: () => '');
+  }
+
+  // Let the existing extraction model interpret a resultative answer to an
+  // actual question. Reuse the negation, report, intent and question gates
+  // without turning "买好" into an unconditional completion word elsewhere.
+  static String? _naturalResult(String text, String question, String title) {
+    final match = RegExp(r'([一-鿿])(?:好|完|到|妥|成|清|上)(?:了|啦|咯|喽)[呀啊哟呢]*[。！!~～]*$')
+        .firstMatch(text.trim());
+    if (match == null || !question.contains(match[1]!) && !title.contains(match[1]!)) return null;
+    final normalized = '${text.trim().substring(0, match.start)}搞定了';
+    return MemoryLifecyclePolicy.isExplicitCompletion(normalized) ? normalized : null;
+  }
+
+  Future<ChatMessage?> _priorQuestion(ChatMessage user, {String? proactiveId}) async {
+    final previous = await db.messagesBefore(user.createdAt, limit: 1,
+        notBefore: await db.conversationContextResetAt());
+    if (previous.isEmpty || !previous.single.isAssistant) return null;
+    final sent = previous.single;
+    if (proactiveId == null ? sent.isProactive : !sent.isProactive || sent.id != proactiveId) return null;
+    return sent;
+  }
+
+  Future<bool> _addressesQuestion(ProactiveFeedback feedback, ChatMessage user,
+      String text, _ProactiveOutcomeData decision) async {
     final id = feedback.threadId;
     if (id == null || id.isEmpty) return false;
-    final bare = _bareAnswer(text);
-    var evidence = text;
-    if (bare) {
-      final sent = await db.messageById(feedback.proactiveMessageId);
-      if (sent == null || !sent.isProactive || sent.role != 'assistant') return false;
-      evidence = sent.content;
+    if (_bareAnswer(text)) {
+      final sent = await _priorQuestion(user, proactiveId: feedback.proactiveMessageId);
+      if (sent == null) return false;
+      return _uniquelyMentionsThread(id, sent.content);
     }
-    return _uniquelyMentionsThread(id, evidence);
+    final thread = await db.unfinishedThreadById(id);
+    if (thread == null || !thread.isActive) return false;
+    final clause = _answerClause(text, '${thread.title} ${thread.detail} ${thread.topicKey}');
+    final supports = switch (decision.outcome) {
+      'resolved' => MemoryLifecyclePolicy.isExplicitCompletion(clause),
+      'dismissed' => decision.stopAskingOnly ? _stopFollowup(clause)
+          : MemoryLifecyclePolicy.isExplicitCancellation(clause),
+      'deferred' => MemoryLifecyclePolicy.isExplicitDeferral(clause),
+      _ => false,
+    };
+    return supports && await _uniquelyMentionsThread(id, clause);
   }
 
   Future<bool> _uniquelyMentionsThread(String id, String text) async {
@@ -1345,19 +1392,37 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     // evidence that a reply with no identifiable subject refers to it.
     final subject = _objectText(text).trim();
     if (subject.isEmpty) return false;
-    final matches = await db.relevantActiveUnfinishedThreads(subject, limit: 2);
+    final matches = await db.relevantActiveUnfinishedThreads(subject, limit: 2, dedupe: false);
     return matches.length == 1 && matches.single.id == id;
   }
 
   Future<_ProactiveOutcomeData?> _parseProactiveOutcome(
     ProactiveFeedback? feedback,
     Object? raw, {
+    required ChatMessage user,
     String userText = '',
   }) async {
     if (feedback == null) return null;
-    final proposed = _proposedProactiveOutcome(feedback, raw, userText);
+    var proposed = _proposedProactiveOutcome(feedback, raw, userText);
+    final id = feedback.threadId;
+    if (proposed == _ProactiveOutcomeData.unconfirmed && id != null &&
+        raw is Map && raw['outcome'] == 'resolved' &&
+        !MemoryLifecyclePolicy.blocksInferredClosure(userText)) {
+      final thread = await db.unfinishedThreadById(id);
+      final sent = await _priorQuestion(user, proactiveId: feedback.proactiveMessageId);
+      if (thread == null || !thread.isActive || sent == null ||
+          !await _uniquelyMentionsThread(id, sent.content)) return proposed;
+      final cited = raw['user_evidence_quote'];
+      final clause = _answerBreak.hasMatch(userText.trim().replaceFirst(RegExp(r'[。！!]+$'), ''))
+          ? _answerClause(userText, '${thread.title} ${thread.detail}') : userText.trim();
+      if (cited is String && cited.trim().isNotEmpty && !clause.contains(cited.trim())) return proposed;
+      final answer = _naturalResult(clause, sent.content, thread.title);
+      if (answer == null) return proposed;
+      userText = answer;
+      proposed = _proposedProactiveOutcome(feedback, raw, answer);
+    }
     if (proposed == null || !proposed.changesThread) return proposed;
-    if (await _addressesQuestion(feedback, userText)) return proposed;
+    if (await _addressesQuestion(feedback, user, userText, proposed)) return proposed;
     // A complaint about repetition can still apply to the actual outbound
     // thought. It is never evidence that a same-topic plan was cancelled.
     if (proposed.stopAskingOnly && (feedback.threadId ?? '').isEmpty) return proposed;
@@ -1469,6 +1534,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     ProactiveFeedback? feedback,
     _ProactiveOutcomeData? outcomeData,
     ChatMessage user,
+    String? expectedThreadVersion,
   ) async {
     if (feedback == null || outcomeData == null) return;
     final responseMessageId = user.id;
@@ -1489,15 +1555,6 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
 
     final outcome = outcomeData.outcome;
     final resolution = outcomeData.resolution;
-    if (outcomeData != _ProactiveOutcomeData.unconfirmed &&
-        feedback.thoughtId != null && feedback.thoughtId!.isNotEmpty) {
-      await thoughtLifecycle.applyResponseOutcome(
-        thoughtId: feedback.thoughtId!,
-        outcome: outcome,
-        resolution: resolution,
-        responseMessageId: responseMessageId,
-      );
-    }
     final threadId = feedback.threadId;
     if (threadId != null && threadId.isNotEmpty && outcomeData.changesThread) {
       DateTime? followupDueAt;
@@ -1511,7 +1568,8 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
           Duration(hours: outcomeData.followupAfterHours),
         );
       }
-      await db.applyProactiveThreadOutcomeOnce(
+      final accepted = await db.applyProactiveThreadOutcomeOnce(
+        expectedThreadVersion: expectedThreadVersion,
         threadId: threadId,
         evidenceSource: TurnContextSource(user, null),
         stopAskingOnly: outcomeData.stopAskingOnly,
@@ -1519,8 +1577,24 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         responseMessageId: responseMessageId,
         followupDueAt: followupDueAt,
       );
+      if (!accepted) {
+        // A newer plan won the race. Do not satisfy its thought using the
+        // old answer, even if the topic and display name still match.
+        await db.finalizeProactiveOutcome(id: feedback.id, outcome: 'acknowledged',
+            outcomeScore: 0, timingFit: 0, topicFit: 0);
+        return;
+      }
     }
 
+    if (outcomeData != _ProactiveOutcomeData.unconfirmed &&
+        feedback.thoughtId != null && feedback.thoughtId!.isNotEmpty) {
+      await thoughtLifecycle.applyResponseOutcome(
+        thoughtId: feedback.thoughtId!,
+        outcome: outcome,
+        resolution: resolution,
+        responseMessageId: responseMessageId,
+      );
+    }
     await db.finalizeProactiveOutcome(
       id: feedback.id,
       outcome: outcome,
@@ -1669,12 +1743,13 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         if (completed || cancelled) {
           final done = MemoryLifecyclePolicy.isExplicitCompletion(personalText);
           final cancelledByUser = MemoryLifecyclePolicy.isExplicitCancellation(personalText);
+          final clause = _answerClause(personalText, content);
           if (MemoryLifecyclePolicy.blocksInferredClosure(personalText) || _stopFollowup(personalText) ||
               (completed && cancelledByUser) || (cancelled && done) ||
               (proactiveReply && !(done || cancelledByUser)) ||
-              ((done || cancelledByUser) && (_bareAnswer(personalText) ||
-                  !MemoryRetrievalPolicy.hasDirectTextEvidence(
-                      _objectText(personalText), _objectText(content))))) {
+              (done && !MemoryLifecyclePolicy.isExplicitCompletion(clause)) ||
+              (cancelledByUser && !MemoryLifecyclePolicy.isExplicitCancellation(clause)) ||
+              ((done || cancelledByUser) && _bareAnswer(personalText))) {
             rejected++;
             continue;
           }
@@ -1897,13 +1972,16 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
             _stopFollowup(userText) || (action == 'resolve' && cancelled) ||
             (action == 'dismiss' && done)) continue;
         if (done || cancelled) {
-          var evidence = userText;
+          String evidence;
           if (_bareAnswer(userText)) {
             if (proactiveFeedback != null) continue;
-            final previous = await db.messagesBefore(turnSource.user.createdAt, limit: 1,
-                notBefore: await db.conversationContextResetAt());
-            if (previous.isEmpty || !previous.single.isAssistant || previous.single.isProactive) continue;
-            evidence = previous.single.content;
+            final previous = await _priorQuestion(turnSource.user);
+            if (previous == null) continue;
+            evidence = previous.content;
+          } else {
+            evidence = _answerClause(userText, '${target.title} ${target.detail} ${target.topicKey}');
+            if (done && !MemoryLifecyclePolicy.isExplicitCompletion(evidence) ||
+                cancelled && !MemoryLifecyclePolicy.isExplicitCancellation(evidence)) continue;
           }
           if (!await _uniquelyMentionsThread(target.id, evidence)) continue;
         } else if (proactiveFeedback != null) {

@@ -289,7 +289,7 @@ class DesireEngine {
     CompanionThought? match;
     var bestScore = 0.0;
     for (final t in thoughts) {
-      if (t.driveKey != drive.name) continue;
+      if (t.driveKey != drive.name || t.source == 'deferred_followup') continue;
       if (normalizedTopic.isNotEmpty && t.topicKey == normalizedTopic) {
         match = t;
         bestScore = 1.0;
