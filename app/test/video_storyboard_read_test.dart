@@ -32,6 +32,8 @@ void main() {
       final captions = <String>[];
       var truncate = 0, omitUsage = false;
       var gaps = false, decodeCount = 0, uploadCount = 0;
+      String? interruptNext;
+      var invalidateOnSend = false, owned = true;
       Uint8List image(int value) => Uint8List.fromList([value]);
       host.setMockMethodCallHandler(WifiVideoClient.channel, (call) async {
         switch (call.method) {
@@ -77,6 +79,12 @@ void main() {
             };
           case 'request':
             final url = call.arguments['url'] as String;
+            final stop = interruptNext;
+            if (stop != null && call.arguments['subscriptionVision'] == true) {
+              interruptNext = null;
+              if (invalidateOnSend) owned = false;
+              throw PlatformException(code: stop);
+            }
             if (url.endsWith('/tools/asr') || url.endsWith('/speech_to_text')) {
               uploadCount++;
               return {'status': url.endsWith('/tools/asr') ? 403 : 404,
@@ -131,7 +139,9 @@ void main() {
         Future<void> Function(Map<String, dynamic>)? save, {
         String note = '读一下第26秒的字幕',
       }) async {
-        final reader = await VideoReader.begin(localUri: 'content://test/1');
+        final reader = await VideoReader.begin(
+          localUri: 'content://test/1', current: () async => owned,
+        );
         try {
           return await reader.read(
             video,
@@ -220,6 +230,39 @@ void main() {
       expect(onPlan.evidence.single, contains('第5条字幕'));
       expect(onPlan.metrics, contains('订阅 2 次 · 官方 0 次'));
       expect(onPlan.metrics, contains('输入 token 246'));
+
+      // These stops suppress provider fallback but keep the task eligible to
+      // resume. Preserve attempts, never fabricate a minute or an ASR result.
+      for (final audio in [false, true]) {
+        gaps = audio;
+        final code = audio ? 'foreground' : 'network';
+        interruptNext = code;
+        checkpoint = {};
+        await expectLater(read({}, (value) async => checkpoint = value),
+            throwsA(isA<PlatformException>().having((e) => e.code, 'code', code)));
+        expect(interruptNext, isNull);
+        expect(checkpoint['planAttempts'], audio ? 0 : 1);
+        expect(checkpoint['officialAttempts'], 0);
+        expect(checkpoint['audioAttempts'], audio ? 1 : 0);
+        expect(checkpoint['calls'], 0);
+        expect(checkpoint['frames'], 0);
+        expect(checkpoint['segments'], isEmpty);
+        expect(checkpoint['evidence'], isEmpty);
+        expect(checkpoint['pendingAudio'], audio ? isEmpty : isNotEmpty);
+        final next = await read(checkpoint, null);
+        expect(next.segments, hasLength(1));
+        expect(next.metrics, contains(audio ? '转写请求 3 次' : '订阅 3 次 · 官方 0 次'));
+      }
+
+      // Even a resumable transport error cannot write back after a restore.
+      invalidateOnSend = true;
+      interruptNext = 'network';
+      var staleWrites = 0;
+      await expectLater(read({}, (_) async {
+        if (!owned) staleWrites++;
+      }), throwsA(isA<PlatformException>()));
+      expect(owned, isFalse);
+      expect(staleWrites, 0);
       await const FirstChannelPlan().save(SecureConfig.instance);
     },
   );

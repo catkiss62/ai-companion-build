@@ -231,9 +231,11 @@ class VideoReader {
     await WifiVideoClient.channel.invokeMethod<void>('end', {'session': id});
   }
 
-  bool _mustStop(Object error) => closed ||
-      error is GenerationSuspendedByRuntimeGateException ||
+  bool _resumableStop(Object error) =>
       error is PlatformException && const {'network', 'foreground'}.contains(error.code);
+
+  bool _mustStop(Object error) => closed ||
+      error is GenerationSuspendedByRuntimeGateException || _resumableStop(error);
 
   Future<Map> native(String method, Map<String, Object> args) async {
     if (method == 'download' && !await _current()) {
@@ -546,16 +548,17 @@ class VideoReader {
       });
     }
 
-    // Retain receipt counts after an exhausted retry. A failed window must
-    // not advance the cursor or discard its already transcribed audio.
-    Future<String> analyze(String instruction, String content,
-        List<Uint8List> images, String task, [int? minute]) async {
-      final before = attempts;
+    // A subscription network stop also implements the suspension marker to
+    // stop fallback. Keep counts only while this job still owns its source.
+    Future<String> trackFailure(Future<String> Function() send, {bool audio = false}) async {
+      final before = audio ? asr.uploads : attempts;
       try {
-        return await summary(instruction, content, images, task, minute);
+        return await send();
       } catch (error) {
-        if (before != attempts && !closed &&
-            error is! GenerationSuspendedByRuntimeGateException) {
+        // Non-terminal ASR failures continue to the normal window checkpoint.
+        if (!closed && before != (audio ? asr.uploads : attempts) &&
+            (_resumableStop(error) ||
+                !audio && error is! GenerationSuspendedByRuntimeGateException)) {
           try {
             if (await _current()) await commitWindow();
           } catch (_) {
@@ -565,6 +568,10 @@ class VideoReader {
         rethrow;
       }
     }
+
+    Future<String> analyze(String instruction, String content,
+        List<Uint8List> images, String task, [int? minute]) =>
+        trackFailure(() => summary(instruction, content, images, task, minute));
 
     for (
       int start = segments.length * 60000;
@@ -583,7 +590,7 @@ class VideoReader {
           await asr.checkBeforeDecode();
           return native('audio', {'start': gap.start, 'end': gap.end});
         },
-        transcribe: transcribe,
+        transcribe: (wav) => trackFailure(() => transcribe(wav), audio: true),
         reportError: (range, error) {
           if (_mustStop(error)) throw error;
           warnings.add('$range ${videoError(error)}');

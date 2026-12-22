@@ -157,12 +157,15 @@ extension VideoDialogueNotes on VideoRecords {
         if (message.substring(start, end).trim().isEmpty) continue;
         evidence = true;
         final whole = sentence[0]!.trim();
+        final suffix = message.substring(end, sentence.end);
         final prefix = message.substring(sentence.start, end);
         final claim = prefix.split(
           RegExp(r'[，,；;](?=\s*(?:其实|我看到|我看见|我确认|实际上))'),
         ).last;
         if (RegExp(r'[?？]|是不是|有没有|会不会|能不能|是什么|是谁|在哪[里儿]|(?:吗|么|对吧|对不对)[。！!]?\s*$')
                 .hasMatch(whole) ||
+            RegExp(r'^\s*[，,；;]?\s*(?:这|那|以上)?(?:都|只|也)?(?:是)?(?:听说|据说|转述|我猜|我估计|(?:群友|群员|网友|朋友|别人|有人|你|他|她)(?:刚才)?说)')
+                .hasMatch(suffix) ||
             RegExp(r'听说|据说|转述|(?:群里|群友|群员|网友|朋友|有人|别人|你)(?:有人|刚才)?(?:说|猜|觉得)|可能是|也许是|我猜|我估计|好像是|[他她](?:猜|觉得)')
                 .hasMatch(claim)) {
           valid = false;
@@ -362,18 +365,16 @@ extension VideoDialogueNotes on VideoRecords {
       // One message owns one note even when it connects two distant shots.
       // Derive times only from verified user words, never the model's summary.
       final quoted = videoPositionsMs(quote);
-      if (quoted.any((ms) => !VideoRecords._hasPosition(header, ms))) return;
-      final positions = (quoted.isNotEmpty
+      final verifiedTimes = quoted.isNotEmpty
               ? quoted
               : timeQuote is String &&
                       timeQuote.isNotEmpty &&
                       timeQuote.length <= 240 &&
                       turn.message.content.contains(timeQuote)
                   ? videoPositionsMs(timeQuote)
-                  : const <int>[])
-          .where((ms) => VideoRecords._hasPosition(header, ms))
-          .take(2)
-          .toList();
+                  : const <int>[];
+      if (verifiedTimes.any((ms) => !VideoRecords._hasPosition(header, ms))) return;
+      final positions = verifiedTimes.take(2).toList();
       final text = [
         if (correction) '用户补充',
         if (positions.isNotEmpty) positions.map(_timeLabel).join('、'),

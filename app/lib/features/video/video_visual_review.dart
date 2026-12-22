@@ -228,10 +228,13 @@ class VideoVisualReview {
     final job = header['id'] as String;
     final token = Object();
     _inFlight[token] = (scope: scope, id: job);
+    final reuse = reusing(scope, header) ? _window : null;
+    final cachedJob = reuse?.draft ?? job;
+    bool sourceAvailable() => _inFlight.containsKey(token) &&
+        (cachedJob == job || identical(reuse, _window) && reusing(scope, header));
     Future<bool> valid() async =>
-        _inFlight.containsKey(token) &&
-        await current() &&
-        await _saved(scope, job);
+        sourceAvailable() && await current() &&
+        await _saved(scope, job) && sourceAvailable();
     Future<void> check() async {
       if (!await valid()) throw StateError('分享或当前对话已变更');
     }
@@ -243,8 +246,6 @@ class VideoVisualReview {
       _inFlight.remove(token);
       return missing('指定时间超出所选视频的时长');
     }
-    final reuse = reusing(scope, header) ? _window : null;
-    final cachedJob = reuse?.draft ?? job;
     final times = window(timeMs, duration);
     final frames = <int, Uint8List>{};
     Uint8List? subtitleStrip;
@@ -403,6 +404,8 @@ class VideoVisualReview {
         reader = await acquire(temporary, null);
         if (reader == null) return missing('另一段视频仍在读取，可在它结束后再核对这个时间点');
       }
+      // Session acquisition can wait while the user disables reuse.
+      await check();
       final session = reader.id;
       vision = VisionRoutingTransport(
         secure: SecureConfig.instance,
@@ -415,6 +418,7 @@ class VideoVisualReview {
       final words = await VideoRecords(
         db,
       ).segments(job, offset: timeMs ~/ 60000, limit: 1, question:question, timeMs:timeMs, review:true);
+      await check();
       final r = await vision.post(
         Uri.parse(SecureConfig.defaultEndpoint),
         body: jsonEncode({

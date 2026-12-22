@@ -123,7 +123,7 @@ int? videoPositionMs(String text) => videoPositionsMs(text).firstOrNull;
 // Only a multiple-anchor, explicit visual request can add one closed
 // question to the existing router. No new classification request is made.
 final _reviewVerb = RegExp(
-  r'再看|重看|重新看|仔细看|复看|回看|看一[眼下]|看看|帮(?:我|忙)看|核实|核对|确认一下|请看|你看|能否看|^看',
+  r'再看|重看|重新看|仔细看|复看|回看|看一[眼下]|看看|帮(?:我|忙)看|核实|核对|确认一下|请看|你看(?!过|懂|明白|清楚了|完|到了)|能否看|^看(?!过|懂|明白|清楚了|完|到了)',
 );
 final _declined = RegExp(r'(?:别|不(?:要|用|必|需要)|无需|禁止)(?:帮我|你)?(?:重新|仔细|再|回|复)?(?:看|核对|核实)');
 final _clauseBreak = RegExp(r'[，,。；;！？!?\n]');
@@ -154,7 +154,10 @@ int? _oneReview(String text, List<int> positions, String? hint) {
     }
   }
   direct.removeAll(declined);
-  if (direct.length == 1) return direct.single;
+  if (direct.length == 1) {
+    if (hint != null && int.tryParse(hint) != direct.single) return null;
+    return direct.single;
+  }
   // A semantic answer is a candidate from this turn, never a free-form time.
   // A conflicting/unknown time, a refusal or a comparison cannot select a frame.
   if (_comparison.hasMatch(text) || _declined.hasMatch(text)) return null;

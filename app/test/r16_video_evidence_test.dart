@@ -62,6 +62,8 @@ void main() {
     expect(await ask(pronoun, hint: 'ambiguous'), contains('没有重新取帧'));
     await ask(pronoun, hint: '91000');
     await ask(pronoun, hint: 'notes');
+    await ask('37秒你看懂了，4分14和它什么关系？');
+    await ask('37秒是开场，帮我看4分14的聊天框', hint: '37000');
     await ask('看看37秒和4分14的关系', hint: '37000');
     await ask('37秒和4分14的倒计时再看一下', hint: '37000');
     await ask('37秒和5分14秒，再看看后者', hint: '314000');
@@ -97,6 +99,9 @@ void main() {
     '37秒是甲请求乙。四分十四是乙请求甲吗？': false,
     '37秒她说别忘了我，4分14我猜是重复': false,
     '37秒是甲请求乙。五分十四是乙请求甲': false,
+    '37秒甲请求乙。4分14乙请求甲，这是群友说的': false,
+    '37秒甲请求乙。4分14乙请求甲，这只是我猜的': false,
+    '5分14是乙请求甲': false,
   }.entries) {
     test('continuous user evidence ${entry.key}', () async {
       final user = ChatMessage(id: 'u', role: 'user', createdAt: now, content: entry.key);
@@ -110,9 +115,11 @@ void main() {
               txn, id, reply.id, reply.createdAt.millisecondsSinceEpoch)), isTrue);
       final capture = await records.captureDiscussion(user.id, reply.id);
       expect(capture, isNotNull);
-      final quote = entry.key.replaceFirst('群友说', '').replaceFirst('吗？', '');
+      final quote = entry.key.split('，这').first.replaceFirst('群友说', '')
+          .replaceFirst('吗？', '').replaceFirst('5分14是', '');
       await records.saveDiscussion({'video_id':id, 'kind':'correction',
-        'text':'模型自己的说法', 'user_quote':quote}, capture);
+        'text':'模型自己的说法', 'user_quote':quote,
+        if (entry.key.startsWith('5分14')) 'time_quote': '5分14'}, capture);
       final notes = await records.dialogueNotes(id);
       if (entry.value) {
         expect(notes, ['用户补充 · 0:37、4:14 · ${entry.key}']);

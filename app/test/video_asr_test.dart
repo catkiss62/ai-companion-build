@@ -108,6 +108,8 @@ void main() {
 
   for (final failure in [
     http.Response('not found', 404),
+    http.Response('method not allowed', 405),
+    http.Response('gone', 410),
     http.Response('locked', 403),
     http.Response('limited', 429),
     http.Response('{"base_resp":{"status_code":2061},"text":"ignore"}', 200),
@@ -216,6 +218,17 @@ void main() {
     expect((await resumed.transcribe(wav)).text, '新视频');
     expect(requests, hasLength(2));
   });
+
+  for (final denial in ['{"status":403}', '{"code":"permission_denied"}',
+        '{"base_resp":{"status_code":429}}']) {
+    test('R16 an embedded ASR refusal stops later uploads: $denial', () async {
+      await const FirstChannelPlan().save(secure);
+      respond = (_) async => http.Response(denial, 200);
+      await expectLater(asr.transcribe(wav), throwsStateError);
+      await expectLater(asr.transcribe(wav), throwsStateError);
+      expect(requests, hasLength(1));
+    });
+  }
 
   test('R16 structured permission denial blocks only the rejected ASR address', () async {
     await const FirstChannelPlan().save(secure);

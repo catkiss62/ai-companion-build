@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show AppLifecycleState;
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/features/video/bili_source.dart';
@@ -201,6 +202,8 @@ void main() {
       };
       expect(await VideoRecords(db).complete('', header, ['第一分钟'], []), isTrue);
       String? retained;
+      final acquired = Completer<void>(), finishAcquire = Completer<void>();
+      bool holdSession = false;
       final drafts = <String>[];
       final probed = <String>[];
       host.setMockMethodCallHandler(channel, (call) async {
@@ -209,11 +212,16 @@ void main() {
         switch (call.method) {
           case 'cachedVideoFrame':
             probed.add(args['job'] as String);
+            if (holdSession && args['job'] == retained) return Uint8List.fromList([1, 2, 3]);
             return null; // Simulate a decoding miss and avoid cloud vision.
           case 'hasCachedVideo': return retained != null && args['job'] == retained;
           case 'beginReview':
             expect(args['mobile'], isTrue);
             drafts.add(args['job'] as String);
+            if (holdSession) {
+              acquired.complete();
+              await finishAcquire.future;
+            }
             return 'session';
           case 'downloadPlan': return {'html5': false};
           case 'request':
@@ -253,6 +261,17 @@ void main() {
       expect(calls.where((m) => m == 'cacheReviewVideo'), hasLength(reuse ? 1 : 0));
       expect(probed.last, reuse ? drafts.first : header['id']);
       expect(calls, isNot(contains('saveJob')));
+      if (reuse) {
+        holdSession = true;
+        final pending = review.read(
+          header: header, scope: '', timeMs: 28000, question: '请核对画面', current: () async => true,
+        );
+        await acquired.future.timeout(const Duration(seconds: 5));
+        VideoVisualReview.setReuse('', header, false);
+        finishAcquire.complete();
+        expect((await pending).observation, contains('分享或当前对话已变更'));
+        expect(calls.where((m) => m == 'download'), hasLength(1));
+      }
       VideoVisualReview.invalidate(scope: '', id: 'remote');
       await Future<void>.delayed(Duration.zero);
       expect(VideoVisualReview.reusing('', header), isFalse);

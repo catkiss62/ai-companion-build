@@ -178,7 +178,7 @@ class VideoAsr {
           // Only an explicit account-wide denial belongs in the shared
           // cooldown. A missing ASR entitlement must never disable vision.
           if (error.transient || error.fundsExhausted) rethrow;
-          if (error.invalidProfile || error.status == 429 || error.code == 2062) {
+          if (error.invalidProfile || const {405, 410, 429}.contains(error.status) || error.code == 2062) {
             _limits._subscription = fingerprint;
             _limits._subscriptionRetry = error.status == 429 || error.code == 2062
                 ? _limits._retryAfter(retryAfter) : null;
@@ -216,10 +216,10 @@ class VideoAsr {
     final body = utf8.decode(response.bodyBytes);
     final data = subscription ? FirstChannelFailure.decodeEnvelope(body) : jsonDecode(body);
     if (subscription) FirstChannelFailure.checkFrame(status, data);
-    if (!subscription && data is Map && data['error'] != null) {
+    if (!subscription && data is Map) {
       final code = FirstChannelFailure.embeddedStatus(data);
       if (code != null) _rejectBase(code, baseKey, response.headers['retry-after']);
-      throw const FormatException('没有返回转写文字');
+      if (data['error'] != null) throw const FormatException('没有返回转写文字');
     }
     if (data is! Map || data['text'] is! String) {
       throw const FormatException('没有返回转写文字');

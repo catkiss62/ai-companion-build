@@ -661,6 +661,7 @@ class SharedVideoTask extends ChangeNotifier with WidgetsBindingObserver {
       if (_handledResume) return;
       _waitingForForeground = false;
       _handledResume = true;
+      _stage(shortStatus);
     }
     _schedule(immediate: true);
   }
