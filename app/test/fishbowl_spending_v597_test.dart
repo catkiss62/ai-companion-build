@@ -148,7 +148,7 @@ void main() {
     expect(stats['photo'], {'limit': 1, 'used': 2, 'left': 0});
     expect(jsonEncode(stats), isNot(contains('private_')));
     final guide = IslandWallet.creationGuide(p, photoGuide: true);
-    expect(guide, contains('普通照片0次、艺术照片2次、定制绘画2次'));
+    expect(guide, contains('普通照片0/1次、艺术照片2/2次、定制绘画2/2次'));
     expect(guide, contains('合影留念'));
     expect(guide, contains('店铺预设'));
     expect(guide, contains('自己构思'));

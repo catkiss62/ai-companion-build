@@ -38,6 +38,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R16.5 island calendar, portable restore and weekly availability
+        working-directory: app
+        run: flutter test --no-pub --reporter expanded test/r165_island_calendar_test.dart test/fishbowl_spending_v597_test.dart
       - name: R16 lens motion, cooldown and RGB reuse replay
         working-directory: app
         run: bash test/native/r16_lens_replay.sh

@@ -736,10 +736,14 @@ extension IslandDsh on IslandService {
     messages.insert(0, {'role': 'system', 'content': instructions});
     // Keep the official persona in the stable prefix. Recompute the wallet,
     // preferences and appointment on every turn, ahead of any conversation.
+    final calendar = identical(this, IslandService.instance) && kind == 'agency'
+        ? await IslandCalendar.hint(call.fish, clock()).timeout(
+            const Duration(milliseconds: 300), onTimeout: () => '')
+        : '';
     final contextAt = messages.takeWhile((m) => m['role'] == 'system').length;
     messages.insert(contextAt, {
       'role': 'system',
-      'content': '${_ordinaryLimitText(profile, photoGuide: photoGuide)}$preferenceHint$appointment',
+      'content': '${_ordinaryLimitText(profile, photoGuide: photoGuide)}$preferenceHint$appointment$calendar',
     });
     final output = await decide(
       messages: messages,

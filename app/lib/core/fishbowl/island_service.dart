@@ -19,6 +19,7 @@ import 'island_time_request.dart';
 import 'island_store.dart';
 import 'island_coin_ledger.dart';
 import 'island_wallet.dart';
+import 'island_calendar.dart';
 import 'island_vehicle.dart';
 import 'island_model.dart';
 import 'island_guide.dart';
@@ -466,6 +467,11 @@ class IslandService {
         (await store.profile(id, withBudget: false))['enabled'] != true)
       return null;
     return id;
+  }
+
+  Future<bool> calendarBinding(String fish, String nonce) async {
+    final b = await _binding();
+    return b?['id'] == fish && b?['nonce'] == nonce;
   }
 
   Future<Map<String, dynamic>?> current() async {

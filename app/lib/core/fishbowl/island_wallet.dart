@@ -105,17 +105,21 @@ abstract final class IslandWallet {
   static String creationGuide(Map profile, {required bool photoGuide}) {
     final left = profile['mediaLeft'];
     const names = {'photo': '普通照片', 'art': '艺术照片', 'paint': '定制绘画'};
+    final limits = profile['quotas'];
     final remaining = <String>[];
     if (left is Map) {
       for (final item in names.entries) {
         final n = left[item.key];
-        if (n is int && n >= 0 && n <= 9999) remaining.add('${item.value}$n次');
+        if (n is! int || n < 0 || n > 9999) continue;
+        final cap = limits is Map ? limits[item.key] : null;
+        final count = cap is int && cap >= n && cap <= 9999 ? '$n/$cap' : '$n';
+        remaining.add('${item.value}$count次');
       }
     }
     return [
       if (remaining.isNotEmpty)
         '本周单独下单剩余${remaining.join('、')}，北京时间周一零点重置。'
-        '这三类仍实际付费，按兴趣和剩余次数选择，不必为了日常参考金额放弃，也不用特意用完。',
+        '这三类仍实际付费，不必为了日常参考金额放弃。根据自己的兴趣和本周剩余天数，合理分配剩余次数。',
       if (photoGuide)
         '普通照片通常接近原本形象，适合合影留念。艺术照片重在体验不同画风。'
         '两类都看店铺预设，参考公开介绍、方子名和看过的成片，资料少时也可试试。'

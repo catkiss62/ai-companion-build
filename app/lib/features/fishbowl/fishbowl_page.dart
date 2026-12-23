@@ -10,6 +10,8 @@ import '../../core/fishbowl/island_store.dart';
 
 import '../../core/fishbowl/island_guide.dart';
 import '../../core/presentation/twilight_harbor.dart';
+import '../../core/fishbowl/island_calendar.dart';
+import 'island_calendar_page.dart';
 import 'island_songs.dart';
 import 'island_photos.dart';
 
@@ -531,6 +533,23 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                             : '每天参考 ${islandYuan(f['cents'] as int)} 元 · 可超出'),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: busy ? null : _limits,
+                      ),
+                      ListTile(
+                        leading: const Icon(Icons.event_outlined),
+                        title: const Text('岛上活动'),
+                        subtitle: const Text('限时加入守则，由她自己安排'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: busy ? null : () {
+                          final key = nonce;
+                          final id = f['id'] as String;
+                          final api = service;
+                          Navigator.of(context).push(MaterialPageRoute<void>(
+                            builder: (_) => IslandCalendarPage(
+                              calendar: IslandCalendar(id),
+                              current: () => api.calendarBinding(id, key),
+                            ),
+                          ));
+                        },
                       ),
                       if (f.containsKey('websitePaused') || f.containsKey('websiteDayCents'))
                         ListTile(
