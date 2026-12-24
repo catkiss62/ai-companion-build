@@ -129,7 +129,9 @@ class _AuthorizationChanged extends RecallFailure {
 
 class OriginalRecall {
   OriginalRecall(this.db,this.request,this.trace,
-      {this.connect=RecallSettings.connect,this.cacheDirectory=getApplicationCacheDirectory});
+      {this.connect=RecallSettings.connect,this.cacheDirectory=getApplicationCacheDirectory,
+       LocalSemanticIndex? localIndex}) : _localIndex=localIndex??db.semanticMemoryIndex;
+  final LocalSemanticIndex _localIndex;
   final Future<QwenRecallClient> Function() connect;
   final Future<Directory> Function() cacheDirectory;
   final AppDatabase db;
@@ -397,11 +399,22 @@ class OriginalRecall {
   String _text(List<_Material> rows,{String subject=''})=>rows.map((m)=>
       '${m.message.isUser?"用户":"助手"}：${OriginalTerms.clip(m.message.content,480,query:subject)}').join('\n');
 
+  // Share one deadline across the live pipeline. Leave room for local
+  // vectors and one rank request if a cloud embedding call stalls.
+  static const _liveMs=3200;
+  static const _rankReserveMs=800;
+  Duration get _embeddingBudget {
+    if(_exam || !_settings.rerank || !_localIndex.enabled) return _budget;
+    final ms=_liveMs-_rankReserveMs-_clock.elapsedMilliseconds;
+    if(ms<=0) throw const RecallFailure('千问检索超时');
+    return Duration(milliseconds:ms);
+  }
+
   void _checkCloud() {
     request.check?.call();
-    if(!_exam && _clock.elapsedMilliseconds>=3200) throw const RecallFailure('千问检索超时');
+    if(!_exam && _clock.elapsedMilliseconds>=_liveMs) throw const RecallFailure('千问检索超时');
   }
-  Duration get _budget=>Duration(milliseconds:_exam?16000:math.max(1,3200-_clock.elapsedMilliseconds));
+  Duration get _budget=>Duration(milliseconds:_exam?16000:math.max(1,_liveMs-_clock.elapsedMilliseconds));
 
   Future<void> _authorize({bool dispatch=true}) async {
     if(dispatch) _checkCloud();
@@ -431,18 +444,18 @@ class OriginalRecall {
   Future<void> _dense(List<_Doc> docs,String query,bool cloud) async {
     final model=cloud?'qwen':'bge';
     final width=cloud?QwenRecallClient.dimensions:512;
-    if(!cloud && !db.semanticMemoryIndex.enabled) throw const RecallFailure('本地向量模型未启用');
+    if(!cloud && !_localIndex.enabled) throw const RecallFailure('本地向量模型未启用');
     final watch=Stopwatch()..start();
     Future<List<Float32List>> encode(List<String> texts) async {
       request.check?.call();
       if(cloud){
         await _authorize();
-        final encoded=await _api!.embed(texts,_budget);
+        final encoded=await _api!.embed(texts,_embeddingBudget);
         await _authorize(dispatch:false);
         return encoded;
       }
       final budget=Duration(milliseconds:_exam?15000:math.max(1,700-watch.elapsedMilliseconds));
-      return db.semanticMemoryIndex.encodeBatch(texts,budget);
+      return _localIndex.encodeBatch(texts,budget);
     }
     final missing=docs.where((d)=>!d.hasVector).toList()
       ..sort((a,b)=>b.lexical.compareTo(a.lexical)!=0?b.lexical.compareTo(a.lexical):b.time.compareTo(a.time));
@@ -452,7 +465,7 @@ class OriginalRecall {
     if (cloud) {
       await _authorize();
       await _checkTopic?.call();
-      q=await _api!.embedQuery(query,_budget);
+      q=await _api!.embedQuery(query,_embeddingBudget);
       await _authorize(dispatch:false);
       _stats['query_ms']=watch.elapsedMilliseconds;
     }
@@ -703,52 +716,64 @@ class OriginalRecall {
     _stats['prepare_ms']=_clock.elapsedMilliseconds;
     List<_Doc> ranked=[];
     List<_Doc>? beforeRerank;
+    Future<void> rerank({required bool localCandidates}) async {
+      if(!_settings.rerank || ranked.isEmpty) return;
+      if(localCandidates && _clock.elapsedMilliseconds>=_liveMs){
+        _stats['rerank_skipped']='deadline';
+        return;
+      }
+      final top=await _load(ranked.take(complex || _exam ? 40 : 20));
+      _stats['rerank_count']=top.length;
+      if(top.isEmpty) return;
+      final start=_clock.elapsedMilliseconds;
+      try {
+        await _authorize();
+        await _checkTopic?.call();
+        _checkCloud();
+        final scores=await _api!.rank(searchQuery,
+            top.values.map((m)=>_text(m,subject:subject)).toList(),_budget);
+        await _authorize(dispatch:false);
+        if(scores.length!=top.length || scores.any((v)=>!v.isFinite)){
+          throw const RecallFailure('重排结果异常');
+        }
+        int i=0;
+        for(final d in top.keys){
+          d.rerank=scores[i++];
+          d.score=(d.dueNow?1.0:0.0)+d.rerank!+0.08*d.score;
+        }
+        beforeRerank=ranked;
+        ranked=top.keys.toList()..sort(_compare);
+        _stats['reranker']=QwenRecallClient.reranker;
+        if(localCandidates) _stats['route']='local_qwen_rerank';
+      }catch(e){
+        request.check?.call();
+        if(_exam || e is _AuthorizationChanged) rethrow;
+        await _authorize(dispatch:false);
+        _stats['rerank_fallback']=e is RecallFailure?e.message:'重排不可用';
+        _stats['route']=localCandidates?'local':'qwen_fusion';
+      }finally{
+        _stats['rerank_ms']=_clock.elapsedMilliseconds-start;
+      }
+    }
+
+    // Only an embedding failure can take the hybrid path. Never retry
+    // reranking itself, or promote a local-only request to a cloud request.
+    var embeddingPending=false;
     var cloud=_settings.cloud && _settings.dense;
     if(!broad && cloud){
       try{
         _api=await connect();
         _api!.onUsage=request.onUsage;
-        if(_settings.dense) await _dense(docs,searchQuery,true);
+        embeddingPending=true;
+        await _dense(docs,searchQuery,true);
+        embeddingPending=false;
         await _authorize(dispatch:false);
         ranked=_rank(docs,facts,dated);
         if(await _refresh(ranked,docs)){
           await scoreTerms();
           ranked=_rank(docs,facts,dated);
         }
-        if(_settings.rerank && ranked.isNotEmpty){
-          final top=await _load(ranked.take(complex || _exam ? 40 : 20));
-          _stats['rerank_count']=top.length;
-          if(top.isNotEmpty){
-            final start=_clock.elapsedMilliseconds;
-            try {
-              await _authorize();
-              await _checkTopic?.call();
-              final scores=await _api!.rank(searchQuery,
-                  top.values.map((m)=>_text(m,subject:subject)).toList(),_budget);
-              await _authorize(dispatch:false);
-              if(scores.length!=top.length || scores.any((v)=>!v.isFinite)){
-                throw const RecallFailure('重排结果异常');
-              }
-              int i=0;
-              for(final d in top.keys){
-                d.rerank=scores[i++];
-                d.score=(d.dueNow?1.0:0.0)+d.rerank!+0.08*d.score;
-              }
-              beforeRerank=ranked;
-              ranked=top.keys.toList()..sort(_compare);
-              _stats['reranker']=QwenRecallClient.reranker;
-            }catch(e){
-              request.check?.call();
-              if(_exam || e is _AuthorizationChanged) rethrow;
-              // A timeout ends cloud dispatch, not the already valid fusion.
-              await _authorize(dispatch:false);
-              _stats['rerank_fallback']=e is RecallFailure?e.message:'重排不可用';
-              _stats['route']='qwen_fusion';
-            }finally{
-              _stats['rerank_ms']=_clock.elapsedMilliseconds-start;
-            }
-          }
-        }
+        await rerank(localCandidates:false);
       } catch(e) {
         request.check?.call();
         if(_exam || e is _AuthorizationChanged) rethrow;
@@ -771,12 +796,15 @@ class OriginalRecall {
           await _dense(docs,searchQuery,false);
         }catch(e){
           request.check?.call();
-          if(_exam && db.semanticMemoryIndex.enabled) throw const RecallFailure('本地向量暂不可用，请重试。');
+          if(_exam && _localIndex.enabled) throw const RecallFailure('本地向量暂不可用，请重试。');
           _stats['fallback_local']='本地向量不可用';
           _stats['route']='lexical';
         }
       }
       ranked=_rank(docs,facts,dated);
+      if(embeddingPending && _settings.rerank && _stats['route']=='local'){
+        await rerank(localCandidates:true);
+      }
     }
     if(broad){
       _stats['route']='calendar';
@@ -829,7 +857,7 @@ class OriginalRecall {
     _stats['neighbor_extras']=pool.length-initial.length;
     _stats['fusion_count']=initial.length;
     final candidates=await _load(pool);
-    if(cloud && !broad) await _authorize(dispatch:false);
+    if((cloud || embeddingPending) && !broad) await _authorize(dispatch:false);
     await _checkTopic?.call();
     final live=<_Doc,List<_Material>>{};
     for(final d in ranked){

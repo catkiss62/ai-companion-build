@@ -73,7 +73,7 @@ class _RecallControlsState extends State<RecallControls> {
       const SizedBox(height:8),
       Text(switch(route){
         'local'=>'原话检索使用本地向量与关键词。不会为检索向千问发送文字。',
-        'qwen'=>'千问向量和重排一起使用。任一步失败，整次改用本地检索。请先保存千问视觉密钥。',
+        'qwen'=>'千问向量失败时改用本地 BGE，时间允许时会将候选原文发给千问重排一次。重排失败则保留已有排序。请先保存千问视觉密钥。',
         _=>'关闭额外的原话检索，保留原有事实、摘要和查档工具。',
       },style:Theme.of(context).textTheme.bodySmall),
       if(route!='off')SwitchListTile(contentPadding:EdgeInsets.zero,

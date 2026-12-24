@@ -17,8 +17,10 @@ import '../lib/core/models/world_book_turn_context.dart';
 import '../lib/features/system/memory_benchmark.dart';
 
 class _Fake extends QwenRecallClient {
-  _Fake({this.fail=false,this.mutate}):super('invalid.example','mock');
-  final bool fail;
+  _Fake({this.fail=false,this.failRank=false,this.failDocs=false,this.mutate}):super('invalid.example','mock');
+  final bool fail,failRank,failDocs;
+  Duration? embeddingBudget,rankBudget;
+  final rankedTexts=<String>[];
   final Future<void> Function()? mutate;
   final seen=<String>[];
   int rankings=0;
@@ -28,6 +30,8 @@ class _Fake extends QwenRecallClient {
   @override
   Future<List<Float32List>> embed(List<String> texts,Duration budget) async{
     expect(texts.length,lessThanOrEqualTo(20));
+    embeddingBudget=budget;
+    if(failDocs && seen.isNotEmpty) throw const RecallFailure('document timeout');
     seen.addAll(texts);
     if(fail) throw const RecallFailure('quota');
     return [for(final _ in texts) Float32List(1024)..[0]=1];
@@ -35,6 +39,9 @@ class _Fake extends QwenRecallClient {
   @override
   Future<List<double>> rank(String query,List<String> texts,Duration budget) async {
     rankings++;
+    rankedTexts.addAll(texts);
+    rankBudget=budget;
+    if(failRank) throw const RecallFailure('rank timeout');
     expect(texts.length,lessThanOrEqualTo(40));
     await mutate?.call();
     return [for(final s in texts) s.contains('船票')?0.9:0.01];
@@ -228,6 +235,74 @@ void main(){
         await (await db.database).delete('messages',where:'id=?',whereArgs:['p-4-u']);
       });
       expect(await ask(erase),isEmpty);
+    });
+    Future<({String text,TurnRecallTrace proof})> liveAsk(_Fake api,
+        {bool cloud=true, bool rerank=true, bool revoke=false}) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final real=await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(real.closeForTesting);
+      for(final id in ['owner','excluded']){
+        await real.insertMessage(ChatMessage(id:id,role:'user',
+            content:id=='owner'?'普通船票是Q220':'普通船票隐藏编号X900',
+            createdAt:DateTime(2025,12,24,id=='owner'?8:9)));
+      }
+      await RecallSettings(enabled:true,cloud:cloud,rerank:rerank).save();
+      final proof=TurnRecallTrace();
+      final local=LocalSemanticIndex(enabled:true,encoder:(texts) async{
+        if(revoke) await const RecallSettings(enabled:true).save();
+        return [for(final _ in texts) Float32List(512)..[0]=1];
+      });
+      final text=await OriginalRecall(real,const OriginalRequest.live(),proof,
+        connect:()async=>api,cacheDirectory:()async=>dir,localIndex:local).search(
+          query:'普通船票是哪个编号？',now:now,recent:[],excluded:{'excluded'},factSources:{},alreadyQuoted:{});
+      return (text:text,proof:proof);
+    }
+    test('failed query embedding permits one authorized rerank of BGE results',()async{
+      final api=_Fake(fail:true);
+      final r=await liveAsk(api);
+      expect(r.text,contains('Q220'));
+      expect(api.rankings,1);
+      expect(api.rankedTexts.join(),contains('Q220'));
+      expect(api.rankedTexts.join(),isNot(contains('X900')));
+      expect(api.embeddingBudget!.inMilliseconds,lessThanOrEqualTo(2400));
+      expect(api.rankBudget!.inMilliseconds,inInclusiveRange(1,3200));
+      expect(r.proof.originalStatus?['encoder'],LocalSemanticIndex.modelIdentity);
+      expect(r.proof.originalStatus?['route'],'local_qwen_rerank');
+      expect(r.proof.originalStatus?['fallback'],'quota');
+      expect(r.proof.originalStatus?['reranker'],QwenRecallClient.reranker);
+      expect(r.proof.originalCandidates.first['rerank'],0.9);
+    });
+    test('document embedding and rerank both fail, keep original local result',()async{
+      final api=_Fake(failDocs:true,failRank:true);
+      final r=await liveAsk(api);
+      expect(r.text,contains('Q220'));
+      expect(api.rankings,1);
+      expect(r.proof.originalStatus?['route'],'local');
+      expect(r.proof.originalStatus?['fallback'],'document timeout');
+      expect(r.proof.originalStatus?['rerank_fallback'],'rank timeout');
+      expect(r.proof.originalCandidates.first['rerank'],isNull);
+    });
+    test('cloud fusion survives rank failure without a second rank request',()async{
+      final api=_Fake(failRank:true);
+      final r=await liveAsk(api);
+      expect(r.text,contains('Q220'));
+      expect(api.rankings,1);
+      expect(r.proof.originalStatus?['route'],'qwen_fusion');
+    });
+    test('pure local and disabled rerank never dispatch local candidates',()async{
+      final local=_Fake();
+      expect((await liveAsk(local,cloud:false,rerank:false)).text,contains('Q220'));
+      expect(local.seen,isEmpty);
+      expect(local.rankings,0);
+      final off=_Fake(fail:true);
+      expect((await liveAsk(off,rerank:false)).text,contains('Q220'));
+      expect(off.rankings,0);
+    });
+    test('consent revoked during BGE fallback blocks cloud rank',()async{
+      final api=_Fake(fail:true);
+      final r=await liveAsk(api,revoke:true);
+      expect(r.text,isEmpty);
+      expect(api.rankings,0);
     });
     test('live consent off by default, quota failure keeps local lexical recall',()async{
       FlutterSecureStorage.setMockInitialValues({});
