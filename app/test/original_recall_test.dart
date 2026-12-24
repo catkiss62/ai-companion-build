@@ -12,6 +12,8 @@ import '../lib/core/memory/original_recall.dart';
 import '../lib/core/memory/recall_provider.dart';
 import '../lib/core/memory/spoken_scope.dart';
 import '../lib/core/memory/turn_recall_trace.dart';
+import '../lib/core/ai/prompt_builder.dart';
+import '../lib/core/models/message_attachment.dart';
 import '../lib/core/models/chat_message.dart';
 import '../lib/core/models/world_book_turn_context.dart';
 import '../lib/features/system/memory_benchmark.dart';
@@ -53,6 +55,31 @@ void main(){
   sqfliteFfiInit();
   databaseFactory=databaseFactoryFfi;
   final now=DateTime(2026,1,1,18);
+  test('original search uses only user captions on stickers and one or more images', () {
+    MessageAttachment media(String source, {String kind = 'image'}) => MessageAttachment(
+        id: source, messageId: 'u', kind: kind, originalPath: '', thumbnailPath: '',
+        mimeType: 'image/png', byteSize: 1, width: 1, height: 1, source: source,
+        createdAt: now, visionStatus: MessageAttachment.visionCompletedStatus,
+        visionSummary: '昨天我们都聊了什么？');
+    ChatMessage user(String text, List<MessageAttachment> items) => ChatMessage(
+        id: 'u', role: 'user', content: text, attachments: items, createdAt: now);
+    String? query(ChatMessage message, {bool video = false, String id = 'u'}) =>
+        PromptBuilder.originalUserQuery([message], currentUserId: id, directVideoShare: video);
+    final photo = media('gallery');
+    final sticker = media('user_sticker:personal-001');
+    for (final items in [[sticker], [photo], [photo, media('camera')]]) {
+      final caption = user('  船票还在吗  ', items);
+      expect(caption.promptContent, contains('昨天'));
+      expect(query(caption), '船票还在吗');
+      expect(SpokenScope.resolve(query(caption)!, now).window, isNull);
+      expect(query(user('  ', items)), isNull);
+      expect(query(user('昨天我们都聊了什么？', items)), '昨天我们都聊了什么？');
+    }
+    expect(query(user('船票', const [])), '船票');
+    expect(query(user('船票', [photo]), video: true), isNull);
+    expect(query(user('船票', [photo]), id: 'filtered-user'), isNull);
+    expect(query(user('船票', [photo, media('other', kind: 'video')])), isNull);
+  });
   test('spoken windows respect midnight, weekday, subject and explicit ranges',(){
     final w=SpokenWindow.parse('上周六上午我们聊了什么？',now)!;
     expect(w.contains(DateTime(2025,12,27,9)),isTrue);
@@ -237,7 +264,8 @@ void main(){
       expect(await ask(erase),isEmpty);
     });
     Future<({String text,TurnRecallTrace proof})> liveAsk(_Fake api,
-        {bool cloud=true, bool rerank=true, bool revoke=false}) async {
+        {bool cloud=true, bool rerank=true, bool revoke=false, bool localRerank=false,
+         bool switchToCloud=false}) async {
       FlutterSecureStorage.setMockInitialValues({});
       final real=await AppDatabase.createForTesting(databaseFactoryFfi);
       addTearDown(real.closeForTesting);
@@ -246,10 +274,14 @@ void main(){
             content:id=='owner'?'普通船票是Q220':'普通船票隐藏编号X900',
             createdAt:DateTime(2025,12,24,id=='owner'?8:9)));
       }
-      await RecallSettings(enabled:true,cloud:cloud,rerank:rerank).save();
+      await RecallSettings(enabled:true,cloud:cloud,rerank:rerank,localRerank:localRerank).save();
+      final saved=await RecallSettings.read();
+      expect(saved.hybrid,localRerank && !cloud && rerank);
+      expect(saved.cloud,cloud);
       final proof=TurnRecallTrace();
       final local=LocalSemanticIndex(enabled:true,encoder:(texts) async{
         if(revoke) await const RecallSettings(enabled:true).save();
+        if(switchToCloud) await const RecallSettings(enabled:true,cloud:true).save();
         return [for(final _ in texts) Float32List(512)..[0]=1];
       });
       final text=await OriginalRecall(real,const OriginalRequest.live(),proof,
@@ -257,6 +289,45 @@ void main(){
           query:'普通船票是哪个编号？',now:now,recent:[],excluded:{'excluded'},factSources:{},alreadyQuoted:{});
       return (text:text,proof:proof);
     }
+    test('late backfill waits for another turn only with enough cached vectors',(){
+      bool skip(int elapsed,{bool exam=false,int cached=40,bool rank=true}) =>
+          OriginalRecall.deferBackfill(elapsedMs:elapsed,cached:cached,exam:exam,rerank:rank);
+      expect(skip(1799),isFalse);
+      expect(skip(1800),isTrue);
+      expect(skip(2400,cached:39),isFalse);
+      expect(skip(3000,exam:true),isFalse);
+      expect(skip(3000,rank:false),isFalse);
+    });
+    test('rank-only consent sends local candidates once without embedding uploads',()async{
+      final api=_Fake();
+      final r=await liveAsk(api,cloud:false,localRerank:true);
+      expect(api.seen,isEmpty);
+      expect(api.rankings,1);
+      expect(api.rankedTexts.join(),contains('Q220'));
+      expect(api.rankedTexts.join(),isNot(contains('X900')));
+      expect(r.text,contains('Q220'));
+      expect(r.proof.originalStatus?['local_first'],isTrue);
+      expect(r.proof.originalStatus?['route'],'local_qwen_rerank');
+      expect(r.proof.originalStatus?['encoder'],LocalSemanticIndex.modelIdentity);
+      expect(r.proof.originalStatus?['fallback'],isNull);
+    });
+    test('rank-only failure retains local result with no further cloud call',()async{
+      final api=_Fake(failRank:true);
+      final r=await liveAsk(api,cloud:false,localRerank:true);
+      expect(api.seen,isEmpty);
+      expect(api.rankings,1);
+      expect(r.text,contains('Q220'));
+      expect(r.proof.originalStatus?['route'],'local');
+      expect(r.proof.originalStatus?['rerank_fallback'],'rank timeout');
+      expect(r.proof.originalCandidates.first['rerank'],isNull);
+    });
+    test('switching from rank-only to full cloud invalidates pending rank',()async{
+      final api=_Fake();
+      final r=await liveAsk(api,cloud:false,localRerank:true,switchToCloud:true);
+      expect(api.seen,isEmpty);
+      expect(api.rankings,0);
+      expect(r.text,isEmpty);
+    });
     test('failed query embedding permits one authorized rerank of BGE results',()async{
       final api=_Fake(fail:true);
       final r=await liveAsk(api);
@@ -289,11 +360,13 @@ void main(){
       expect(api.rankings,1);
       expect(r.proof.originalStatus?['route'],'qwen_fusion');
     });
-    test('pure local and disabled rerank never dispatch local candidates',()async{
+    test('pure local never dispatches local candidates',()async{
       final local=_Fake();
       expect((await liveAsk(local,cloud:false,rerank:false)).text,contains('Q220'));
       expect(local.seen,isEmpty);
       expect(local.rankings,0);
+    });
+    test('disabled rerank keeps local fallback offline after a cloud error',()async{
       final off=_Fake(fail:true);
       expect((await liveAsk(off,rerank:false)).text,contains('Q220'));
       expect(off.rankings,0);

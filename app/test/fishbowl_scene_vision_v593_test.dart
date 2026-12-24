@@ -65,7 +65,7 @@ void main() {
   late IslandSceneVision vision;
   late _Secure secure;
   final gets = <http.Request>[], posts = <http.Request>[];
-  var now = DateTime(2026, 12, 15, 16);
+  late DateTime now;
   var current = true;
   late Future<http.Response> Function() get;
   late Future<http.Response> Function() post;
@@ -84,6 +84,8 @@ void main() {
   );
 
   setUp(() async {
+    // Freeze each case within the daily spend retention window.
+    now = DateTime.now();
     db = await AppDatabase.createForTesting(databaseFactoryFfi);
     await db.setSetting('deepseek_model', 'deepseek-flash');
     await db.setSetting('app_qwen_vision_enabled_v1', '1');

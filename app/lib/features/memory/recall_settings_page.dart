@@ -28,7 +28,7 @@ class _RecallControlsState extends State<RecallControls> {
   Future<void> _read() async{
     try{
       final s=await RecallSettings.read();
-      route=!s.enabled?'off':s.cloud && s.dense?'qwen':'local';
+      route=!s.enabled?'off':s.cloud && s.dense?'qwen':s.hybrid?'hybrid':'local';
       events=s.events;
     }catch(_){message='读取本机配置失败，请重新选择。';}
     if(mounted) setState(()=>loading=false);
@@ -38,13 +38,16 @@ class _RecallControlsState extends State<RecallControls> {
     if(busy) return;
     setState((){busy=true;message=null;});
     final cloud=route=='qwen';
+    final hybrid=route=='hybrid';
     try{
-      if(cloud){
+      if(cloud || hybrid){
         await RecallSettings.connect();
         if(!mounted) return;
         final accepted=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-          title:const Text('允许千问检索日常原话？'),
-          content:const Text('使用千问视觉里保存的百炼北京密钥。当前文字和普通聊天历史片段将发给千问，首次建索引会分批发送旧对话。向量和重排单独计费，切回本地可停止后续上传。'),
+          title:Text(hybrid?'允许千问重排候选原话？':'允许千问检索日常原话？'),
+          content:Text(hybrid
+              ? '本地检索后，将查询文字和候选原文发给千问重排，按重排计费。使用千问视觉中保存的百炼北京密钥。切回本地 BGE 可停止后续上传。'
+              : '使用千问视觉里保存的百炼北京密钥。查询和普通聊天历史片段将发给千问，首次建索引会分批发送旧对话。向量失败时也可能上传本地候选原文重排。向量和重排单独计费，切回本地可停止后续上传。'),
           actions:[
             TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('取消')),
             FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('同意并保存')),
@@ -53,7 +56,7 @@ class _RecallControlsState extends State<RecallControls> {
         await RecallSettings.connect();
       }
       await RecallSettings(enabled:route!='off',cloud:cloud,events:events,
-        dense:true,rerank:cloud).save();
+        dense:true,rerank:cloud || hybrid,localRerank:hybrid).save();
       if(!mounted) return;
       if(widget.closeOnSave){Navigator.pop(context);}else{message='已保存日常召回设置';}
     }on RecallFailure catch(e){message=e.message;}
@@ -66,13 +69,14 @@ class _RecallControlsState extends State<RecallControls> {
     if(loading) return const LinearProgressIndicator();
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Wrap(spacing:8,runSpacing:4,children:[
-        for(final entry in const {'off':'关闭','local':'本地 BGE','qwen':'千问 3.7'}.entries)
+        for(final entry in const {'off':'关闭','local':'本地 BGE','hybrid':'本地检索＋千问重排','qwen':'千问 3.7'}.entries)
           ChoiceChip(label:Text(entry.value),selected:route==entry.key,onSelected:busy?null:
             (v){if(v)setState((){route=entry.key;message=null;});}),
       ]),
       const SizedBox(height:8),
       Text(switch(route){
         'local'=>'原话检索使用本地向量与关键词。不会为检索向千问发送文字。',
+        'hybrid'=>'用本地 BGE 和关键词检索，只把查询和候选原文发给千问重排。失败时沿用本地排序。请先保存千问视觉密钥。',
         'qwen'=>'千问向量失败时改用本地 BGE，时间允许时会将候选原文发给千问重排一次。重排失败则保留已有排序。请先保存千问视觉密钥。',
         _=>'关闭额外的原话检索，保留原有事实、摘要和查档工具。',
       },style:Theme.of(context).textTheme.bodySmall),

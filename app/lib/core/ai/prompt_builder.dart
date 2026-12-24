@@ -169,6 +169,20 @@ class PromptBuilder {
         book.contains(active.sourceReferenceDocumentId) ? active : null);
   }
 
+  // Only the current user's own words may start an original lookup. The
+  // multimodal prompt still includes observations for the actual reply.
+  static String? originalUserQuery(List<ChatMessage> history, {
+    required String currentUserId,
+    required bool directVideoShare,
+  }) {
+    if (directVideoShare || history.isEmpty) return null;
+    final last = history.last;
+    if (!last.isUser || last.id != currentUserId ||
+        last.attachments.any((item) => !item.isImage)) return null;
+    final text = last.content.trim();
+    return text.isEmpty ? null : text;
+  }
+
   Future<PromptBuildResult> buildChatPrompt({
     PromptRoleplay? roleplay,
     required String latestUserText,
@@ -272,25 +286,32 @@ class PromptBuilder {
       ],
       activeSession: session,
     );
-    final spokenScope = SpokenScope.resolve(baseQuery, instant,
-        qqLookup: memoryContext?.qqLookup ?? false);
-    final requestedHistoryDay = mode == PromptGenerationMode.userTurn &&
-            retrievalQuery == null && !freshTopicSourceOnly && !worldBookContext.hasRoleplay
-        ? spokenScope.window?.from
-        : null;
     final promptRecent = worldBookContext.hasRoleplay
         ? WorldBookHistoryPolicy.forActiveRoleplay(
             recent,
             worldBookContext.roleplaySessionId,
           )
         : WorldBookHistoryPolicy.withoutRoleplayTurns(recent);
+    final originalQuery = originalUserQuery(promptRecent,
+        currentUserId: latestUserMessageId, directVideoShare: directVideoShare);
+    // An OCR date or a sticker description must not trigger the day reader.
+    final historyQuery = mode == PromptGenerationMode.userTurn &&
+            retrievalQuery == null && recent.isNotEmpty &&
+            recent.last.isUser && recent.last.hasAttachments
+        ? (originalQuery ?? '')
+        : baseQuery;
+    final spokenScope = SpokenScope.resolve(historyQuery, instant,
+        qqLookup: memoryContext?.qqLookup ?? false);
+    final requestedHistoryDay = mode == PromptGenerationMode.userTurn &&
+            retrievalQuery == null && !freshTopicSourceOnly && !worldBookContext.hasRoleplay
+        ? spokenScope.window?.from
+        : null;
     var originals='';
     if(spokenScope.admit && originalRequest!=null && recallTrace!=null && memoryContext!=null &&
         !worldBookContext.hasRoleplay && !freshTopicSourceOnly && retrievalQuery==null &&
-        nsfwActive!=true && nsfwReferenceActive!=true && !directVideoShare &&
-        promptRecent.isNotEmpty && promptRecent.last.isUser && !promptRecent.last.hasAttachments){
+        nsfwActive!=true && nsfwReferenceActive!=true && originalQuery!=null){
       originals=await OriginalRecall(db,originalRequest,recallTrace).search(
-        query:promptRecent.last.content,now:now??promptRecent.last.createdAt,
+        query:originalQuery,now:now??promptRecent.last.createdAt,
         recent:promptRecent,excluded:{latestUserMessageId,...excludedAssistantSources},
         factSources:{for(final item in memoryContext.relevant) item.sourceUserMessageId},
         alreadyQuoted:{for(final m in memoryContext.experienceSources) m.id});
@@ -306,7 +327,7 @@ class PromptBuilder {
         originalRequest?.exam != null
         ? ''
         : await ConversationHistoryReader(db).recallDay(requestedHistoryDay,
-            query:baseQuery,anchor:instant,excludedMessageIds: {latestUserMessageId, ...excludedAssistantSources});
+            query:historyQuery,anchor:instant,excludedMessageIds: {latestUserMessageId, ...excludedAssistantSources});
     final roleplayContinuity = worldBookContext.hasRoleplay && session != null
         ? WorldBookHistoryPolicy.continuityBeforeRetainedTurns(
             continuityNote: session.continuityNote,

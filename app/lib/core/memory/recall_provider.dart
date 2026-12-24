@@ -17,8 +17,10 @@ class RecallFailure implements Exception {
 /// DashScope key. No API secrets or cloud permission go into the brain backup.
 class RecallSettings {
   const RecallSettings({this.enabled=false,this.cloud=false,this.events=true,
-    this.dense=true,this.rerank=true});
-  final bool enabled,cloud,events,dense,rerank;
+    this.dense=true,this.rerank=true,this.localRerank=false});
+  final bool enabled,cloud,events,dense,rerank,localRerank;
+  // Rank-only consent never grants permission to index old chats online.
+  bool get hybrid => !cloud && localRerank && dense && rerank;
   static const _store=FlutterSecureStorage(aOptions:AndroidOptions());
   static const _flags='private_original_recall_v1';
   static Future<RecallSettings> read() async {
@@ -26,10 +28,11 @@ class RecallSettings {
     if(raw==null) return const RecallSettings();
     final m=jsonDecode(raw) as Map;
     return RecallSettings(enabled:m['enabled']==true,cloud:m['cloud']==true,
+        localRerank:m['local_rerank']==true,
         events:m['events']!=false,dense:m['dense']!=false,rerank:m['rerank']!=false);
   }
   Future<void> save()=>_store.write(key:_flags,value:jsonEncode({
-    'enabled':enabled,'cloud':cloud,'events':events,'dense':dense,'rerank':rerank,
+    'enabled':enabled,'cloud':cloud,'events':events,'dense':dense,'rerank':rerank,'local_rerank':localRerank,
   }));
   static bool official(Uri uri)=>uri.scheme=='https' && uri.port==443 &&
       uri.userInfo.isEmpty && !uri.hasQuery && !uri.hasFragment &&
@@ -73,9 +76,18 @@ class QwenRecallClient {
     await onUsage?.call(id is String && id.trim().isNotEmpty ? id.trim() : null, total);
   }
 
+  // Only the client owned by this recall keeps a connection between calls.
+  // An interrupted request must not hold up the fallback rank request.
+  HttpClient? _session;
+  void closeSession() {
+    _session?.close(force:true);
+    _session=null;
+  }
+
   Future<Map> _post(String path,Map data,Duration budget) async {
     if(budget.inMilliseconds<1) throw const RecallFailure('千问检索超时');
-    final http=HttpClient()..connectionTimeout=budget;
+    final http=_session??=HttpClient();
+    http.connectionTimeout=budget;
     Future<Map> send() async {
       final req=await http.postUrl(Uri.https(_host,path));
       req.followRedirects=false;
@@ -96,13 +108,14 @@ class QwenRecallClient {
     try{
       result = await send().timeout(budget);
     } on RecallFailure {
+      closeSession();
       rethrow;
     } on TimeoutException {
+      closeSession();
       throw const RecallFailure('千问检索超时');
     } catch (_){
+      closeSession();
       throw const RecallFailure('千问检索连接失败或返回数据异常');
-    } finally {
-      http.close(force:true);
     }
     // A network timeout must not leave an unawaited journal write running.
     await recordUsage(result);

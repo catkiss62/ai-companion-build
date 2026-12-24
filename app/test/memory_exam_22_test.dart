@@ -11,6 +11,8 @@ import '../lib/core/ai/deepseek_client.dart';
 import '../lib/core/ai/first_channel_route.dart';
 import '../lib/features/system/memory_exam_22_page.dart';
 import '../lib/core/database/app_database.dart';
+import '../lib/core/database/turn_context_source.dart';
+import '../lib/core/models/chat_message.dart';
 import '../lib/core/memory/local_semantic_index.dart';
 import '../lib/features/system/memory_benchmark.dart';
 import '../lib/features/system/memory_benchmark_page.dart';
@@ -92,6 +94,55 @@ void main() {
     }
     await tester.pumpWidget(const SizedBox());
   });
+  test('2.2 thread time survives resume, update, closure and expiration', () async {
+    databaseFactory=databaseFactoryFfi;
+    final db = await AppDatabase.simulation(
+        databaseFactoryFfi, LocalSemanticIndex(enabled:false));
+    addTearDown(db.closeForTesting);
+    final day = DateTime.utc(2026, 9, 1);
+    final later = day.add(const Duration(days: 2));
+    int ms(DateTime at) => at.millisecondsSinceEpoch;
+    db.setSimulationTime(day);
+    final user = ChatMessage(id:'M01-1-u', role:'user', content:'明天问我', createdAt:day);
+    await db.insertMessage(user);
+    await db.upsertUnfinishedThread(id:'a', title:'首项', detail:'第一次', importance:0.4,
+        sourceMessageId:user.id, evidenceSource:TurnContextSource(user,null));
+    await db.upsertUnfinishedThread(id:'b', title:'次项', detail:'另一个', importance:0.4);
+    final sql = await db.database;
+    Future<Map<String,Object?>> read(String id) async =>
+        (await sql.query('unfinished_threads', where:'id=?', whereArgs:[id])).single;
+    expect((await read('a'))['created_at'], ms(day));
+    await sql.update('unfinished_threads', {'created_at':ms(later), 'updated_at':ms(later)});
+    expect(await db.repairExamThreadClock(), 1);
+    expect(await db.repairExamThreadClock(), 0);
+    expect((await read('a'))['updated_at'], ms(day));
+    expect((await read('b'))['updated_at'], ms(later)); // no verified source
+    db.setSimulationTime(later);
+    await db.upsertUnfinishedThread(id:'a', title:'首项', detail:'更新', importance:0.4);
+    expect((await read('a'))['created_at'], ms(day));
+    expect((await read('a'))['updated_at'], ms(later));
+    expect(await db.repairExamThreadClock(), 0);
+    await db.resolveUnfinishedThreadById('a');
+    expect((await read('a'))['resolved_at'], ms(later));
+    expect(await db.retireStaleUnfinishedThreads(), isEmpty);
+    final expiry = later.add(const Duration(days:14));
+    db.setSimulationTime(expiry);
+    expect(await db.retireStaleUnfinishedThreads(), hasLength(1));
+    expect((await read('b'))['retired_at'], ms(expiry));
+  });
+
+  test('ordinary thread writes stay on device time and reject exam repair', () async {
+    databaseFactory=databaseFactoryFfi;
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    expect(() => db.setSimulationTime(DateTime.utc(2000)), throwsStateError);
+    await expectLater(db.repairExamThreadClock(), throwsStateError);
+    final before = DateTime.now().millisecondsSinceEpoch;
+    await db.upsertUnfinishedThread(id:'a', title:'读书', detail:'读完再说', importance:0.4);
+    final stamp = (await (await db.database).query('unfinished_threads')).single['updated_at'];
+    expect(stamp, inInclusiveRange(before, DateTime.now().millisecondsSinceEpoch));
+  });
+
   test('live probes isolate tail, stop and resume, export and do not re-answer',() async {
     final temp=await Directory.systemTemp.createTemp('exam-22-');
     final old=PathProviderPlatform.instance;

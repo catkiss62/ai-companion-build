@@ -311,6 +311,7 @@ class MemoryExam22 with _ExamJournal {
               await base.retryFailedPostTurnJobsManually();
               int pos = int.parse(await base.getSetting('bench22_turn') ?? '0');
               if (pos>cutoff) throw StateError('历史超过截止轮');
+              if (pos > 0) await base.repairExamThreadClock();
               while (pos<cutoff) {
                 _check();
                 if (turnBatch!=null && _written>=turnBatch) throw const _Stopped();
@@ -512,6 +513,7 @@ class MemoryExam22 with _ExamJournal {
       if (saved == null) {
         await probe.setSetting('bench22_question_v1',scope);
       } else {
+        await probe.repairExamThreadClock();
         await probe.retryFailedPostTurnJobsManually();
       }
       final resumeAt = saved ?? visible;

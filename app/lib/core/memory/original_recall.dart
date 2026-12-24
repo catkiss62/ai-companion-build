@@ -196,6 +196,7 @@ class OriginalRecall {
       }
       return '';
     }finally{
+      _api?.closeSession();
       // A failed close keeps the pin until process exit.
       if (!open) await lease?.release(discard: discard);
       if(_stats.isNotEmpty) trace.originalStatus={..._stats,
@@ -403,6 +404,12 @@ class OriginalRecall {
   // vectors and one rank request if a cloud embedding call stalls.
   static const _liveMs=3200;
   static const _rankReserveMs=800;
+  // Deferred backfill will be picked up on a later turn. Never skip the
+  // first batch on a cold index, or change a benchmark's candidate set.
+  static bool deferBackfill({required int elapsedMs,required int cached,
+      required bool exam,required bool rerank}) =>
+      !exam && rerank && cached>=40 && _liveMs-elapsedMs<=_rankReserveMs+600;
+
   Duration get _embeddingBudget {
     if(_exam || !_settings.rerank || !_localIndex.enabled) return _budget;
     final ms=_liveMs-_rankReserveMs-_clock.elapsedMilliseconds;
@@ -421,7 +428,9 @@ class OriginalRecall {
     request.check?.call();
     if(!_exam){
       final live=await RecallSettings.read();
-      if(!live.enabled || !live.cloud || live.dense!=_settings.dense ||
+      if(!live.enabled || !(live.cloud || live.hybrid) ||
+          live.cloud!=_settings.cloud || live.hybrid!=_settings.hybrid ||
+          live.dense!=_settings.dense ||
           live.rerank!=_settings.rerank || live.events!=_settings.events){
         throw const _AuthorizationChanged();
       }
@@ -450,9 +459,14 @@ class OriginalRecall {
       request.check?.call();
       if(cloud){
         await _authorize();
-        final encoded=await _api!.embed(texts,_embeddingBudget);
-        await _authorize(dispatch:false);
-        return encoded;
+        final started=_clock.elapsedMilliseconds;
+        try {
+          final encoded=await _api!.embed(texts,_embeddingBudget);
+          await _authorize(dispatch:false);
+          return encoded;
+        } finally {
+          _stats['document_ms']=_clock.elapsedMilliseconds-started;
+        }
       }
       final budget=Duration(milliseconds:_exam?15000:math.max(1,700-watch.elapsedMilliseconds));
       return _localIndex.encodeBatch(texts,budget);
@@ -465,12 +479,21 @@ class OriginalRecall {
     if (cloud) {
       await _authorize();
       await _checkTopic?.call();
-      q=await _api!.embedQuery(query,_embeddingBudget);
-      await _authorize(dispatch:false);
-      _stats['query_ms']=watch.elapsedMilliseconds;
+      try {
+        q=await _api!.embedQuery(query,_embeddingBudget);
+        await _authorize(dispatch:false);
+      } finally {
+        _stats['query_ms']=watch.elapsedMilliseconds;
+      }
     }
     for(int n=0;n<math.max(missing.length,1);n+=batchSize){
       request.check?.call();
+      if(cloud && missing.isNotEmpty && deferBackfill(
+          elapsedMs:_clock.elapsedMilliseconds,cached:docs.length-missing.length,
+          exam:_exam,rerank:_settings.rerank)){
+        _stats['document_deferred']=true;
+        break;
+      }
       if(_exam && missing.length>batchSize) request.show?.call(
           '${cloud?"千问":"本地"}原话向量 · ${math.min(n+batchSize,missing.length)} / ${missing.length}');
       final live=await _load(missing.skip(n).take(batchSize));
@@ -654,6 +677,7 @@ class OriginalRecall {
     final docs=await _prepare(catalog,dated);
     _stats['index_ms']=_clock.elapsedMilliseconds-(_stats['catalog_ms'] as int);
     _stats.addAll({'route':_settings.cloud?'qwen':'local','dated':dated,
+      if(_settings.hybrid) 'local_first':true,
       'visible':catalog.length,'indexed':docs.length,'recent_excluded':near.length});
     if(docs.isEmpty) return '';
     final clean=OriginalTerms.clip(query.trim(),320);
@@ -718,7 +742,8 @@ class OriginalRecall {
     List<_Doc>? beforeRerank;
     Future<void> rerank({required bool localCandidates}) async {
       if(!_settings.rerank || ranked.isEmpty) return;
-      if(localCandidates && _clock.elapsedMilliseconds>=_liveMs){
+      if(!_exam && _clock.elapsedMilliseconds>=_liveMs){
+        if(!localCandidates) _stats['route']='qwen_fusion';
         _stats['rerank_skipped']='deadline';
         return;
       }
@@ -727,6 +752,13 @@ class OriginalRecall {
       if(top.isEmpty) return;
       final start=_clock.elapsedMilliseconds;
       try {
+        if(_api==null){
+          // Explicit local-first mode only. Never connect for pure local.
+          if(!_settings.hybrid) return;
+          await _authorize();
+          _api=await connect();
+          _api!.onUsage=request.onUsage;
+        }
         await _authorize();
         await _checkTopic?.call();
         _checkCloud();
@@ -756,8 +788,8 @@ class OriginalRecall {
       }
     }
 
-    // Only an embedding failure can take the hybrid path. Never retry
-    // reranking itself, or promote a local-only request to a cloud request.
+    // A failed cloud embedding and explicit local-first mode share one
+    // rank attempt. A rank failure never starts another retrieval.
     var embeddingPending=false;
     var cloud=_settings.cloud && _settings.dense;
     if(!broad && cloud){
@@ -765,7 +797,12 @@ class OriginalRecall {
         _api=await connect();
         _api!.onUsage=request.onUsage;
         embeddingPending=true;
-        await _dense(docs,searchQuery,true);
+        final cloudStart=_clock.elapsedMilliseconds;
+        try {
+          await _dense(docs,searchQuery,true);
+        } finally {
+          _stats['cloud_embedding_ms']=_clock.elapsedMilliseconds-cloudStart;
+        }
         embeddingPending=false;
         await _authorize(dispatch:false);
         ranked=_rank(docs,facts,dated);
@@ -792,6 +829,7 @@ class OriginalRecall {
     }
     if(!cloud && !broad){
       if(_settings.dense){
+        final localStart=_clock.elapsedMilliseconds;
         try{
           await _dense(docs,searchQuery,false);
         }catch(e){
@@ -799,10 +837,16 @@ class OriginalRecall {
           if(_exam && _localIndex.enabled) throw const RecallFailure('本地向量暂不可用，请重试。');
           _stats['fallback_local']='本地向量不可用';
           _stats['route']='lexical';
+        }finally{
+          _stats['local_embedding_ms']=_clock.elapsedMilliseconds-localStart;
         }
       }
       ranked=_rank(docs,facts,dated);
-      if(embeddingPending && _settings.rerank && _stats['route']=='local'){
+      if((embeddingPending || _settings.hybrid) && _settings.rerank && _stats['route']=='local'){
+        if(await _refresh(ranked,docs)){
+          await scoreTerms();
+          ranked=_rank(docs,facts,dated);
+        }
         await rerank(localCandidates:true);
       }
     }
@@ -857,7 +901,7 @@ class OriginalRecall {
     _stats['neighbor_extras']=pool.length-initial.length;
     _stats['fusion_count']=initial.length;
     final candidates=await _load(pool);
-    if((cloud || embeddingPending) && !broad) await _authorize(dispatch:false);
+    if((cloud || embeddingPending || _settings.hybrid) && !broad) await _authorize(dispatch:false);
     await _checkTopic?.call();
     final live=<_Doc,List<_Material>>{};
     for(final d in ranked){

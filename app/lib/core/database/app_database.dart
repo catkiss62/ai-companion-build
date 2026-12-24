@@ -16752,6 +16752,33 @@ class AppDatabase {
     return messagesAfter(after, limit: limit);
   }
 
+  /// Only 2.2 resumes call this. A changed thread's first turn may have
+  /// been lost, so never invent a creation time from its most recent turn.
+  Future<int> repairExamThreadClock() async {
+    if (!isSimulation) throw StateError('仅评测库可校正事项时间');
+    final db = await database;
+    return db.transaction((tx) async {
+      final rows = await tx.rawQuery('''
+        SELECT t.id, m.created_at AS stamp FROM unfinished_threads t
+        JOIN messages m ON m.id=t.source_message_id AND m.role='user'
+        JOIN derived_source_links l ON l.owner_kind='thread' AND l.owner_id=t.id
+          AND l.source_id=m.id AND l.source_revision=m.source_revision
+          AND l.valid=1 AND l.dependency_role='user_basis'
+        WHERE t.status='active' AND t.created_at=t.updated_at
+          AND t.updated_at<>m.created_at AND t.followup_count=0
+          AND t.followup_due_at IS NULL AND t.followup_claimed_at IS NULL
+          AND ${TurnContextSource.threadWhere('t')}
+      ''');
+      var count = 0;
+      for (final row in rows) {
+        count += await tx.update('unfinished_threads', {
+          'created_at': row['stamp'], 'updated_at': row['stamp'],
+        }, where: 'id=?', whereArgs: [row['id']]);
+      }
+      return count;
+    });
+  }
+
   Future<void> upsertUnfinishedThread({
     String? id,
     bool opening = false,
@@ -16792,7 +16819,7 @@ class AppDatabase {
       if (opening && existing.any((row) =>
           row['followup_due_at'] != null || row['followup_seeded_at'] != null ||
           row['followup_claimed_at'] != null || row['followup_run_token'] != '')) return;
-      final now = DateTime.now().millisecondsSinceEpoch;
+      final now = (_simulationTime ?? DateTime.now()).millisecondsSinceEpoch;
       if (existing.isNotEmpty) {
         // A delayed response cannot reinsert an ID finished in the meantime.
         if (existing.first['status'] != 'active') return;
@@ -16897,7 +16924,7 @@ class AppDatabase {
     final db = await database;
     return db.transaction((txn) async {
       if (!await BrainWorkFence.workAllowed(txn)) return false;
-      final now = DateTime.now().millisecondsSinceEpoch;
+      final now = (_simulationTime ?? DateTime.now()).millisecondsSinceEpoch;
       final changed = await txn.update('unfinished_threads', {
         'status': 'resolved',
         'followup_due_at': null,
@@ -16948,7 +16975,7 @@ class AppDatabase {
           where: "id=? AND status='active' AND ${TurnContextSource.thread}",
           whereArgs: [normalized], limit: 1);
       if (rows.isEmpty) return;
-      final now = DateTime.now().millisecondsSinceEpoch;
+      final now = (_simulationTime ?? DateTime.now()).millisecondsSinceEpoch;
       await tx.update('unfinished_threads', {
         'status': status,
         'followup_due_at': null,
@@ -17039,7 +17066,7 @@ class AppDatabase {
     final db = await database;
     await db.update(
       'unfinished_threads',
-      {'updated_at': DateTime.now().millisecondsSinceEpoch},
+      {'updated_at': (_simulationTime ?? DateTime.now()).millisecondsSinceEpoch},
       where: 'id = ? AND status = ?',
       whereArgs: [id, 'active'],
     );
@@ -17060,7 +17087,7 @@ class AppDatabase {
         'followup_seeded_at': null,
         'followup_run_token': '',
         'followup_claimed_at': null,
-        'updated_at': DateTime.now().millisecondsSinceEpoch,
+        'updated_at': (_simulationTime ?? DateTime.now()).millisecondsSinceEpoch,
       },
       where: 'id = ? AND status = ? AND followup_count < ?',
       whereArgs: [id, 'active', maxFollowups.clamp(1, 3).toInt()],
@@ -17350,7 +17377,7 @@ class AppDatabase {
       if (workFence != null && !await workFence.matches(db)) {
         return <UnfinishedThread>[];
       }
-      final at = now ?? DateTime.now();
+      final at = now ?? _simulationTime ?? DateTime.now();
       final rows = await db.rawQuery('''
         SELECT t.*, (t.followup_due_at IS NOT NULL OR t.followup_seeded_at IS NOT NULL
           OR t.followup_run_token <> '' OR t.followup_claimed_at IS NOT NULL
