@@ -2054,14 +2054,14 @@ jobs:
               --target "${GITHUB_SHA}" \
               --draft \
               --title 'AI Companion v0.42.377+621 Companion Logic' \
-              --notes '第 16.6 轮。新增本地检索＋千问重排，优化千问超时回退，图文和表情包附言可检索原话，修正记忆评测时间。数据库结构保持 67。'
+              --notes '第 16.6 轮。新增本地检索＋千问重排，优化千问超时回退，图文和表情包附言可检索原话，修正记忆评测时间。沿用原召回设置，日常千问等待预算仍为 3.2 秒。数据库结构保持 67。'
           else
             test "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft')" = true
             gh release edit "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
               --title 'AI Companion v0.42.377+621 Companion Logic' \
-              --notes '第 16.6 轮。新增本地检索＋千问重排，优化千问超时回退，图文和表情包附言可检索原话，修正记忆评测时间。数据库结构保持 67。'
+              --notes '第 16.6 轮。新增本地检索＋千问重排，优化千问超时回退，图文和表情包附言可检索原话，修正记忆评测时间。沿用原召回设置，日常千问等待预算仍为 3.2 秒。数据库结构保持 67。'
           fi
           test "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft')" = true || exit 1
           RELEASE_URL="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json url --jq '.url')"
@@ -2160,7 +2160,7 @@ jobs:
               --target "${GITHUB_SHA}" \
               --draft \
               --title 'AI Companion v0.42.377+621 Companion Logic' \
-              --notes '第 16.6 轮。新增本地检索＋千问重排，优化千问超时回退，图文和表情包附言可检索原话，修正记忆评测时间。数据库结构保持 67。'
+              --notes '第 16.6 轮。新增本地检索＋千问重排，优化千问超时回退，图文和表情包附言可检索原话，修正记忆评测时间。沿用原召回设置，日常千问等待预算仍为 3.2 秒。数据库结构保持 67。'
           fi
           test "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft')" = true || exit 1
           RELEASE_URL="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json url --jq '.url')"
