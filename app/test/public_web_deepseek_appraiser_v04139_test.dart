@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/autonomy/public_web_appraisal_policy.dart';
+import 'package:ai_companion_localfirst/core/autonomy/public_web_read_service.dart';
 import 'package:ai_companion_localfirst/core/autonomy/public_web_deepseek_appraiser.dart';
 import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
 import 'package:ai_companion_localfirst/core/models/desire_state.dart';
@@ -27,6 +28,7 @@ PublicWebCandidateDraft candidate({String readState = 'verified'}) =>
       expiresAt: DateTime.utc(2026, 9, 19),
       readState: readState,
       semanticState: 'pending_appraisal',
+      pageBody: '海洋生物研究观察到不同的鲸类交流结构。' * 12,
       keyPoints: const <String>['鲸类交流具有结构'],
       contentSha256: 'b'.padRight(64, 'b'),
       readAt: DateTime.utc(2026, 9, 5),
@@ -125,8 +127,22 @@ void main() {
       socialExcess: 0,
     );
 
-    expect(result.single.semanticState, 'history_only');
+    expect(result.single.semanticState, 'pending_appraisal');
+    expect(PublicWebReadService.usable(result.single), isFalse);
     expect(result.single.appraisalState, PublicWebAppraisalPolicy.historyOnly);
+  });
+
+  test('appraisal unavailable is distinct from an explicit history-only decision', () async {
+    final offline = DeepSeekPublicWebAppraiser(model: DeepSeekModelProfile.flash,
+      apiKey: '', endpoint: 'https://api.deepseek.com/chat/completions');
+    final result = await offline.appraise(query: '鲸类交流研究', candidates: [candidate()],
+        sourceIntent: sourceIntent, socialExcess: 0);
+    final page = result.single;
+    expect(page.semanticState, 'pending_appraisal');
+    expect(PublicWebReadService.usable(page), isFalse);
+    expect(PublicWebReadService.usable(page.copyWith(semanticState: 'history_only')), isFalse);
+    expect(PublicWebReadService.usable(page.copyWith(
+        semanticState: 'history_only', appraisalReason: '已核验，可供参考')), isTrue);
   });
 
   test('an unread candidate cannot be promoted by appraisal', () async {

@@ -11,6 +11,8 @@ import '../ai/qwen_vision_client.dart';
 import '../database/app_database.dart';
 import '../diagnostics/provider_health.dart';
 import '../media/safe_public_image_downloader.dart';
+import '../media/assistant_image_attachment_service.dart' show WebVisionUnavailable;
+import '../ai/generation_cancellation.dart';
 import 'album_perceptual_hash.dart';
 import '../storage/companion_album_storage.dart';
 import '../storage/message_attachment_storage.dart';
@@ -393,6 +395,11 @@ class CompanionAlbumDiscoveryEngine {
         latencyBucket:
             ProviderHealth.latencyBucket(DateTime.now().difference(started)),
       ));
+      if (error is GenerationCancelledByUserException ||
+          error is GenerationSuspendedByRuntimeGateException) rethrow;
+      if (forceSave && stage == 'vision' && WebVisionUnavailable.duringVision(error)) {
+        return 'vision_unavailable';
+      }
       return 'failed';
     } finally {
       final temporaryDownload = downloaded;

@@ -7,6 +7,7 @@ import '../database/brain_work_fence.dart';
 import '../models/public_web_candidate.dart';
 import '../models/thought.dart';
 import 'web_page_evidence.dart';
+import 'web_read_failure.dart';
 
 /// Eligibility belongs to the consumer. A share's short expiry does not make
 /// previously learned, still active historical knowledge disappear.
@@ -61,6 +62,8 @@ class PublicWebSourceStamp {
     if (!preparationEligible(row, profile, now, knowledgeActive: knowledgeActive) ||
         row['read_state'] != 'verified') return false;
     final semantic = row['semantic_state'];
+    if (semantic == 'history_only' &&
+        WebReadFailure.missingAppraisal(row['appraisal_reason'] as String? ?? '')) return false;
     if (profile == PublicWebSourceProfile.share || profile == PublicWebSourceProfile.reflection) {
       if (semantic != 'valid') return false;
     } else if (semantic != 'valid' && semantic != 'history_only') { return false; }
@@ -84,19 +87,45 @@ class PublicWebSourceStamp {
           profile: profile, expiresAt: (row['expires_at'] as num?)?.toInt() ?? 0)
       : null;
 
+  /// Old retrieval terms cannot qualify a replacement body at the same URL.
+  /// Both indexes are written together when a genuinely new page is learned.
+  static const knowledgeJoin = 'public_web_candidates c JOIN public_web_knowledge k '
+      'ON k.candidate_id=c.id AND k.url=c.url AND length(k.content_sha256)=64 '
+      "AND k.content_sha256=c.content_sha256 AND k.lifecycle_state='active'";
+
+  static Future<bool> hasKnowledge(DatabaseExecutor txn, String id) async =>
+      (await txn.rawQuery('SELECT 1 FROM $knowledgeJoin WHERE c.id=? LIMIT 1', [id])).isNotEmpty;
+
   Future<bool> matches(DatabaseExecutor txn, {DateTime? now}) async {
     final rows = await txn.query('public_web_candidates', where: 'id = ?', whereArgs: [id], limit: 1);
     if (rows.isEmpty) return false;
     var knowledgeActive = false;
     if (profile == PublicWebSourceProfile.historicalKnowledge) {
-      knowledgeActive = (await txn.query('public_web_knowledge', columns: ['candidate_id'],
-        where: "candidate_id = ? AND lifecycle_state = 'active'", whereArgs: [id], limit: 1)).isNotEmpty;
+      knowledgeActive = await hasKnowledge(txn, id);
     }
     final row = rows.single;
     return eligible(row, profile, now ?? DateTime.now(), knowledgeActive: knowledgeActive) &&
         (const {PublicWebSourceProfile.historicalKnowledge, PublicWebSourceProfile.wish,
           PublicWebSourceProfile.reflection}.contains(profile) ||
           ((row['expires_at'] as num?)?.toInt() ?? 0) == expiresAt) && hashRow(row) == materialHash;
+  }
+
+  /// Resolve only a source that the current prompt actually included.
+  /// Do not use this URL to search the history or fetch a replacement page.
+  static Future<PublicWebContextItem?> historyPage(
+    DatabaseExecutor txn, List<PublicWebSourceStamp> sources, String url,
+  ) async {
+    PublicWebContextItem? found;
+    for (final stamp in sources) {
+      if (stamp.profile != PublicWebSourceProfile.historicalKnowledge) continue;
+      if (!await stamp.matches(txn)) continue;
+      final rows = await txn.query('public_web_candidates',
+          where: 'id=? AND url=?', whereArgs: [stamp.id, url], limit: 1);
+      if (rows.isEmpty) continue;
+      if (found != null) return null;
+      found = contextItem(rows.single);
+    }
+    return found;
   }
 
   static PublicWebContextItem contextItem(Map<String, Object?> row) => PublicWebContextItem(

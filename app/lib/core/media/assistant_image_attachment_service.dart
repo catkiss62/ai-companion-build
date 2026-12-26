@@ -1,3 +1,5 @@
+import 'dart:async';
+import '../ai/first_channel_route.dart' show FirstChannelFailure;
 import '../ai/routed_vision_client.dart';
 import '../storage/pending_media_owner.dart';
 import 'dart:io';
@@ -14,6 +16,25 @@ import '../storage/companion_album_storage.dart';
 import '../storage/message_attachment_storage.dart';
 import '../storage/secure_config.dart';
 import 'safe_public_image_downloader.dart';
+
+/// Handle this only at the vision call site. The same HTTP status from
+/// downloading a candidate must not suppress other independent image URLs.
+class WebVisionUnavailable implements Exception {
+  const WebVisionUnavailable();
+
+  static bool duringVision(Object error) {
+    if (error is QwenVisionException) {
+      final code = error.statusCode;
+      return code == 0 || code >= 500 ||
+          const {401, 402, 403, 404, 408, 429}.contains(code);
+    }
+    if (error is FirstChannelFailure) {
+      return error.invalidProfile || error.temporaryRestriction || error.quotaDenied;
+    }
+    return error is TimeoutException || error is SocketException ||
+        error is HandshakeException || error is http.ClientException;
+  }
+}
 
 class PreparedAssistantImage {
   const PreparedAssistantImage({
@@ -77,18 +98,24 @@ class AssistantImageAttachmentService {
       if (await downloaded.exists()) await downloaded.delete();
       downloaded = null;
       final profile = vision is RoutedVisionClient ? null : await config.readVisionProfile();
-      final observation = await vision.observe(
-        apiKey: profile?.apiKey ?? '',
-        endpoint: profile?.endpoint ?? QwenVisionClient.defaultEndpoint,
-        model: profile?.model ?? QwenVisionClient.defaultModel,
-        imageFile: draft.thumbnailFile,
-        caption: '''
+      late final QwenVisionObservation observation;
+      try {
+        observation = await vision.observe(
+          apiKey: profile?.apiKey ?? '',
+          endpoint: profile?.endpoint ?? QwenVisionClient.defaultEndpoint,
+          model: profile?.model ?? QwenVisionClient.defaultModel,
+          imageFile: draft.thumbnailFile,
+          caption: '''
 用户明确要求联网寻找并发送“${requestedSubject.trim()}”。只能依据图片像素判断。
 网页标题：${_bounded(candidate.title, 200)}
 网页摘要：${_bounded(candidate.summary, 400)}
 '''.trim(),
-        requestedSubject: requestedSubject,
-      );
+          requestedSubject: requestedSubject,
+        );
+      } catch (error) {
+        if (WebVisionUnavailable.duringVision(error)) throw const WebVisionUnavailable();
+        rethrow;
+      }
       if (!observation.requestMatch ||
           observation.requestMatchConfidence < 0.72) {
         await attachmentStorage.discardDraft(draft);

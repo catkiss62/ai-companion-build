@@ -125,7 +125,7 @@ why_cared 用她自己的第一人称写一句具体原因，例如“这个细�
         final decision = decisions[index];
         if (decision == null) {
           updatedByFingerprint[original.fingerprint] =
-              _historyOnly(original, 'DeepSeek 未返回这一项');
+              _notAppraised(original, 'DeepSeek 未返回这一项');
           continue;
         }
         const allowed = <String>{
@@ -139,7 +139,7 @@ why_cared 用她自己的第一人称写一句具体原因，例如“这个细�
         var semantic = decision['semantic_state']?.toString() ?? '';
         if (!allowed.contains(semantic)) {
           updatedByFingerprint[original.fingerprint] =
-              _historyOnly(original, 'DeepSeek 语义状态无效');
+              _notAppraised(original, 'DeepSeek 语义状态无效');
           continue;
         }
         if (RecentWebTopics.isRecent(original.interestKey) && semantic == 'valid' &&
@@ -219,6 +219,8 @@ why_cared 用她自己的第一人称写一句具体原因，例如“这个细�
           .toList(growable: false);
     } on GenerationCancelledByUserException {
       rethrow;
+    } on GenerationSuspendedByRuntimeGateException {
+      rethrow;
     } catch (_) {
       return _conservative(candidates, 'deepseek_failure');
     }
@@ -229,7 +231,7 @@ why_cared 用她自己的第一人称写一句具体原因，例如“这个细�
     String reason,
   ) => candidates
       .map((item) => item.isVerifiedRead
-          ? _historyOnly(item, reason)
+          ? _notAppraised(item, reason)
           : item.copyWith(
               semanticState: item.readState == 'unreadable'
                   ? 'unreadable'
@@ -239,11 +241,13 @@ why_cared 用她自己的第一人称写一句具体原因，例如“这个细�
             ))
       .toList(growable: false);
 
-  static PublicWebCandidateDraft _historyOnly(
+  static PublicWebCandidateDraft _notAppraised(
     PublicWebCandidateDraft item,
     String reason,
   ) => item.copyWith(
-        semanticState: 'history_only',
+        // A visit is real even when the judge failed. Only a positive
+        // judgment can turn it into usable evidence for a reply.
+        semanticState: 'pending_appraisal',
         appraisalState: PublicWebAppraisalPolicy.historyOnly,
         appraisalReason: reason,
         interestScore: 0,

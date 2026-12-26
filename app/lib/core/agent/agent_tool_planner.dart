@@ -441,8 +441,7 @@ class AgentToolPlanner {
             'image.web_send',
           }.contains(toolId)) ||
           (definition.risk != AgentToolRisk.readOnly &&
-              !allowedForCurrentText.contains(toolId)) ||
-          seen.contains(toolId)) {
+              !allowedForCurrentText.contains(toolId))) {
         continue;
       }
       final arguments = <String, String>{};
@@ -483,12 +482,13 @@ class AgentToolPlanner {
                 ? 'model_selected'
                 : 'explicit_request',
       );
-      if (excludedCallFingerprints.contains(
-        AgentTaskLoopPolicy.callFingerprint(call),
-      )) {
+      final fingerprint = AgentTaskLoopPolicy.callFingerprint(call);
+      // Two independent reads can share a tool. Never relax the one-action
+      // rule for state changes, or accept the same read twice in a batch.
+      final key = definition.risk == AgentToolRisk.readOnly ? fingerprint : toolId;
+      if (excludedCallFingerprints.contains(fingerprint) || !seen.add(key)) {
         continue;
       }
-      seen.add(toolId);
       calls.add(call);
     }
     return AgentToolPlan(calls: calls);
@@ -546,7 +546,8 @@ class AgentToolPlanner {
     } else if (tool.id == AgentToolRegistry.workspaceLookup.id) {
       properties['query'] = const {'type':'string','description':'所问的工作主题或文件关键词'};
       properties['name'] = const {'type':'string','description':'已经查实的文件名'};
-      properties['offset'] = const {'type':'integer','minimum':0};
+      properties['offset'] = const {'type':'integer','minimum':0,
+        'description':'对同一文件和段落，按上次返回的 next_offset 续读，正文和段落的偏移不可混用。'};
     } else if (tool.id == AgentToolRegistry.qqHistorySearch.id) {
       properties['query']=const {'type':'string','description':'本轮要查的QQ群名/上下文问题；保留群名，不猜平台ID。'};
       properties['kind']=const {'type':'string','enum':['all','group','private']};
@@ -632,6 +633,7 @@ class AgentToolPlanner {
       properties['section'] = _phoneSectionProperty;
       properties['subject'] = _phoneSubjectProperty;
       properties['activity'] = _phoneActivityProperty;
+      properties['day'] = _phoneDayProperty;
     } else if (tool.id == AgentToolRegistry.phoneRead.id) {
       properties['handle'] = const <String, Object?>{
         'type': 'string',
@@ -640,6 +642,7 @@ class AgentToolPlanner {
       properties['section'] = _phoneSectionProperty;
       properties['subject'] = _phoneSubjectProperty;
       properties['activity'] = _phoneActivityProperty;
+      properties['day'] = _phoneDayProperty;
       properties['query'] = const <String, Object?>{
         'type': 'string',
         'description': '没有句柄时用于选取最近匹配条目的关键词。',
@@ -944,6 +947,10 @@ class AgentToolPlanner {
   static const Map<String, Object?> _phoneActivityProperty = {
     'type': 'string', 'enum': ['all', 'writing'],
     'description': 'writing 只检索她写入的日记和随笔；all 按栏目检索。',
+  };
+  static const Map<String, Object?> _phoneDayProperty = {
+    'type': 'string',
+    'description': '日记、随笔或塔罗所属本机日期 YYYY-MM-DD。按记录日期过滤，日期不放进 query。',
   };
   static const Map<String, Object?> _phoneSectionProperty = <String, Object?>{
     'type': 'string',

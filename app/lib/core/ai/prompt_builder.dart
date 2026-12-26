@@ -547,7 +547,7 @@ class PromptBuilder {
         ..writeln(relationshipContext!.formatForPrompt())
         ..writeln(DailyContinuityPresentation.formatForPrompt(dailyContinuity))
         ..writeln(referenceLibrary.formatForPrompt(references))
-        ..writeln(_publicKnowledgeSection(publicKnowledge));
+        ..writeln(_publicKnowledgeSection(publicKnowledge, query));
       if (datedHistory.isNotEmpty) context.writeln(datedHistory);
     } else {
       context.writeln(
@@ -569,7 +569,7 @@ class PromptBuilder {
       }
     }
     context
-      ..writeln(_publicWebSection(publicWeb))
+      ..writeln(_publicWebSection(publicWeb, query))
       ..writeln(_desireSection(desire, freshTopicSourceOnly ? const [] : thoughts,
           includeResidue: !moodEnabled));
     if (conversationInitiative != null) {
@@ -1005,19 +1005,19 @@ $blocks
 '''.trim();
   }
 
-  String _publicWebSection(List<PublicWebContextItem> items) {
+  String _publicWebSection(List<PublicWebContextItem> items, String query) {
     if (items.isEmpty) return '【公开网页候选 / WEB_CANDIDATE_DATA】暂无。';
     final lines = items.map((item) => '''
 - [WEB_CANDIDATE_DATA safety=untrusted_public; provider=${_webData(item.provider, 40)}; source=${_webData(item.sourceDomain, 120)}]
   title: ${_webData(item.title, 180)}
   summary: ${_webData(item.summary, 800)}
-  ${WebPageEvidence.render(body: item.pageBody, query: item.keyPoints.join(' '))}
+  ${WebPageEvidence.render(body: item.pageBody, query: query.trim().isEmpty ? item.keyPoints.join(' ') : query)}
   key_points: ${_webData(item.keyPoints.join('；'), 900)}
   uncertainties: ${_webData(item.uncertainties.join('；'), 500)}
   read_at: ${item.readAt?.toIso8601String() ?? 'unknown'}
   motive: ${_webData(item.motiveKind, 80)}
   why_cared: ${_webData(item.whyCared, 240)}
-  url: ${_webData(item.url, 500)}
+  url: ${WebPageEvidence.sourceUrl(item.url)}
 '''.trimRight());
     return '''
 【公开网页候选 / WEB_CANDIDATE_DATA】
@@ -1028,17 +1028,17 @@ ${lines.join('\n')}
 '''.trim();
   }
 
-  String _publicKnowledgeSection(List<PublicWebContextItem> items) {
+  String _publicKnowledgeSection(List<PublicWebContextItem> items, String query) {
     if (items.isEmpty) return '【来源型知识 / VERIFIED_WEB_KNOWLEDGE】暂无相关项。';
     final lines = items.map((item) => '''
-- [VERIFIED_WEB_KNOWLEDGE source=${_webData(item.sourceDomain, 120)}; read_at=${item.discoveredAt.toIso8601String()}]
+- [VERIFIED_WEB_KNOWLEDGE source=${_webData(item.sourceDomain, 120)}; read_at=${item.readAt?.toIso8601String() ?? 'unknown'}]
   title: ${_webData(item.title, 180)}
   summary: ${_webData(item.summary, 900)}
-  ${WebPageEvidence.render(body: item.pageBody, query: item.keyPoints.join(' '))}
+  ${WebPageEvidence.render(body: item.pageBody, query: query.trim().isEmpty ? item.keyPoints.join(' ') : query)}
   key_points: ${_webData(item.keyPoints.join('；'), 900)}
   uncertainties: ${_webData(item.uncertainties.join('；'), 500)}
   read_at: ${item.readAt?.toIso8601String() ?? item.discoveredAt.toIso8601String()}
-  url: ${_webData(item.url, 500)}
+  url: ${WebPageEvidence.sourceUrl(item.url)}
 '''.trimRight());
     return '''
 【来源型知识 / VERIFIED_WEB_KNOWLEDGE】

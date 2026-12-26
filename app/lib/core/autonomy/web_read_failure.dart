@@ -1,6 +1,10 @@
 /// Provider/read failures are not semantic judgements about a public page.
 /// Codes are safe to persist; raw HTTP responses and exceptions never are.
 abstract final class WebReadFailure {
+  // Earlier versions saved these fallback rows as history_only.
+  static bool missingAppraisal(String code) => failedRead(code) ||
+      code == 'DeepSeek 未返回这一项' || code == 'DeepSeek 语义状态无效';
+
   static bool retryable(String code) => const {
     'deepseek_failure','invalid_items','empty_items',
     'agnes_timeout','agnes_network','agnes_output_incomplete','agnes_response_format',

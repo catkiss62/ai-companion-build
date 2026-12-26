@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:ai_companion_localfirst/core/ai/prompt_builder.dart';
+import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
+import 'package:ai_companion_localfirst/core/agent/agent_tool_runner.dart';
+import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
 import 'package:ai_companion_localfirst/core/autonomy/public_web_read_service.dart';
 import 'package:ai_companion_localfirst/core/autonomy/public_web_share_contract.dart';
 import 'package:ai_companion_localfirst/core/autonomy/public_web_share_policy.dart';
@@ -72,6 +75,62 @@ void main() {
     expect(built.expectedPublicWebShare, isNull);
     expect(built.selectedThoughtEvidence!['title'], '座头鲸的歌声会随时间变化');
     expect(built.selectedThoughtEvidence, isNot(contains('thought')));
+    expect(reads, 1);
+  });
+
+  test('the exact injected URL can continue a still-current historical page without a new search', () async {
+    final url = 'https://zh.wikipedia.org/wiki/whale?q=' + 'a' * 620 + '&v=7';
+    final page = '序' * 3000 + '第二段原文：时间换算。'.padRight(3000, '乙') +
+        '丙' * 3000 + '潮汐测线编号 WS-168-17。'.padRight(3000, '丁') + '末' * 3000;
+    await sql.update('public_web_candidates', {'page_body': page, 'url': url},
+        where: 'id=?', whereArgs: [id]);
+    await sql.update('public_web_knowledge', {'url': url}, where: 'candidate_id=?', whereArgs: [id]);
+    final built = await PromptBuilder(db, webReader: (candidate, _, __) async {
+      reads++;
+      return candidate.copyWith(readAt: DateTime.now());
+    }).buildChatPrompt(latestUserText: '座头鲸的歌声，潮汐测线编号是什么？', recent: const [],
+      desire: await db.loadDesire(), thoughts: const [], historicalWebIds: [id]);
+    final prompt = built.messages.map((m) => m['content']).join('\n');
+    expect(prompt, contains(url));
+    expect(prompt, contains('WS-168-17'));
+    expect(built.publicWebSources.single.profile, PublicWebSourceProfile.historicalKnowledge);
+    final runner = AgentToolRunner(db: db, android: AndroidBridge.instance);
+    Future<AgentToolResult> read({String? address, String part = '2', bool selected = true}) async {
+      final plan = AgentToolPlan(calls: [AgentToolCall(toolId: 'public_web.read',
+          arguments: {'url': address ?? url, 'part': part}, reasonTag: 'read_page')]);
+      return (await runner.runPlan(plan, eventScopeId: 'history', latestUserText: '接着读第二段',
+          promptWebSources: selected ? built.publicWebSources : const [])).single;
+    }
+    expect((await read(selected: false)).succeeded, isFalse);
+    expect((await read(address: url.substring(0, 500))).succeeded, isFalse);
+    expect((await read(part: '8')).succeeded, isFalse);
+    final result = await read();
+    expect(result.succeeded, isTrue, reason: result.promptData);
+    expect(result.promptData, contains('第二段原文'));
+    expect(result.promptData, isNot(contains('WS-168-17')));
+    expect((await read(selected: false)).succeeded, isFalse);
+    await sql.update('public_web_knowledge', {'lifecycle_state': 'revoked'}, where: 'candidate_id=?', whereArgs: [id]);
+    expect((await read()).succeeded, isFalse);
+    await sql.update('public_web_knowledge', {'lifecycle_state': 'active'}, where: 'candidate_id=?', whereArgs: [id]);
+    await sql.update('public_web_candidates', {'page_body': page.replaceFirst('时间', '距离')},
+        where: 'id=?', whereArgs: [id]);
+    expect((await read()).succeeded, isFalse, reason: 'the injected material stamp also covers page text');
+    expect(reads, 1);
+  });
+
+  test('changed content at the same URL cannot be recalled through the old index', () async {
+    expect(await db.activePublicWebKnowledgeContext(query: '座头鲸的歌声'), hasLength(1));
+    final updated = PublicWebReadService(db, reader: (page, _, __) async {
+      reads++;
+      return page.copyWith(pageBody: 'unrelated replacement page ' * 10,
+          contentSha256: 'f' * 64, readAt: DateTime.now());
+    });
+    final bundle = await updated.preparePromptBundle(candidateIds: const [], historicalKnowledgeIds: [id]);
+    expect(reads, 1);
+    expect(bundle.knowledgeItems, isEmpty);
+    expect(await db.activePublicWebKnowledgeContext(query: '座头鲸的歌声'), isEmpty);
+    final again = await updated.preparePromptBundle(candidateIds: const [], historicalKnowledgeIds: [id]);
+    expect(again.sourceStamps, isEmpty);
     expect(reads, 1);
   });
 

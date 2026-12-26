@@ -12,6 +12,7 @@ import 'layered_public_web_provider.dart';
 import 'public_web_deepseek_appraiser.dart';
 import 'public_web_share_contract.dart';
 import 'web_page_evidence.dart';
+import 'web_read_failure.dart';
 
 typedef WebCandidateReader =
     Future<PublicWebCandidateDraft> Function(
@@ -38,7 +39,8 @@ class PublicWebReadService {
   static bool usable(PublicWebCandidateDraft page) =>
       page.isVerifiedRead &&
       WebPageEvidence.rejection(page.pageBody) == null &&
-      (page.semanticState == 'valid' || page.semanticState == 'history_only');
+      (page.semanticState == 'valid' || page.semanticState == 'history_only' &&
+          !WebReadFailure.missingAppraisal(page.appraisalReason));
 
   /// Reading and prompt capture use the same consumer identity. A selected
   /// old Thought may refer to active historical knowledge, never to a new
@@ -94,9 +96,7 @@ class PublicWebReadService {
           candidateReads.add(id);
           continue;
         }
-        final activeKnowledge = (await txn.query('public_web_knowledge',
-            columns: ['candidate_id'], where: "candidate_id = ? AND lifecycle_state = 'active'",
-            whereArgs: [id], limit: 1)).isNotEmpty;
+        final activeKnowledge = await PublicWebSourceStamp.hasKnowledge(txn, id);
         if (PublicWebSourceStamp.preparationEligible(row,
             PublicWebSourceProfile.historicalKnowledge, now, knowledgeActive: activeKnowledge)) {
           historicalReads.add(id);

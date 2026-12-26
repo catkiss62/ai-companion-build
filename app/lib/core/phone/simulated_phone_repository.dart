@@ -1036,10 +1036,8 @@ class SimulatedPhoneRepository {
       if (userIndex == selfIndex) {
         userIndex = (userIndex + 1) % majorArcana.length;
       }
-      final selfReversed =
-          SimulatedPhonePolicy.stableIndex(day, 2, salt: 509) == 1;
-      final userReversed =
-          SimulatedPhonePolicy.stableIndex(day, 2, salt: 701) == 1;
+      final selfReversed = SimulatedPhonePolicy.tarotReversed(day, forUser: false);
+      final userReversed = SimulatedPhonePolicy.tarotReversed(day, forUser: true);
       final entries = [
         _buildTarotEntry(day: day, now: now, state: 'self',
             cardIndex: selfIndex, reversed: selfReversed),

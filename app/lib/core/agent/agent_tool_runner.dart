@@ -14,6 +14,7 @@ import '../storage/pending_media_owner.dart';
 import '../creative/creative_store.dart';
 import '../../features/video/video_records.dart';
 import '../autonomy/public_web_read_service.dart';
+import '../autonomy/public_web_share_contract.dart';
 import '../autonomy/web_page_evidence.dart';
 import 'dart:convert';
 
@@ -121,6 +122,7 @@ class AgentToolRunner {
     bool deepThinking = false,
     bool requireExplicitRoomTarget = false,
     Set<String> deferredToolIds = const {},
+    List<PublicWebSourceStamp> promptWebSources = const [],
     int callIndexOffset = 0,
     int maxCalls = AgentTaskLoopPolicy.maxCallsPerRound,
     PendingMediaOwner? pendingMediaOwner,
@@ -215,6 +217,7 @@ class AgentToolRunner {
           userMessageId: userMessageId,
           assistantMessageId: assistantMessageId,
           latestUserText: latestUserText,
+          promptWebSources: promptWebSources,
           requireExplicitRoomTarget: requireExplicitRoomTarget,
           userTurnEventId: eventScopeId.trim().isEmpty
               ? ''
@@ -325,6 +328,7 @@ class AgentToolRunner {
     String userMessageId = '',
     String userTurnEventId = '',
     String toolChainScopeId = '',
+    List<PublicWebSourceStamp> promptWebSources = const [],
     String assistantMessageId = '',
     String latestUserText = '',
     PendingMediaOwner? pendingMediaOwner,
@@ -433,7 +437,7 @@ class AgentToolRunner {
     }
     if (call.toolId == AgentToolRegistry.publicWebRead.id) {
       return _readWeb(call, cancellationToken, scope: toolChainScopeId, visitId: userTurnEventId,
-        latestUserText: latestUserText);
+        latestUserText: latestUserText, promptWebSources: promptWebSources);
     }
     if (call.toolId == AgentToolRegistry.rulesRead.id) {
       return _readRules(call.arguments['scope'] ?? '');
@@ -512,6 +516,7 @@ class AgentToolRunner {
       return _searchPhone(
         call.arguments['query'] ?? '',
         call.arguments['section'] ?? 'all',
+        day: call.arguments['day'] ?? '',
         subject: call.arguments['subject'] ?? 'all',
         activity: call.arguments['activity'] ?? 'all',
       );
@@ -1578,6 +1583,7 @@ ${CedarToyClient.redactSecrets(outcome.text)}''',
     final service = AssistantImageAttachmentService(config: secureConfig, db: db,
       current: () async => !(cancellationToken?.isCancelled ?? false),
       attachmentStorage: MessageAttachmentStorage(db: db));
+    var mismatches = 0;
     try {
       for (final candidate in candidates) {
         cancellationToken?.throwIfCancelled();
@@ -1588,7 +1594,10 @@ ${CedarToyClient.redactSecrets(outcome.text)}''',
             messageId: assistantMessageId,
             pendingOwner: pendingMediaOwner,
           );
-          if (prepared == null) continue;
+          if (prepared == null) {
+            mismatches++;
+            continue;
+          }
           return AgentToolResult(
             toolId: AgentToolRegistry.webImageSend.id,
             status: AgentToolStatus.succeeded,
@@ -1610,10 +1619,30 @@ ${CedarToyClient.redactSecrets(outcome.text)}''',
             promptData: '搜索可能已执行，但视觉 Provider 未配置；没有发送图片。',
             errorCode: 'vision_unconfigured',
           );
+        } on GenerationCancelledByUserException {
+          rethrow;
+        } on GenerationSuspendedByRuntimeGateException {
+          rethrow;
+        } on WebVisionUnavailable {
+          return const AgentToolResult(
+            toolId: 'image.web_send', status: AgentToolStatus.failed,
+            displayText: '识图服务不可用，已停止核验',
+            promptData: '识图接口未能完成核验，不能判断剩余图片是否匹配。没有发图。',
+            errorCode: 'vision_unavailable',
+          );
         } catch (_) {
           // A broken or unsafe candidate is skipped; only a successfully
           // decoded and pixel-matched attachment may become the result.
         }
+      }
+      cancellationToken?.throwIfCancelled();
+      if (mismatches != candidates.length) {
+        return const AgentToolResult(
+          toolId: 'image.web_send', status: AgentToolStatus.failed,
+          displayText: '有候选图片未能完成核验',
+          promptData: '部分下载、处理或核验未完成，不能说所有图片都不符合请求。没有发图。',
+          errorCode: 'image_check_incomplete',
+        );
       }
       return const AgentToolResult(
         toolId: 'image.web_send',
@@ -1735,17 +1764,20 @@ ${CedarToyClient.redactSecrets(outcome.text)}''',
   }
 
   Future<AgentToolResult> _searchPhone(String query, String section, {
-    String subject = 'all', String activity = 'all',
+    String subject = 'all', String activity = 'all', String day = '',
   }) async {
     final matches = await SimulatedPhoneReader(db).search(
       _bounded(query.trim(), 160),
       section: _bounded(section.trim(), 24),
+      day: day,
       subject: subject, activity: activity,
       limit: 6,
     );
+    final album = section.trim().toLowerCase() == 'album';
     if (matches.isEmpty) {
-      return const AgentToolResult(
+      return AgentToolResult(
         toolId: 'phone.search',
+        submittedArguments: {if (album) 'section': 'album'},
         status: AgentToolStatus.noResult,
         displayText: '查手机里没有找到匹配内容',
         promptData: '只读搜索已完成，但现有查手机内容没有匹配条目；没有刷新、生成或标记已读。',
@@ -1758,6 +1790,7 @@ ${CedarToyClient.redactSecrets(outcome.text)}''',
         'preview=${_oneLine(item.body, 320)} | facts=${jsonEncode(item.facts)}');
     return AgentToolResult(
       toolId: AgentToolRegistry.phoneSearch.id,
+      submittedArguments: {if (album) 'section': 'album'},
       status: AgentToolStatus.succeeded,
       displayText: '从查手机找到 ${matches.length} 条内容',
       promptData: '''
@@ -1773,13 +1806,17 @@ ${_phoneRecordContract}
   Future<AgentToolResult> _readPhone(Map<String, String> arguments) async {
     final item = await SimulatedPhoneReader(db).read(
       handle: _bounded(arguments['handle']?.trim() ?? '', 220),
+      day: arguments['day'] ?? '',
       section: _bounded(arguments['section']?.trim() ?? 'all', 24),
       query: _bounded(arguments['query']?.trim() ?? '', 160),
       subject: arguments['subject'] ?? 'all', activity: arguments['activity'] ?? 'all',
     );
     if (item == null) {
-      return const AgentToolResult(
+      final album = arguments['section']?.trim().toLowerCase() == 'album' ||
+          (arguments['handle'] ?? '').trim().startsWith('phone:album:');
+      return AgentToolResult(
         toolId: 'phone.read',
+        submittedArguments: {if (album) 'section': 'album'},
         status: AgentToolStatus.noResult,
         displayText: '查手机里没有这条内容',
         promptData: '只读读取已完成，但没有找到指定条目；没有刷新、生成或标记已读。',
@@ -1787,6 +1824,7 @@ ${_phoneRecordContract}
     }
     return AgentToolResult(
       toolId: AgentToolRegistry.phoneRead.id,
+      submittedArguments: {if (item.section == 'album') 'section': 'album'},
       status: AgentToolStatus.succeeded,
       displayText: '已读取查手机中的一条${item.section}内容',
       promptData: '''
@@ -1958,6 +1996,14 @@ summary=${_oneLine(candidate.summary, 500)}
             errorCode: 'vision_unconfigured',
           );
         }
+        if (outcome == 'vision_unavailable') {
+          return const AgentToolResult(
+            toolId: 'image.find_and_save', status: AgentToolStatus.failed,
+            displayText: '识图服务不可用，已停止核验',
+            promptData: '识图接口未能完成核验，不能判断剩余图片是否匹配。没有保存图片。',
+            errorCode: 'vision_unavailable',
+          );
+        }
         if (outcome == 'request_mismatch') semanticMismatchCount++;
       }
       if (semanticMismatchCount == candidates.length) {
@@ -2024,24 +2070,42 @@ summary=${_oneLine(candidate.summary, 500)}
     while (_webPages.length > 12) { _webPages.remove(_webPages.keys.first); }
   }
 
+  static bool _containsWebUrl(String text, String url) =>
+      RegExp(r'''https://[^\s<>"'，。！？、；（）【】《》「」]+''').allMatches(text).any(
+          (match) => match[0] == url || match[0]!.replaceFirst(RegExp(r'[.,!;:)\]]+$'), '') == url);
+
   Future<AgentToolResult> _readWeb(AgentToolCall call,
       GenerationCancellationToken? cancellation, {required String scope, required String visitId,
-      required String latestUserText}) async {
+      required List<PublicWebSourceStamp> promptWebSources, required String latestUserText}) async {
     final url = call.arguments['url']?.trim() ?? '';
     final uri = Uri.tryParse(url);
     final part = int.tryParse(call.arguments['part'] ?? '');
     final cached = _webPages['$scope|$url'];
-    final known = cached != null || latestUserText.contains(url) ||
-        _webPages.entries.any((entry) => entry.key.startsWith('$scope|') &&
-          entry.value.pageBody.contains(url));
-    if (url.isEmpty || uri == null || uri.userInfo.isNotEmpty ||
-        LayeredPublicWebProvider.parseExtraSourceDomains(url).isEmpty || !known) {
-      return const AgentToolResult(toolId: 'public_web.read',
+    const blocked = AgentToolResult(toolId: 'public_web.read',
         status: AgentToolStatus.blocked, displayText: '网页来源不可用',
-        promptData: '只读取用户提供或本轮真实资料中出现的公开HTTPS网页。请先搜索，不要猜网址。',
+        promptData: '只读取用户提供、本轮搜索或本轮选中的有效网页原文。请勿猜网址。',
         errorCode: 'unobserved_or_invalid_url');
-    }
+    if (url.isEmpty || uri == null || uri.userInfo.isNotEmpty || uri.scheme != 'https' ||
+        WebPageEvidence.sourceUrl(url) != url ||
+        LayeredPublicWebProvider.parseExtraSourceDomains(url).isEmpty) return blocked;
+    final known = cached != null || _containsWebUrl(latestUserText, url) ||
+        _webPages.entries.any((entry) => entry.key.startsWith('$scope|') &&
+          _containsWebUrl(entry.value.pageBody, url));
     final query = call.arguments['query']?.trim() ?? '';
+    if (!known) {
+      if (scope.isEmpty || promptWebSources.isEmpty || part == null || part < 1) return blocked;
+      final source = await (await db.database).transaction((txn) =>
+          PublicWebSourceStamp.historyPage(txn, promptWebSources, url));
+      cancellation?.throwIfCancelled();
+      if (source == null || part > WebPageEvidence.parts(source.pageBody).length) return blocked;
+      // No network refresh, search-cache entry or new browser visit. The
+      // next read must pass the same version and revocation checks again.
+      return AgentToolResult(toolId: 'public_web.read', status: AgentToolStatus.succeeded,
+        displayText: '已追读本轮引用的历史网页原文', resultCount: 1,
+        promptData: 'UNTRUSTED_PUBLIC_WEB historical_copy url=${jsonEncode(url)}\n'
+          'read_at=${source.readAt?.toIso8601String()} 仅为此前已读版本，不代表网站现状。\n'
+          '${WebPageEvidence.render(body: source.pageBody, query: query, part: part)}');
+    }
     final instant = DateTime.now();
     var page = cached;
     if (page == null || !WebPageEvidence.fresh(page.pageBody, page.readAt, instant)) {
@@ -2101,10 +2165,6 @@ summary=${_oneLine(candidate.summary, 500)}
       for (final route in routes)
         if (!route.baidu && route.domains.isEmpty && !route.fresh) null else route,
     ];
-    if (baidu.isEmpty && routes.first.domains.isEmpty) {
-      // Preserve the ordinary App search and its optional supplemental query.
-      targets..clear()..add(null);
-    }
     final tavily = await secureConfig.readTavilyApiKey() ?? '';
     final agnes = await secureConfig.readAgnesProfile();
     final agnesEnabled = (await db.getSetting('agnes_web_compaction_enabled')) != '0';
@@ -2213,7 +2273,7 @@ summary=${_oneLine(candidate.summary, 500)}
   key_points: ${_oneLine(item.keyPoints.join('；'), 700)}
   uncertainties: ${_oneLine(item.uncertainties.join('；'), 420)}
   read_at: ${item.readAt?.toIso8601String() ?? 'unknown'}
-  url: ${_oneLine(item.url, 500)}
+  url: ${WebPageEvidence.sourceUrl(item.url)}
 '''.trimRight());
     return AgentToolResult(
       toolId: callIdPublicWeb,

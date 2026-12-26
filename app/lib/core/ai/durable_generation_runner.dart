@@ -682,6 +682,9 @@ class DurableGenerationRunner {
               (CedarToyArcadeSkill.requestsNaturalPlay(user.content) &&
                   !RegExp(r'以后|有空|改天|哪天|下次|可以考虑')
                       .hasMatch(user.content)));
+      // The initial plan precedes prompt composition. It can use the current
+      // request's URLs but never the history stamps of an earlier turn.
+      PromptBuildResult? webPrompt;
       Future<List<AgentToolResult>> executeTaskPlan(AgentToolPlan plan, {
         required int maxCalls, Future<AgentToolResult> Function(AgentToolCall)? privateIslandExecutor,
       }) async {
@@ -700,6 +703,7 @@ class DurableGenerationRunner {
             pendingMediaOwner:pendingMediaOwner,userMessageId:user.id,assistantMessageId:job.assistantMessageId,
             latestUserText:user.content,requireExplicitRoomTarget:true,deferredToolIds:deferredToolIds,
             deepThinking:job.deepThinking,callIndexOffset: agentToolCalls,maxCalls:1,
+            promptWebSources: webPrompt?.publicWebSources ?? const [],
             privateIslandExecutor:privateIslandExecutor);
           if (!readOnly && actual.every((r) => r.status == AgentToolStatus.blocked)) {
             mutationStarted = priorMutation;
@@ -922,6 +926,7 @@ class DurableGenerationRunner {
         specialStyleKeyOverride: generationSpecialStyleKey,
         conversationInitiativeOverride: conversationPlan,
       );
+      webPrompt = promptBuild;
       if (sourceConversationThought != null && promptBuild.selectedThoughtEvidence == null &&
           sourceConversationThought.provenance == ThoughtProvenance.memory) {
         sourceConversationThought = null;
@@ -2527,6 +2532,7 @@ $finalGenerationReminder
         // claim. Only the message the user will actually receive is guarded.
         text: finalContent,
         currentToolResults: agentToolResults,
+        hasOtherImage: newImage || expressingIsland,
         taskGoals: turnGoals, taskReceipts: localReceipts,
         creativePlayEvidence: creativePlayEvidence,
       );
@@ -2614,7 +2620,8 @@ $finalGenerationReminder
           operationGuard = OperationalClaimGroundingGuard.evaluate(
             text: finalContent,
             currentToolResults: agentToolResults,
-        taskGoals: turnGoals, taskReceipts: localReceipts,
+            hasOtherImage: newImage || expressingIsland,
+            taskGoals: turnGoals, taskReceipts: localReceipts,
             creativePlayEvidence: creativePlayEvidence,
           );
           repetitionGuard = RecentReplyRepetitionGuard.evaluate(
@@ -2710,6 +2717,7 @@ $finalGenerationReminder
       // speech-quality policy permits a degraded natural answer.
       final taskClaimCheck=OperationalClaimGroundingGuard.evaluate(text:finalContent,
         currentToolResults:agentToolResults,taskGoals:turnGoals,taskReceipts:localReceipts,
+        hasOtherImage: newImage || expressingIsland,
         creativePlayEvidence:creativePlayEvidence);
       if(taskClaimCheck.reason=='unregistered_timed_task_promise') {
         throw const FormatException('unregistered_timed_task_promise');

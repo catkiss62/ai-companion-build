@@ -102,7 +102,7 @@ class LayeredPublicWebProvider implements PublicWebProvider {
 
     final selected = topic;
     final domains = parseExtraSourceDomains(extraSources);
-    final batches = selected != null
+    final batches = selected != null && (selected.baidu || selected.domains.isNotEmpty)
         ? [
             selected.baidu
                 ? await _searchBaidu(normalized, selected)
@@ -131,6 +131,24 @@ class LayeredPublicWebProvider implements PublicWebProvider {
     var imageFallbackAttempted = false;
     var imageFallbackSucceeded = false;
     if (!recentMode && _requiresImageCandidates(intentAction)) {
+      // Tavily's top-level images are independent search hits. They have
+      // no publisher/page association, even when list lengths happen to match.
+      final imageUrls = drafts.map((d) => d.imageUrl).toSet();
+      final images = [...global.images, ...supplemental.images]
+          .where((image) => imageUrls.add(image.url)).take(6);
+      drafts = [
+        ...drafts,
+        for (final image in images)
+          PublicWebCandidateDraft(
+            fingerprint: sha256.convert(utf8.encode(image.url)).toString(),
+            title: '独立图片候选', summary: image.description,
+            url: image.url, sourceDomain: image.domain, provider: 'tavily',
+            language: 'unknown', driveKey: driveKey, intentAction: intentAction,
+            interestKey: interestKey, searchQuery: normalized, discoveredAt: now,
+            expiresAt: now.add(const Duration(days: 14)), imageUrl: image.url,
+            imageDomain: image.domain, imageDescription: image.description,
+          ),
+      ];
       imageFallbackAttempted = true;
       final fallback = await _fallback.discover(
         query: normalized,
@@ -150,7 +168,7 @@ class LayeredPublicWebProvider implements PublicWebProvider {
         ...supplementalImages,
       ];
     }
-    if (drafts.isEmpty && recentMode) {
+    if (drafts.isEmpty && (recentMode || topic?.fresh == true)) {
       return PublicWebProviderResult(candidates: const [], provider: providerKey,
         primaryProvider: searchProvider, primaryFailureReason: global.failureReason,
         failureReason: global.failureReason); // A successful empty search is no-result, not a provider failure.
@@ -608,10 +626,7 @@ class LayeredPublicWebProvider implements PublicWebProvider {
         final title = _plain(item['title']?.toString() ?? '');
         final content = _plain(item['content']?.toString() ?? '');
         if (title.isEmpty || content.isEmpty) continue;
-        final image = _firstSafeImage(item['images']) ??
-            (results.length < rootImages.length
-                ? rootImages[results.length]
-                : null);
+        final image = _firstSafeImage(item['images']);
         results.add(_TavilyResult(
           title: _bounded(title, 160),
           content: _bounded(content, 1200),
@@ -622,7 +637,7 @@ class LayeredPublicWebProvider implements PublicWebProvider {
           imageDescription: image?.description ?? '',
         ));
       }
-      return _TavilyBatch(results: results);
+      return _TavilyBatch(results: results, images: rootImages);
     } on TimeoutException {
       return const _TavilyBatch(failureReason: 'tavily_timeout');
     } catch (_) {
@@ -1093,10 +1108,12 @@ ${jsonEncode(partials.map((item) => item.toJson()).toList(growable: false))}''',
 class _TavilyBatch {
   const _TavilyBatch({
     this.results = const [],
+    this.images = const [],
     this.failureReason = '',
   });
 
   final List<_TavilyResult> results;
+  final List<_TavilyImage> images;
   final String failureReason;
 }
 

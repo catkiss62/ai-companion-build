@@ -1,4 +1,6 @@
 import '../database/app_database.dart';
+import 'phone_history_store.dart';
+import 'simulated_phone_policy.dart';
 import 'simulated_phone_repository.dart';
 
 class SimulatedPhoneReadItem {
@@ -32,20 +34,24 @@ class SimulatedPhoneReader {
     String section = 'all',
     String subject = 'all',
     String activity = 'all',
+    String day = '',
     int limit = 6,
   }) async {
+    if (!_validDay(day)) return const [];
     final snapshot = await SimulatedPhoneRepository(db).readOnlySnapshot();
     if (!snapshot.enabled) return const [];
     final normalizedSection = _normalizeSection(section);
-    final candidates = _items(snapshot, includeCart: normalizedSection == 'cart')
+    final needle = _semanticQuery(query);
+    final archived = await _history(normalizedSection, day: day, needle: needle);
+    final candidates = _items(snapshot, includeCart: normalizedSection == 'cart', archived: archived)
         .where(
           (item) =>
               normalizedSection == 'all' || item.section == normalizedSection,
         )
+        .where((item) => day.isEmpty || item.facts['local_day'] == day)
         .where((item) => subject == 'all' || item.section != 'tarot' || item.facts['subject'] == subject)
         .where((item) => activity != 'writing' || const {'diary', 'note'}.contains(item.section))
         .toList(growable: false);
-    final needle = _semanticQuery(query);
     final terms = _tokens(needle);
     final ranks = <String, int>{};
     final matched = <SimulatedPhoneReadItem>[];
@@ -81,27 +87,67 @@ class SimulatedPhoneReader {
     String query = '',
     String subject = 'all',
     String activity = 'all',
+    String day = '',
   }) async {
+    if (!_validDay(day)) return null;
     final normalizedHandle = handle.trim();
     if (normalizedHandle.isNotEmpty) {
       final snapshot = await SimulatedPhoneRepository(db).readOnlySnapshot();
       if (!snapshot.enabled) return null;
-      for (final item in _items(snapshot, includeCart: normalizedHandle.startsWith('phone:cart:'))) {
+      final writing = RegExp(r'^phone:(diary|note):(.+)$').firstMatch(normalizedHandle);
+      final archived = writing == null ? const <SimulatedPhoneEntry>[] :
+          await _history(writing[1]!, day: day, id: writing[2]!);
+      for (final item in _items(snapshot, includeCart: normalizedHandle.startsWith('phone:cart:'), archived: archived)) {
         if (item.handle == normalizedHandle &&
+            (section == 'all' || item.section == section) &&
+            (day.isEmpty || item.facts['local_day'] == day) &&
             (subject == 'all' || item.section != 'tarot' || item.facts['subject'] == subject)) return item;
       }
       return null;
     }
-    final matches = await search(query, section: section, subject: subject, activity: activity, limit: 1);
+    final matches = await search(query, section: section, subject: subject, activity: activity, day: day, limit: 1);
     return matches.isEmpty ? null : matches.first;
   }
 
-  static List<SimulatedPhoneReadItem> _items(SimulatedPhoneSnapshot snapshot, {bool includeCart = false}) {
+  static bool _validDay(String day) {
+    if (day.isEmpty) return true;
+    final parsed = DateTime.tryParse(day);
+    return parsed != null && SimulatedPhonePolicy.localDay(parsed) == day;
+  }
+
+  Future<List<SimulatedPhoneEntry>> _history(String section, {
+    required String day, String needle = '', String id = '',
+  }) async {
+    if (day.isEmpty && needle.isEmpty && id.isEmpty) return const [];
+    final archived = <SimulatedPhoneEntry>[];
+    for (final kind in PhoneHistoryStore.legacy.keys) {
+      if (section != 'all' && section != kind) continue;
+      final rows = await PhoneHistoryStore.lookup(await db.database,
+          kind: kind, day: day, needle: needle, id: id);
+      for (final row in rows) {
+        try {
+          archived.add(SimulatedPhoneEntry.fromJson(row));
+        } on TypeError {
+          continue;
+        } on ArgumentError {
+          continue;
+        }
+      }
+    }
+    return archived;
+  }
+
+  static List<SimulatedPhoneReadItem> _items(SimulatedPhoneSnapshot snapshot, {
+    bool includeCart = false, List<SimulatedPhoneEntry> archived = const [],
+  }) {
     final result = <SimulatedPhoneReadItem>[];
+    final seen = <String>{};
     void addEntries(String section, Iterable<SimulatedPhoneEntry> entries) {
       for (final entry in entries) {
+        final handle = 'phone:$section:${entry.id}';
+        if (PhoneHistoryStore.legacy.containsKey(section) && !seen.add(handle)) continue;
         result.add(SimulatedPhoneReadItem(
-          handle: 'phone:$section:${entry.id}',
+          handle: handle,
           section: section,
           title: entry.title,
           body: section == 'tarot' ? [entry.body,
@@ -110,6 +156,8 @@ class SimulatedPhoneReader {
           source: entry.provenance,
           facts: {
             'record_source': entry.provenance, 'record_state': entry.state,
+            'local_day': entry.localDay.isNotEmpty
+                ? entry.localDay : SimulatedPhonePolicy.localDay(entry.createdAt),
             if (section == 'cart') ...{'fictional': true, 'purchased': false,
               'price_unit': 'virtual_token', 'real_item_or_capability': false},
             if (section == 'tarot') ...{'subject': entry.state, 'card_name': entry.title,
@@ -122,6 +170,9 @@ class SimulatedPhoneReader {
 
     addEntries('diary', snapshot.diary);
     addEntries('note', snapshot.notes);
+    for (final entry in archived) {
+      addEntries(entry.kind, [entry]);
+    }
     addEntries('mood', snapshot.moods);
     addEntries('wish', snapshot.wishes);
     addEntries(

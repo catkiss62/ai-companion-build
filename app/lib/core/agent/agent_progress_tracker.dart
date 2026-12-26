@@ -24,6 +24,11 @@ class AgentProgressTracker {
   static Future<String?> readState(AppDatabase db, AgentToolCall call) async {
     final id=call.toolId;
     // Evidence-bearing history and device reads need fresh provenance/clock.
+    // The source may have changed, expired or been revoked since the last
+    // call. Recheck its version and authorization even for identical parts.
+    // Phone archives, daily readings and notes can also change without a
+    // message insert. Re-read their actual scope instead of hashing the DB.
+    if (id == 'public_web.read' || id == 'phone.search' || id == 'phone.read') return null;
     if(id.startsWith('fishbowl.') || id.contains('history.') || id=='device_context.read') return null;
     if(id=='system_self.read') {
       if(call.arguments['scope']=='runtime') return _digest(jsonEncode(await AgentRuntimeDiagnostic.read(db)));
@@ -32,8 +37,7 @@ class AgentProgressTracker {
     final tables=<String>[
       if(id=='rules.read') ...['rule_layers','reference_documents','reference_items'],
       if(id=='memory.search') ...['memory_items','memory_evidence','unfinished_threads','qq_archive','qq_images','qq_notes'],
-      if(id.startsWith('phone.')) ...['thoughts','public_web_knowledge','companion_browser_visits','memory_items'],
-      if(id.startsWith('phone.') || id.startsWith('album.')) 'companion_album_candidates',
+      if(id.startsWith('album.')) 'companion_album_candidates',
     ];
     final sql=await db.database;
     final data=<Object?>[

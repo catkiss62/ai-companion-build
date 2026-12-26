@@ -14172,6 +14172,7 @@ class AppDatabase {
     final changed = await txn.update('public_web_candidates', {
       'summary': page.summary, 'page_body': page.pageBody,
       'read_state': page.readState, 'semantic_state': page.semanticState,
+      'appraisal_reason': page.appraisalReason,
       'key_points_json': jsonEncode(page.keyPoints),
       'uncertainties_json': jsonEncode(page.uncertainties),
       'content_sha256': page.contentSha256,
@@ -14418,8 +14419,8 @@ class AppDatabase {
         items.add(PublicWebSourceStamp.contextItem(rows.single)); stamps.add(stamp);
       }
       for (final id in historicalKnowledgeIds.map((id) => id.trim().toLowerCase()).toSet().take(3)) {
-        final rows = await txn.rawQuery("SELECT c.* FROM public_web_candidates c JOIN public_web_knowledge k "
-          "ON k.candidate_id=c.id WHERE c.id=? AND k.lifecycle_state='active' LIMIT 1", [id]);
+        final rows = await txn.rawQuery('SELECT c.* FROM ${PublicWebSourceStamp.knowledgeJoin} '
+          'WHERE c.id=? LIMIT 1', [id]);
         if (rows.isEmpty) continue;
         final stamp = PublicWebSourceStamp.capture(rows.single, now: instant,
           profile: PublicWebSourceProfile.historicalKnowledge, knowledgeActive: true);
@@ -15012,11 +15013,10 @@ class AppDatabase {
     int limit = 2,
   }) async {
     final db = await database;
-    final rows = await db.query(
-      'public_web_knowledge',
-      where: "lifecycle_state = 'active'",
-      orderBy: 'read_at DESC',
-      limit: 30,
+    final rows = await db.rawQuery(
+      'SELECT k.* FROM ${PublicWebSourceStamp.knowledgeJoin} '
+      "WHERE c.lifecycle_state NOT IN ('user_deleted','discarded','declined','share_staging') "
+      'ORDER BY k.read_at DESC LIMIT 30',
     );
     final normalized = query.replaceAll(RegExp(r'\s+'), '').toLowerCase();
     final terms = <String>{};

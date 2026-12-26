@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'dart:async';
+import 'package:ai_companion_localfirst/core/ai/qwen_vision_client.dart';
+import 'package:ai_companion_localfirst/core/media/assistant_image_attachment_service.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool_runner.dart';
 import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
@@ -87,6 +90,22 @@ void main() {
       2,
     );
   });
+  test('a login wall does not become a page by appending navigation', () {
+    for (final lead in ['请登录后继续阅读', 'Sign in to continue', '登录后即可查看']) {
+      expect(WebPageEvidence.rejection(lead + '首页 推荐 导航 帮助 ' * 420), 'page_access_wall');
+    }
+    expect(WebPageEvidence.rejection('正文讲解登录流程。' * 400), isNull);
+  });
+
+  test('a final vision service refusal stops the batch, unlike bad pixels', () {
+    for (final code in [0, 401, 402, 403, 429, 503]) {
+      expect(WebVisionUnavailable.duringVision(QwenVisionException(code, 'failed')), isTrue);
+    }
+    expect(WebVisionUnavailable.duringVision(TimeoutException('timeout')), isTrue);
+    expect(WebVisionUnavailable.duringVision(const QwenVisionException(413, 'too large')), isFalse);
+    expect(WebVisionUnavailable.duringVision(const FormatException('bad image')), isFalse);
+  });
+
   test('whole short source and later qualifications reach final evidence', () {
     final body = '${'原文资料。' * 300}重要结论：不能推广到儿童。';
     final result = WebPageEvidence.render(body: body);

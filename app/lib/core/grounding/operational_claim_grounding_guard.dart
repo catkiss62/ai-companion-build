@@ -63,6 +63,21 @@ class OperationalClaimGroundingGuard {
   static final RegExp _chatArchiveObject = RegExp(
     r'(聊天记录|对话记录|聊天历史|对话历史|咱俩的记录|我们的记录|咱俩的聊天|我们的聊天|以前的聊天|这些天的对话)',
   );
+  static final RegExp _albumPicture = RegExp(
+    r'相册.{0,16}(?:照片|相片|图|画面|插画|幅画|[这那]张)|'
+    r'(?:照片|相片|图片|画面|插画|原图|张图|幅画).{0,12}相册',
+  );
+  static final RegExp _otherPictureContext = RegExp(
+    r'(?:群友|朋友|他|她|你|对方|别人|有人).{0,5}(?:说|问|提到|表示|看(?:了|过|见|到)|发(?:过)?来|发给我|分享给我)|'
+    r'鱼缸岛|岛照|岛上相册|[吗？?]|标题|索引|摘要|图注|描述|标签|缩略图',
+  );
+  static final RegExp _viewedPicture = RegExp(
+    r'看了|看过|看清|看见|看到了|看完|识别了|观察了|瞧了|瞅了|审视了',
+  );
+  static final RegExp _entireArchive = RegExp(
+    r'(?:全部|所有|整天|一整天|完整的).{0,8}(?:记录|聊天|对话)|'
+    r'(?:记录|聊天|对话).{0,8}(?:全都|全部|通读|从头到尾|看完了|读完了|翻完了)',
+  );
   static final RegExp _publicWebJourney = RegExp(
     r'(逛网|逛了.{0,4}(网页|网站)|出去逛.{0,3}(网|网页|网站)|'
     r'在网上.{0,8}(逛|转了一圈|找了找|看了一圈)|'
@@ -155,6 +170,7 @@ class OperationalClaimGroundingGuard {
   static OperationalClaimGroundingResult evaluate({
     required String text,
     Iterable<AgentToolResult> currentToolResults = const <AgentToolResult>[],
+    bool hasOtherImage = false,
     bool publicWebOutcomeAvailable = false,
     bool cedarOutcomeAvailable = false,
     DateTime? cedarOutcomeAt,
@@ -201,6 +217,15 @@ class OperationalClaimGroundingGuard {
     final successfulResults = currentToolResults
         .where((result) => result.status == AgentToolStatus.succeeded)
         .toList(growable: false);
+    // A memory_id-only chat_history.read may return a directory using the
+    // same tool ID. Only an actual page has qualified conversation sources.
+    final readChatText = successfulResults.any((r) =>
+        r.toolId == 'chat_history.read' && r.historySources.isNotEmpty);
+    final albumAttempted = currentToolResults.any((r) =>
+        r.toolId == 'album.search' || r.toolId == 'album.inspect' ||
+        (r.toolId == 'phone.read' || r.toolId == 'phone.search') && r.submittedArguments['section'] == 'album');
+    final albumView = currentToolResults.where((r) => r.toolId == 'album.inspect').lastOrNull;
+    final sawPixels = albumView != null && albumView.succeeded && albumView.resultCount > 0;
     final submittedMoves = <String>{};
     for (final result in successfulResults) {
       if (result.toolId != 'cedar_toy.play') continue;
@@ -324,7 +349,20 @@ class OperationalClaimGroundingGuard {
       final screenContentClaim = _screenContentClaim.hasMatch(sentence);
       final chatArchiveClaim =
           readClaim && _chatArchiveObject.hasMatch(sentence);
-      if (chatArchiveClaim) {
+      // A chat attachment or the island's private reader can supply pixels
+      // independently. Only hold claims about this album lookup to its receipt.
+      final albumClaim = albumAttempted && _viewedPicture.hasMatch(sentence) &&
+          (_albumPicture.hasMatch(sentence) ||
+              !hasOtherImage && RegExp(r'(?:这|那)张(?:照片|相片|图片|图)|原图|实际画面').hasMatch(sentence));
+      if (albumClaim && !sawPixels && !_otherPictureContext.hasMatch(sentence)) {
+        return const OperationalClaimGroundingResult(
+          allowed: false,
+          reason: 'ungrounded_album_inspection',
+          requiredToolId: 'album.inspect',
+        );
+      }
+      if (chatArchiveClaim &&
+          (!readChatText || _duration.hasMatch(sentence) || _entireArchive.hasMatch(sentence))) {
         return const OperationalClaimGroundingResult(
           allowed: false,
           reason: 'ungrounded_chat_archive_read',

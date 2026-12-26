@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+
 import '../models/desire_state.dart';
 import '../models/thought.dart';
 
@@ -57,6 +60,11 @@ class SimulatedPhonePolicy {
     }
     return hash % length;
   }
+
+  // Use a separate deterministic draw per owner. The previous odd salts
+  // always gave identical parity when stableIndex was reduced modulo two.
+  static bool tarotReversed(String day, {required bool forUser}) =>
+      sha256.convert(utf8.encode('tarot-orientation:$day:${forUser ? 'user' : 'self'}')).bytes.first.isOdd;
 
   static String tarotAssetPath(int index) {
     final safe = index.clamp(0, tarotAssetCount - 1);

@@ -65,6 +65,44 @@ class PhoneHistoryStore {
       (await db.query('settings', columns: ['key'], where: 'key = ?',
           whereArgs: [ownerKey(kind, id)], limit: 1)).isNotEmpty;
 
+  /// Existing archive only. Never migrate from a chat read or enumerate
+  /// unrelated settings. An exact handle is resolved through its owner row.
+  static Future<List<Map<String, Object?>>> lookup(DatabaseExecutor db, {
+    required String kind, String day = '', String needle = '', String id = '',
+  }) async {
+    if (!legacy.containsKey(kind) || (day.isEmpty && needle.isEmpty && id.isEmpty)) {
+      return const [];
+    }
+    if (day.isNotEmpty && !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(day)) return const [];
+    final start = '$prefix$kind:${day.isEmpty ? '' : '$day:'}';
+    final byText = id.isEmpty && day.isEmpty;
+    final literal = jsonEncode(needle);
+    final rows = await db.query('settings', columns: ['key', 'value'],
+      where: [
+        'key >= ? AND key < ?',
+        if (id.isNotEmpty) 'key=(SELECT value FROM settings WHERE key=?)',
+        if (byText) 'instr(lower(value), ?) > 0',
+      ].join(' AND '),
+      whereArgs: [start, '$start~', if (id.isNotEmpty) ownerKey(kind, id),
+        if (byText) literal.substring(1, literal.length - 1)],
+      orderBy: 'key DESC', limit: id.isNotEmpty ? 1 : 100);
+    final entries = <Map<String, Object?>>[];
+    for (final row in rows) {
+      try {
+        final entry = jsonDecode(row['value'] as String);
+        if (entry is! Map<String, dynamic> || entry['kind'] != kind ||
+            id.isNotEmpty && entry['id'] != id || day.isNotEmpty && entry['local_day'] != day ||
+            !values(entry).containsKey(row['key'])) continue;
+        entries.add(entry);
+      } on FormatException {
+        continue;
+      } on TypeError {
+        continue;
+      }
+    }
+    return entries;
+  }
+
   static Future<List<Map<String, Object?>>> page(DatabaseExecutor db, {
     required String day, int offset = 0, int limit = 50,
   }) async {

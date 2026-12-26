@@ -16,16 +16,22 @@ class WebPageEvidence {
       caseSensitive: false,
     ).hasMatch(body))
       return 'body_truncated';
+    // Navigation, related links and footer boilerplate can make a login
+    // wall arbitrarily long. Keep the check anchored to the opening.
     final opening = body.substring(0, body.length.clamp(0, 1200));
-    if (body.length < 2500 &&
-        RegExp(
+    if (RegExp(
           r'verify you are human|enable javascript and cookies|access denied|'
-          r'sign in to (?:read|continue)|登录后(?:查看|阅读)|请完成.{0,8}验证',
+          r'(?:sign|log) in to (?:read|continue)|登录后(?:才能?|可|方可|即可)?(?:查看|阅读|继续阅读)|请完成.{0,8}验证',
           caseSensitive: false,
         ).hasMatch(opening))
       return 'page_access_wall';
     return null;
   }
+
+  // Truncating an address can silently name a different document.
+  static String sourceUrl(String url) =>
+      url.length > 8192 || RegExp(r'[\x00-\x20\x7f]').hasMatch(url)
+          ? '[网址无法完整展示，勿据此追读]' : url;
 
   static bool fresh(String body, DateTime? readAt, DateTime now) =>
       rejection(body) == null &&

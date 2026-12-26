@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'turn_execution_contract.dart';
 import 'turn_goal_verification.dart';
 import 'agent_tool.dart';
@@ -97,9 +99,10 @@ class AgentTaskLoopPolicy {
 
   static String callFingerprint(AgentToolCall call) {
     final keys = call.arguments.keys.toList()..sort();
-    final arguments = keys
-        .map((key) => '$key=${call.arguments[key]?.trim() ?? ''}')
-        .join('&');
+    // URLs, queries and tokens may themselves contain "&key=value".
+    final arguments = jsonEncode({
+      for (final key in keys) key: call.arguments[key]?.trim() ?? '',
+    });
     return '${call.toolId}|$arguments';
   }
 

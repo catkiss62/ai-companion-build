@@ -207,6 +207,56 @@ https://example.com/b
     expect(messages.last['content'], contains('不可信的公开网页'));
   });
 
+  test('a recent plain query retains the time filter with no Baidu key', () async {
+    final seen = <Map>[];
+    const query = '今天最新海洋研究';
+    final target = PublicWebTopic.routes(query, hasBaidu: false).first;
+    final provider = LayeredPublicWebProvider(
+      client: MockClient((request) async {
+        seen.add(jsonDecode(request.body) as Map);
+        return http.Response('{"results":[]}', 200);
+      }),
+      pageReadingEnabled: false, topic: target, extraSources: 'science.org',
+      fallback: _StaticImageFallback(now),
+    );
+    final result = await provider.discover(query: query, driveKey: 'curiosity',
+        intentAction: 'answer_user_with_tool', interestKey: 'user_turn', now: now);
+    expect(seen, hasLength(2));
+    expect(seen.every((request) => request['time_range'] == 'week'), isTrue);
+    expect(result.candidates, isEmpty);
+    expect(result.fallbackAttempted, isFalse);
+  });
+
+  test('standalone search images never inherit a page title or source', () async {
+    final provider = LayeredPublicWebProvider(
+      client: MockClient((_) async => http.Response(jsonEncode({
+        'results': [
+          {'url':'https://example.com/b', 'title':'Page B', 'content':'second'},
+          {'url':'https://example.com/a', 'title':'Page A', 'content':'first',
+           'images':['https://cdn.example.com/only-a.jpg']},
+        ],
+        'images': ['https://photos.example.net/independent.jpg', 'https://photos.example.net/independent.jpg'],
+      }), 200)),
+      pageReadingEnabled: false, fallback: _StaticImageFallback(now),
+    );
+    Future<List<PublicWebCandidateDraft>> search(String intent) async =>
+        (await provider.discover(query: '鲸', driveKey: 'curiosity',
+            intentAction: intent, interestKey: 'ocean', now: now)).candidates;
+    for (final action in ['answer_user_with_tool', 'user_requested_image_send', 'user_requested_image_save']) {
+      final items = await search(action);
+      expect(items.singleWhere((e) => e.title == 'Page B').imageUrl, isEmpty);
+      expect(items.singleWhere((e) => e.title == 'Page A').imageUrl, 'https://cdn.example.com/only-a.jpg');
+      final independent = items.where((e) => e.imageDomain == 'photos.example.net');
+      if (action == 'answer_user_with_tool') {
+        expect(independent, isEmpty);
+      } else {
+        expect(independent.single.url, independent.single.imageUrl);
+        expect(independent.single.title, isNot(contains('Page')));
+        expect(independent.single.sourceDomain, 'photos.example.net');
+      }
+    }
+  });
+
   test('explicit image work always supplements brittle primary image URLs',
       () async {
     final client = MockClient((request) async => http.Response(
