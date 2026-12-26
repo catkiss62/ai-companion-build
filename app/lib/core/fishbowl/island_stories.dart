@@ -259,8 +259,8 @@ class IslandStories {
   Future<IslandStory?> offer(DateTime now) async {
     // Accounts without a binding, including hosts without secure storage,
     // must not affect existing proactive choices.
-    final profile = await island.current();
-    if (profile == null || profile['enabled'] != true) return null;
+    final profile = await island.backgroundProfile();
+    if (profile == null) return null;
     final fish = profile['id'] as String, local = await island.store.db;
     final count = await _sharedToday(fish, now);
     final full = count >= _maximum;
@@ -415,7 +415,7 @@ class IslandStories {
         });
     Future<bool> active() async =>
         await island.activeBinding(story.nonce) &&
-        (await island.store.profile(story.fish))['epoch'] == story.epoch;
+        (await island.store.profile(story.fish, withBudget: false))['epoch'] == story.epoch;
     if (!await active() || !await fence.matches(await db.database)) return null;
     final photos = await local.query(
       'island_album_inbox',

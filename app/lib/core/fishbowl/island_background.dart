@@ -30,12 +30,13 @@ class IslandBackground {
       final epoch = await lineage();
       // Invalidate pre-restore work before enabling any callbacks. This
       // boundary applies to sync-only accounts as well as autonomous ones.
-      await service.synchronizeLineage(epoch);
-      final profile = await service.dshProfile();
-      if (profile == null || profile['enabled'] != true) return stop();
+      final profile = await service.backgroundProfile(lineage: epoch);
+      if (profile == null) return stop();
       final nonce = profile['binding'] as String;
       final automatic = profile['autonomous'] == true;
-      final window = automatic ? await service.readActiveSession() : null;
+      final window = automatic
+          ? await service.islandSession(nonce, activeOnly: true)
+          : null;
       final resting = automatic && await islandNeedsRest(db, service.clock());
       final mode = IslandReceiver.selectMode(
         profile,
@@ -68,6 +69,7 @@ class IslandBackground {
       await service.dshBackground(
         nonce,
         mode,
+        heartbeat: (epoch: profile['epoch'] as int, resting: resting, session: window?.ref),
         cancelled: () async =>
             await cancelled() ||
             (mode == 'active' &&

@@ -1,10 +1,13 @@
 part of 'island_service.dart';
 
+typedef IslandRunnerWindow = ({int epoch, bool resting, String? session});
+
 // Instance state only. Neither platform plugins nor the JS process can select
 // another binding's credentials by submitting an ID in a callback.
 class _DshState {
   String? key;
   int generation = 0;
+  ({int lease, String mode, IslandRunnerWindow window, DateTime at})? confirmed;
   final chunks = <String, (Uint8List, int)>{};
   final turns = <String, _DshTurn>{};
   // Same lifetime as the bound workspace. No excerpts in receipts or backups.
@@ -13,6 +16,7 @@ class _DshState {
   void clear() {
     generation++;
     key = null;
+    confirmed = null;
     turns.clear();
     visitHints.clear();
     chunks.clear();
@@ -307,7 +311,28 @@ extension IslandDsh on IslandService {
     String nonce,
     String mode, {
     required Future<bool> Function() cancelled,
+    IslandRunnerWindow? heartbeat,
   }) async {
+    // The lease and local switches have already been checked on this tick.
+    // Only reuse an acknowledged runner while its original cancellation
+    // guard still describes this exact lease, rest window and timed session.
+    // Ordinary foreground calls do not use this shortcut.
+    final lease = receiver._generation;
+    final last = _dsh.confirmed;
+    final key = _dsh.key;
+    final now = clock();
+    if (heartbeat != null && last != null && key != null &&
+        last.lease == lease && last.mode == mode && last.window == heartbeat &&
+        receiver.held && receiver._mode == mode &&
+        receiver._scope == '$nonce:${heartbeat.epoch}' &&
+        !now.isBefore(last.at) && now.difference(last.at) < const Duration(minutes: 1)) {
+      final transport = dshTransport ?? defaultDshTransport;
+      if (transport is DshRunnerStatus && transport.hasRunner(key, mode)) {
+        if (await cancelled()) throw const IslandError('鱼缸岛会话已切换。');
+        return;
+      }
+    }
+    _dsh.confirmed = null;
     final call = await _dshStart(nonce, cancelled);
     if (mode == 'active' && call.profile['autonomous'] != true) mode = 'sync';
     if (call.profile['autonomous'] == true &&
@@ -343,6 +368,11 @@ extension IslandDsh on IslandService {
       'mode': mode,
       if (pending) 'ownerWakePending': true,
     });
+    if (heartbeat != null && call.epoch == heartbeat.epoch &&
+        call.generation == _dsh.generation && lease == receiver._generation &&
+        receiver.held && receiver._mode == mode) {
+      _dsh.confirmed = (lease: lease, mode: mode, window: heartbeat, at: now);
+    }
   }
 
   Future<void> dshStop({bool currentBinding = false, String? nonce}) async {

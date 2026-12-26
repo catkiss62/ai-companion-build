@@ -173,6 +173,26 @@ void main() {
     });
 
     test(
+      'receipt-only observations do not accelerate bills or hide a real pending order',
+      () async {
+        now = DateTime.utc(2026, 12, 13, 7);
+        await service.setAutonomous(nonce, true);
+        final epoch = (await service.current())!['epoch'];
+        final db = await service.store.db;
+        final stamp = now.millisecondsSinceEpoch;
+        for (final kind in ['observe', 'route', 'open']) {
+          await db.insert('island_coin_orders', {
+            'fish': 'fish_mine', 'turn': 'idle_$kind', 'epoch': epoch,
+            'day': '2026-12-13', 'checked': stamp, 'expires': stamp + 100000,
+            'kind': kind, 'phase': 'sent', 'sent_at': stamp,
+          });
+          await service.syncIslandWallet();
+          expect(bills, kind == 'open' ? 1 : 0);
+          now = now.add(const Duration(minutes: 3));
+        }
+      },
+    );
+    test(
       'automatic accounting and fresh quotes recover even under a pending hold',
       () async {
         now = DateTime.utc(2026, 12, 13, 7);

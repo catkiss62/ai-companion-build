@@ -53,11 +53,13 @@ extension IslandWalletSync on IslandService {
     final epoch = f['epoch'] as int;
     final db = await store.db;
     final date = _islandSpendDay(now);
-    // A single indexed probe on idle ticks, no scan over all day's charges.
+    // Receipt-only correlations (including a whole route of them) are not
+    // pending charges. Keep the normal online refresh and all open purchases.
     final status = (await db.rawQuery(
       "SELECT (SELECT rate FROM island_coin_days WHERE fish=? AND day=?) AS rate, "
       "EXISTS(SELECT 1 FROM island_coin_orders WHERE fish=? AND phase='sent' "
-      "AND day=?) AS pending",
+      "AND day=? AND kind<>'observe' "
+      "AND (kind<>'route' OR coins IS NOT NULL OR yuan IS NOT NULL)) AS pending",
       [fish, date, fish, date],
     )).single;
     final noQuote = status['rate'] == null;

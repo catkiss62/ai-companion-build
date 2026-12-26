@@ -208,10 +208,9 @@ class IslandReports {
   final IslandOutbox outbox;
 
   Future<ChatMessage?> deliverOne() async {
-    final p = await island.current();
-    if (p == null || p['enabled'] != true || !await db.brainWorkAllowed()) {
-      return null;
-    }
+    if (!await db.brainWorkAllowed()) return null;
+    final p = await island.backgroundProfile();
+    if (p == null) return null;
     final fish = p['id'] as String,
         nonce = p['binding'] as String,
         epoch = p['epoch'] as int;
@@ -337,7 +336,7 @@ class IslandReports {
       await island.synchronizeLineage(lineage);
       Future<bool> active() async {
         if (!await island.activeBinding(nonce)) return false;
-        final live = await island.store.profile(fish);
+        final live = await island.store.profile(fish, withBudget: false);
         if (live['epoch'] != epoch || (!media && live['autonomous'] != true)) {
           return false;
         }

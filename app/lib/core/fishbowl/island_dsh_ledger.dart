@@ -337,6 +337,17 @@ extension IslandDshLedger on IslandService {
         request: row['request'] as String,
         outcome: outcome,
       );
+      if (outcome == 'pending' && row['phase'] == 'pending') {
+        // The transport has returned without a conclusive receipt. Keep
+        // the slot and its original identifiers. Never downgrade a sibling
+        // already bound or settled by an event or by a batch receipt.
+        await txn.rawUpdate(
+          "UPDATE island_media_requests SET phase='unknown' "
+          "WHERE fish=? AND phase='sending' AND oid IS NULL AND ref IN "
+          "(SELECT value FROM island_dsh_ids WHERE fish=? AND request=? AND scope='media')",
+          [fish, fish, row['request']],
+        );
+      }
     });
   }
 }

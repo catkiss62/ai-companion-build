@@ -170,10 +170,17 @@ class IslandService {
   Future<bool> synchronizeLineage(String epoch) async {
     final b = await _binding();
     if (b == null) return false;
+    final profile = await _profileAfterLineage(b, epoch);
+    return profile?['enabled'] == true && profile?['autonomous'] == true;
+  }
+
+  Future<Map<String, dynamic>?> _profileAfterLineage(
+    Map<String, dynamic> b, String epoch,
+  ) async {
     final fish = b['id'] as String;
     if (await store.observeLineage(fish, epoch)) {
       await dshStop();
-      if (!await activeBinding(b['nonce'] as String)) return false;
+      if (!await activeBinding(b['nonce'] as String)) return null;
       await store.decision(
         fish,
         'restore',
@@ -183,8 +190,38 @@ class IslandService {
         state: '已隔离',
       );
     }
-    final profile = await store.profile(fish, withBudget: false);
-    return profile['enabled'] == true && profile['autonomous'] == true;
+    return store.profile(fish, withBudget: false);
+  }
+
+  // A previous fish can still have an enabled row after switching accounts.
+  // Remember only a negative lookup, never a credential or a grant. A changed
+  // local epoch (including a new enable) bypasses the backoff immediately.
+  ({String rows, DateTime at})? _idleBindings;
+
+  Future<Map<String, dynamic>?> backgroundProfile({String? lineage}) async {
+    final rows = await (await store.db).rawQuery(
+      'SELECT id,epoch FROM fish WHERE enabled=1 ORDER BY id',
+    );
+    if (rows.isEmpty) {
+      _idleBindings = null;
+      return null;
+    }
+    final idle = _idleBindings;
+    final now = clock();
+    if (idle != null && !now.isBefore(idle.at) &&
+        now.difference(idle.at) < const Duration(minutes: 1) &&
+        idle.rows == jsonEncode(rows)) return null;
+    final b = await _binding();
+    if (b == null || !rows.any((row) => row['id'] == b['id'])) {
+      _idleBindings = (rows: jsonEncode(rows), at: now);
+      return null;
+    }
+    _idleBindings = null;
+    final profile = lineage == null
+        ? await store.profile(b['id'] as String, withBudget: false)
+        : await _profileAfterLineage(b, lineage);
+    if (profile == null || profile['enabled'] != true) return null;
+    return {...profile, 'id': b['id'], 'binding': b['nonce']};
   }
 
   Future<void> backgroundIssue(String key, Object failure) async {

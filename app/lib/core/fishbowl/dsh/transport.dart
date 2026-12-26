@@ -24,6 +24,12 @@ abstract interface class DshTransport {
   Future<void> close(String key);
 }
 
+/// Optional: only a transport which receives runner disconnect notifications
+/// can safely avoid the next redundant background handshake.
+abstract interface class DshRunnerStatus implements DshTransport {
+  bool hasRunner(String key, String mode);
+}
+
 // One channel per Flutter engine. The Android coordinator owns the shared
 // process and routes each foreground request back to its originating engine.
 final DshTransport defaultDshTransport = ChannelDshTransport();
@@ -43,7 +49,7 @@ class _Request {
   final result = Completer<Object?>();
 }
 
-class ChannelDshTransport implements DshTransport {
+class ChannelDshTransport implements DshRunnerStatus {
   ChannelDshTransport([
     this._channel = const MethodChannel('ai_companion/fishbowl_js'),
   ]) {
@@ -56,6 +62,10 @@ class ChannelDshTransport implements DshTransport {
   _Route? _runner;
   String? _mode;
   int _generation = 0;
+
+  @override
+  bool hasRunner(String key, String mode) =>
+      _runner?.key == key && _mode == mode;
 
   Future<void> _send(Map<String, dynamic> frame) =>
       _channel.invokeMethod<void>('send', jsonEncode(frame));

@@ -534,11 +534,11 @@ extension IslandAlbum on IslandService {
   }) async {
     final b = await _require(nonce, enabled: true);
     final fish = b['id'] as String;
-    final epoch = (await store.profile(fish))['epoch'];
+    final epoch = (await store.profile(fish, withBudget: false))['epoch'];
     Future<bool> current() async =>
         !(await cancelled?.call() ?? false) &&
         await activeBinding(nonce) &&
-        (await store.profile(fish))['epoch'] == epoch;
+        (await store.profile(fish, withBudget: false))['epoch'] == epoch;
     if (!await current()) throw const IslandError('本次照片分享已停止。');
     final chat = IslandPhotoLibrary.chatPointer(ownerRequest, send: true);
     if (original != null || chat) {
@@ -772,7 +772,7 @@ extension IslandAlbum on IslandService {
     final b = await _binding();
     if (b == null) return;
     final fish = b['id'] as String, nonce = b['nonce'] as String;
-    final profile = await store.profile(fish);
+    final profile = await store.profile(fish, withBudget: false);
     if (profile['enabled'] != true) return;
     final db = await store.db;
     final now = clock().millisecondsSinceEpoch;
@@ -892,7 +892,7 @@ extension IslandAlbum on IslandService {
       Future<bool> current() async =>
           (allow == null || await allow()) &&
           await activeBinding(nonce) &&
-          (await store.profile(fish))['epoch'] == profile['epoch'] &&
+          (await store.profile(fish, withBudget: false))['epoch'] == profile['epoch'] &&
           (!repair ||
               await photos.db.getSetting('runtime_state_epoch_v1') == epoch) &&
           (await db.query(

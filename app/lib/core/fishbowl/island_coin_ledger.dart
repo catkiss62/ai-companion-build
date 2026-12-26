@@ -283,7 +283,7 @@ class IslandCoinLedger {
     var pendingYuan = BigInt.from(rows.single['outstanding'] as int);
     var held = BigInt.zero;
     final rowsForDay = await txn.rawQuery(
-      'SELECT day,kind,turn,receipt,stamp,coins,yuan FROM island_coin_entries '
+      'SELECT entry,day,kind,turn,receipt,stamp,coins,yuan FROM island_coin_entries '
       "WHERE fish=? AND (day=? OR (kind='route_part' AND turn IN "
       "(SELECT turn FROM island_coin_entries WHERE fish=? AND day=? AND kind='route_total')))",
       [fish, day, fish, day],
@@ -312,6 +312,7 @@ class IslandCoinLedger {
           linkedReceipts.contains(row['receipt']) &&
           const {'bill', 'receipt', 'seat', 'fee'}.contains(row['kind']),
     );
+    _dropRefundMirrors(entries);
     final advances = {
       for (final e in entries)
         if (e['kind'] == 'advance') e['turn'],
@@ -588,6 +589,38 @@ class IslandCoinLedger {
 
   static const _routeKinds = {'route', 'route_open'};
 
+  // A receipt may lack the statement's line ID. Match at most one anonymous
+  // copy per identified line, only on the same order, exact service timestamp
+  // and currency amount. Preserve separately numbered partial refunds and
+  // anonymous multiplicity. Never link orders by matching their prices.
+  static void _dropRefundMirrors(List<Map<String, Object?>> rows) {
+    (String, String, int, int)? identity(Map<String, Object?> row) {
+      final kind = row['kind'];
+      if (kind != 'credit' && kind != 'ticket_credit') return null;
+      final turn = row['turn'], receipt = row['receipt'];
+      final stamp = row['stamp'] as int;
+      if (stamp <= 0 || turn == null && receipt == null) return null;
+      final ref = turn == null ? 'r:$receipt' : 't:$turn';
+      final amount = row[kind == 'credit' ? 'coins' : 'yuan'] as int;
+      return (ref, kind as String, stamp, amount);
+    }
+    final identified = <(String, String, int, int), int>{};
+    for (final row in rows) {
+      final key = identity(row);
+      if (key == null || (row['entry'] as String).startsWith('${key.$2}:')) continue;
+      identified[key] = (identified[key] ?? 0) + 1;
+    }
+    if (identified.isEmpty) return;
+    rows.removeWhere((row) {
+      final key = identity(row);
+      if (key == null || !(row['entry'] as String).startsWith('${key.$2}:')) return false;
+      final remaining = identified[key] ?? 0;
+      if (remaining == 0) return false;
+      identified[key] = remaining - 1;
+      return true;
+    });
+  }
+
   /// Called in the same transaction as the dispatch claim.
   static Future<bool> reserve(
     DatabaseExecutor txn,
@@ -786,6 +819,7 @@ class IslandCoinLedger {
     final credit = kind == 'refund' && state == 'refund';
     final named = turn != null || receipt != null;
     final entryId = _id(movement['entryId']);
+    final refundId = _id(movement['refundId']);
     final orderId = _id(movement['orderId']);
     final scope = statement
         ? 'bill'
@@ -798,6 +832,13 @@ class IslandCoinLedger {
         ? 'r:$receipt'
         : null;
     String entryKey(String type) {
+      if (credit && refundId != null) {
+        // The statement line and the action receipt have different IDs.
+        // refund_id identifies the same reversal in both channels.
+        final order = reference ?? (orderId == null ? '' : 'o:$orderId');
+        return 'refund:$type:${order.length}:$order:$refundId';
+      }
+      if (credit && entryId != null) return 'bill:$type:id:$entryId';
       if (entryId != null) return '$scope:$type:id:$entryId';
       if (reference != null && !credit) return '$scope:$type:$reference';
       if (orderId != null && !credit) return '$scope:$type:o:$orderId';
@@ -962,6 +1003,7 @@ class IslandCoinLedger {
           receipt,
           0,
           yuan,
+          stamp: dated ? stamp.millisecondsSinceEpoch : 0,
         );
       } else if (coins != null) {
         if (coins > 0) {
@@ -975,6 +1017,7 @@ class IslandCoinLedger {
             receipt,
             coins,
             yuan ?? 0,
+            stamp: dated ? stamp.millisecondsSinceEpoch : 0,
           );
         }
       } else if (yuan == null) {
@@ -1131,10 +1174,27 @@ class IslandCoinLedger {
           : previous!['yuan'] as int;
       final requestedCoins = coins ?? (yuan != null ? 0 : availableCoins);
       final requestedYuan = (coins ?? 0) > 0 ? 0 : yuan ?? availableYuan;
-      final refundId =
-          entryId ?? '${movement['at']}:$requestedCoins:$requestedYuan';
-      final creditKey = '$key:refund:$refundId';
+      final refundId = _id(movement['refundId']);
+      final fallback = '${movement['at']}:$requestedCoins:$requestedYuan';
+      final creditKey = refundId != null
+          ? '$key:refund:refund_id:$refundId'
+          : '$key:refund:${entryId ?? fallback}';
       if (ledger.any((row) => row['entry'] == creditKey)) return;
+      // Each station has a separate refund cap. Attach a later identifier to
+      // an exact provisional refund before it can consume this cap twice.
+      if (movement['at'] is int && (movement['at'] as int) > 0) {
+        final provisional = '$key:refund:$fallback';
+        if (creditKey != provisional && ledger.any((r) => r['entry'] == provisional)) {
+          await txn.update('island_coin_entries', {'entry': creditKey},
+              where: 'fish=? AND entry=?', whereArgs: [fish, provisional]);
+          return;
+        }
+        if (creditKey == provisional && ledger.any((r) =>
+            r['kind'] == 'route_credit' && (r['entry'] as String).startsWith('$key:refund:') &&
+            r['stamp'] == stamp && r['coins'] == requestedCoins && r['yuan'] == requestedYuan)) {
+          return;
+        }
+      }
       // A partial refund can only reverse this receipt, not its neighbors.
       final credits = ledger.where(
         (row) =>
