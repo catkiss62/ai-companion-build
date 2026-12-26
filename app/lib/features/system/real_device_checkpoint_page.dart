@@ -270,7 +270,7 @@ class _RealDeviceCheckpointPageState extends State<RealDeviceCheckpointPage> {
                 Text('失败时怎么做', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 6),
                 const Text(
-                  '进入“真机测试前自检”保存报告。技术摘要不含聊天原文，完整诊断可能包含 JEV 判断时使用的聊天原话，请勿公开。',
+                  '进入“真机测试前自检”保存报告。完整诊断可能包含 JEV 判断时使用的聊天原话，请勿公开。',
                 ),
                 const SizedBox(height: 10),
                 SizedBox(

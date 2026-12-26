@@ -698,7 +698,7 @@ class _SystemPageState extends State<SystemPage> with WidgetsBindingObserver {
                 if (s?.accessibility == true &&
                     s?.accessibilityConnected != true)
                   const Text(
-                    '系统授权与实际连接是两件事；保存脱敏诊断可区分组件不匹配、进程重启或未连接。',
+                    '完整诊断能帮你区分已授权但未连接、组件不匹配和进程重启。',
                   ),
                 if ((s?.accessibilityLastReason ?? '').isNotEmpty)
                   Text(

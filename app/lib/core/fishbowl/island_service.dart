@@ -218,7 +218,8 @@ class IslandService {
   Future<Map<String, Object?>> diagnostics() async {
     final b = await _binding();
     if (b == null) return const {'bound': false};
-    final f = await store.profile(b['id'] as String, at: clock());
+    final at = clock();
+    final f = await store.profile(b['id'] as String, at: at);
     // Export the stored decision as it was. Opening a diagnostic report
     // must not run the history repair or alter the state under observation.
     final rows = await store.decisions(b['id'] as String);
@@ -313,6 +314,9 @@ class IslandService {
       'daily': await _dailyCounters(b['id'] as String),
       'lookChecks': await _lookChecks(b['id'] as String),
       'mediaQuotas': IslandStore.mediaDiagnostics(f),
+      'photoOrdersThisWeek': await _weeklyPhotoOrders(
+        b['id'] as String, b['nonce'] as String, at,
+      ),
       'photoReview': await photoReviewDiagnostics(
         b['id'] as String, b['nonce'] as String,
       ),

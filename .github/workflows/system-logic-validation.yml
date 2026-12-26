@@ -38,6 +38,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R17 source permissions, distinct reads, web pages, work reports and QQ participation
+        working-directory: app
+        run: >-
+          flutter test --no-pub --timeout 120s --reporter expanded
+          test/r17_*_test.dart
+          test/public_web_deepseek_appraiser_v04139_test.dart
+          test/layered_public_web_provider_v0349_test.dart
       - name: R16.5 island calendar, portable restore and weekly availability
         working-directory: app
         run: flutter test --no-pub --reporter expanded test/r165_island_calendar_test.dart test/fishbowl_spending_v597_test.dart

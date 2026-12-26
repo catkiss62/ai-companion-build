@@ -206,6 +206,113 @@ extension IslandPhotoReview on IslandService {
     return await sameRestoreBinding(fish, nonce) ? out : const [];
   }
 
+  // A frame is not an order. Count the exact slots used by the wallet,
+  // including unresolved requests without an official id. Do not export
+  // internal keys, image hashes or album text, or initiate synchronization.
+  Future<Map<String, Object?>> _weeklyPhotoOrders(
+    String fish, String nonce, DateTime at,
+  ) async {
+    final week = islandWeek(at);
+    final now = at.millisecondsSinceEpoch;
+    const phases = ['reserved', 'sending', 'unknown', 'making', 'done'];
+    try {
+      final db = await store.db;
+      return await db.transaction((txn) async {
+        final orders = await txn.rawQuery("""
+          SELECT ref,category,oid,phase FROM island_media_requests
+          WHERE fish=? AND week=? AND category IN ('photo','art')
+            AND phase IN ('reserved','sending','unknown','making','done')
+            AND NOT (phase='reserved' AND oid IS NULL AND reserved_until IS NOT NULL
+                     AND reserved_until<=?)
+          ORDER BY rowid DESC
+        """, [fish, week, now]);
+        final out = <String, Object?>{'weekOf': week};
+        final targets = <({
+          Map<String, Object?> order,
+          Map<String, Object?> detail,
+        })>[];
+        for (final kind in const ['photo', 'art']) {
+          final rows = orders.where((o) => o['category'] == kind).toList();
+          final details = <Map<String, Object?>>[];
+          out[kind] = {
+            'occupied': rows.length,
+            'byPhase': {for (final phase in phases)
+              phase: rows.where((o) => o['phase'] == phase).length},
+            'withoutOrderId': rows.where((o) => !_mediaId(o['oid'])).length,
+            'orders': details,
+            if (rows.length > 64) 'olderOmitted': rows.length - 64,
+          };
+          // Keep totals exhaustive even for custom limits in the thousands.
+          for (final row in rows.take(64)) {
+            final id = row['oid'];
+            final detail = <String, Object?>{
+              'phase': row['phase'], 'hasOrderId': _mediaId(id),
+              'deliveredFrames': null, 'review': null,
+            };
+            details.add(detail);
+            targets.add((order: row, detail: detail));
+          }
+        }
+        if (targets.isEmpty) return out;
+        final inbox = await txn.rawQuery("""
+          SELECT i.rid,i.oid,i.identity_hash,
+            (i.album!='' AND length(i.identity_hash)=64 AND NOT EXISTS (
+              SELECT 1 FROM island_album_veto v WHERE v.fish=i.fish
+                AND v.identity_hash=i.identity_hash)) AS delivered
+          FROM island_album_inbox i WHERE i.fish=? AND
+            (i.rid LIKE 'event:media:%' OR i.rid LIKE 'part:%' OR i.rid LIKE 'asked:%')
+        """, [fish]);
+        final tickets = await txn.rawQuery("""
+          SELECT r.ref,r.parent_ref,r.parent_oid,r.auto_plain,r.seen,r.attempts,r.due
+          FROM $_photoReviewTable r JOIN island_runtime g
+            ON g.fish=r.fish AND g.lineage=r.lineage
+          WHERE r.fish=? AND r.binding=?
+        """, [fish, _reviewBinding(fish, nonce)]);
+        for (final target in targets) {
+          final row = target.order, detail = target.detail;
+          final order = row['oid'];
+          if (_mediaId(order)) {
+            final root = 'event:media:$order';
+            final prefix = _imagePartPrefix(fish, root);
+            final frames = inbox.where((frame) {
+              final rid = frame['rid'], oid = frame['oid'], hash = frame['identity_hash'];
+              if (rid == root || rid == 'asked:$hash') return oid == order;
+              return (oid == '' || oid == order) && rid == '$prefix$hash';
+            }).toList();
+            // Null means there is no delivery record. A pending record
+            // with no completed frame is a known zero.
+            if (frames.isNotEmpty) {
+              detail['deliveredFrames'] = frames.where((f) => f['delivered'] == 1)
+                  .map((f) => f['identity_hash']).toSet().length;
+            }
+          }
+          final parent = tickets.where((r) => r['parent_ref'] == '' && r['ref'] == row['ref']).firstOrNull;
+          if (parent == null) continue;
+          final group = [parent, if (_mediaId(order)) ...tickets.where(
+              (r) => r['parent_ref'] == row['ref'] && r['parent_oid'] == order)];
+          final waiting = group.where((r) => r['seen'] == 0);
+          // An automatic attempt is a queue lease, not proof of a model
+          // charge. A manual read can complete a ticket with zero attempts.
+          detail['review'] = {
+            'automaticEnabled': row['category'] == 'art' || parent['auto_plain'] == 1,
+            'tickets': group.length,
+            'seen': group.length - waiting.length,
+            'automaticAttempts': group.fold<int>(0, (n, r) => n + (r['attempts'] as int)),
+            'notAttempted': waiting.where((r) => r['attempts'] == 0).length,
+            'inProgressOrRetry': waiting.where((r) => (r['attempts'] as int) > 0 &&
+                ((r['attempts'] as int) < 3 || (r['due'] as int) > now)).length,
+            'exhausted': waiting.where((r) => (r['attempts'] as int) >= 3 &&
+                (r['due'] as int) <= now).length,
+          };
+        }
+        return out;
+      });
+    } catch (_) {
+      // Missing support on an older store must not turn into a false zero.
+      return const {'status': 'unavailable'};
+    }
+  }
+
   Future<Map<String, Object?>> photoReviewDiagnostics(String fish, String nonce) async {
     try {
       final db = await store.db;

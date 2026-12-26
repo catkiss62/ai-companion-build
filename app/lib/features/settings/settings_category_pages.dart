@@ -2215,7 +2215,7 @@ class DiagnosticsDevelopmentSettingsPage extends StatelessWidget {
             _SettingsRouteCard(
               icon: Icons.health_and_safety_outlined,
               title: '快速自检与诊断报告',
-              subtitle: '查看权限、后台和存储，保存技术摘要或完整诊断',
+              subtitle: '查看权限、后台和存储，保存完整诊断',
               onTap: () => Navigator.of(context).pushNamed('/preflight'),
             ),
             _SettingsRouteCard(

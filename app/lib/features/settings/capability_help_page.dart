@@ -222,7 +222,7 @@ class CapabilityHelpPage extends StatelessWidget {
               ),
               _HelpParagraph(
                 '在悬浮聊天里翻看旧消息时，点「回到底部」可重新跟随最新回复。'
-                '若停止后仍长期显示执行中，先保存同一时刻的脱敏诊断报告，再重新打开 App。',
+                '若停止后仍长期显示执行中，先保存同一时刻的完整诊断报告，再重新打开 App。',
               ),
             ],
           ),
@@ -328,7 +328,7 @@ class CapabilityHelpPage extends StatelessWidget {
             title: '排查问题时提供什么',
             children: [
               _HelpParagraph(
-                '先记下发生时间和看到的提示。初查可用技术摘要，版本验收可用同一时段的完整诊断。'
+                '先记下发生时间和看到的提示。保存同一时段的完整诊断。报告可能包含聊天原文，分享前请检查内容。'
                 '涉及存档状态、记忆、游戏连续性或媒体引用时，再附同一时刻的完整备份。',
               ),
               _HelpParagraph(

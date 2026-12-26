@@ -62,15 +62,15 @@ class _PreflightDiagnosticsPageState extends State<PreflightDiagnosticsPage> {
     }
   }
 
-  Future<void> _export({bool technical = false}) async {
+  Future<void> _export() async {
     final current = snapshot;
     if (current == null || busy || current.report['quickOnly'] == true) return;
     setState(() {
       busy = true;
-      note = technical ? '正在生成技术摘要…' : '正在生成私人完整诊断…';
+      note = '正在生成私人完整诊断…';
     });
     try {
-      final saved = await service.export(current, technical: technical);
+      final saved = await service.export(current);
       if (!mounted) return;
       setState(() => note = saved ? '诊断文件已保存。' : '已取消保存。');
     } on PlatformException catch (e) {
@@ -106,7 +106,7 @@ class _PreflightDiagnosticsPageState extends State<PreflightDiagnosticsPage> {
         Text('真机测试前自检', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 6),
         Text(
-          '检查 Android、语音、后台和设备状态。技术摘要仅供初查，完整诊断可能含聊天原话，请私下保管。',
+          '检查 Android、语音、后台和设备状态。完整诊断可能含聊天原话，请私下保管。',
           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -168,17 +168,6 @@ class _PreflightDiagnosticsPageState extends State<PreflightDiagnosticsPage> {
                       onPressed: busy || current.report['quickOnly'] == true ? null : _export,
                       icon: const Icon(Icons.save_alt_rounded),
                       label: const Text('保存完整诊断（可能含对话）'),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text('技术摘要只含版本、检查状态和恢复阶段等信息，不含 JEV 上下文。'),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: busy || current.report['quickOnly'] == true
-                          ? null : () => _export(technical: true),
-                      icon: const Icon(Icons.privacy_tip_outlined),
-                      label: const Text('保存脱敏诊断报告（技术摘要）'),
                     ),
                   ),
                   const SizedBox(height: 4),

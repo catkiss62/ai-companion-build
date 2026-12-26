@@ -168,11 +168,45 @@ void main() {
       expect(api.downloads, 4);
       final rows = await db.query('island_photo_review_v1', where: 'seen>0');
       expect(rows.map((row) => row['identity_hash']).toSet(), hasLength(4));
+      final weekly = (await service.diagnostics())['photoOrdersThisWeek'] as Map;
+      final usage = weekly[kind] as Map;
+      expect(usage['occupied'], 1);
+      final orderDetail = (usage['orders'] as List).single as Map;
+      expect(orderDetail['hasOrderId'], isTrue);
+      expect(orderDetail['deliveredFrames'], 4);
+      expect(orderDetail['review']['seen'], 4);
+      expect(orderDetail['review']['automaticAttempts'], 4);
+      expect(api.downloads, 4);
+      for (final private in ['order_1', 'effect-1', 'al_000', 'part:', 'island-photo-', '水彩']) {
+        expect(jsonEncode(weekly), isNot(contains(private)));
+      }
       final counts = (await service.photoReviewDiagnostics('f1', binding))['byKind'] as List;
       expect((counts.single as Map)['orders'], 1);
       expect((counts.single as Map)['seen'], 4);
     });
   }
+
+  test('weekly export separates empty records, zero reviews and missing tickets without writes', () async {
+    await order('photo', 1);
+    await order('photo', 2, legacy: true);
+    await db.update('island_album_inbox', {'album': ''}, where: "oid='order_1'");
+    await db.delete('island_album_inbox', where: "oid='order_2'");
+    Future<List<Map>> tickets() => db.query('island_photo_review_v1');
+    final before = await tickets();
+    final weekly = (await service.diagnostics())['photoOrdersThisWeek'] as Map;
+    final items = weekly['photo']['orders'] as List;
+    final empty = items.singleWhere((d) => d['deliveredFrames'] == 0);
+    expect(empty['review']['seen'], 0);
+    expect(empty['review']['automaticAttempts'], 0);
+    expect(items.singleWhere((d) => d['deliveredFrames'] == null)['review'], isNull);
+    expect(weekly['art']['occupied'], 0);
+    expect(await tickets(), before);
+    expect(api.downloads, 0);
+    expect(vision.calls, isEmpty);
+    binding = 'changed';
+    final rebound = (await service.diagnostics())['photoOrdersThisWeek'] as Map;
+    expect((rebound['photo']['orders'] as List).every((d) => d['review'] == null), isTrue);
+  });
 
   test('chat evidence needs the same live message, order, account and image digest', () async {
     final album = await order('photo', 1);

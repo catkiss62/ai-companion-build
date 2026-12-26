@@ -217,6 +217,35 @@ void main() {
     expect(refunded['mediaLeft']['photo'], 5);
   });
 
+  test('weekly report counts holds by phase, omits stale leases and never prints identifiers', () async {
+    final f = IslandFixture();
+    await f.open();
+    final db = await f.store.db;
+    final now = f.now.millisecondsSinceEpoch;
+    for (final phase in ['reserved', 'sending', 'unknown', 'making', 'done', 'refunded']) {
+      await db.insert('island_media_requests', {
+        'fish': 'me', 'ref': 'private-ref-$phase', 'category': 'art',
+        'week': islandWeek(f.now), 'phase': phase, 'reserved_until': now + 60000,
+        if (phase == 'done' || phase == 'making') 'oid': 'private-order-$phase',
+      });
+    }
+    await db.insert('island_media_requests', {
+      'fish': 'me', 'ref': 'private-expired', 'category': 'art',
+      'week': islandWeek(f.now), 'phase': 'reserved', 'reserved_until': now,
+    });
+    final report = await f.service.diagnostics();
+    final weekly = report['photoOrdersThisWeek'] as Map;
+    final art = weekly['art'] as Map;
+    expect(art['occupied'], 5);
+    expect(art['occupied'], (report['mediaQuotas'] as Map)['art']['used']);
+    expect(art['byPhase'], {'reserved': 1, 'sending': 1, 'unknown': 1, 'making': 1, 'done': 1});
+    expect(art['withoutOrderId'], 3);
+    expect(jsonEncode(weekly), isNot(contains('private-')));
+    f.now = f.now.add(const Duration(days: 7));
+    final next = (await f.service.diagnostics())['photoOrdersThisWeek'] as Map;
+    expect(next['art']['occupied'], 0);
+  });
+
   test('Beijing order day excludes drafts, old deliveries and other fish', () async {
     final f = IslandFixture();
     await f.open();
