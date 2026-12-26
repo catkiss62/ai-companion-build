@@ -24,7 +24,10 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
 
-class GenieBenchmarkEngine(private val context: Context) : AutoCloseable {
+class GenieBenchmarkEngine(
+    private val context: Context,
+    private val pssKb: () -> Long = { Debug.getPss() },
+) : AutoCloseable {
     private val env = OrtEnvironment.getEnvironment()
     private var manifest: BenchmarkManifest? = null
     private var encoder: OrtSession? = null
@@ -258,32 +261,36 @@ class GenieBenchmarkEngine(private val context: Context) : AutoCloseable {
         checkCancelled(shouldCancel)
         val specs = (info.sharedTensors + case.tensors + targetTensors).associateBy { it.name }
         val fixtureStart = System.nanoTime()
-        val loadedInputs = specs.mapValuesTo(linkedMapOf()) { readTensor(root, it.value) }
-        if (prepared != null) {
-            loadedInputs["text_seq"] = OnnxTensor.createTensor(
-                env, LongBuffer.wrap(prepared.sequence), longArrayOf(1, prepared.sequence.size.toLong())
-            )
-            loadedInputs["text_bert"] = OnnxTensor.createTensor(
-                env, FloatBuffer.wrap(prepared.bert),
-                longArrayOf(prepared.sequence.size.toLong(), prepared.bertDim.toLong())
-            )
-        }
-        val fixtureLoadMs = elapsedMs(fixtureStart)
-        fun tensor(name: String): OnnxTensor = loadedInputs.getValue(name)
-        try {
+        InferenceResources().use { handles ->
+            val loadedInputs = linkedMapOf<String, OnnxTensor>()
+            for ((name, spec) in specs) {
+                if (prepared != null && (name == "text_seq" || name == "text_bert")) continue
+                loadedInputs[name] = handles.own(readTensor(root, spec))
+            }
+            if (prepared != null) {
+                loadedInputs["text_seq"] = handles.own(OnnxTensor.createTensor(
+                    env, LongBuffer.wrap(prepared.sequence), longArrayOf(1, prepared.sequence.size.toLong())
+                ))
+                loadedInputs["text_bert"] = handles.own(OnnxTensor.createTensor(
+                    env, FloatBuffer.wrap(prepared.bert),
+                    longArrayOf(prepared.sequence.size.toLong(), prepared.bertDim.toLong())
+                ))
+            }
+            val fixtureLoadMs = elapsedMs(fixtureStart)
+            fun tensor(name: String): OnnxTensor = loadedInputs.getValue(name)
             checkCancelled(shouldCancel)
             val encoderInputs = linkedMapOf<String, OnnxTensor>()
             info.encoderInputNames.forEach { encoderInputs[it] = tensor(it) }
             val encoderStart = System.nanoTime()
-            val encoderResult = encoder!!.run(encoderInputs)
+            val encoderResult = handles.own(encoder!!.run(encoderInputs))
             val encoderMs = elapsedMs(encoderStart)
             val firstInputs = linkedMapOf<String, OnnxTensor>()
             info.firstStageInputNames.forEachIndexed { index, name -> firstInputs[name] = encoderResult.get(index) as OnnxTensor }
             checkCancelled(shouldCancel)
             val firstStart = System.nanoTime()
-            var decoderResult = firstDecoder!!.run(firstInputs)
+            var decoderResult = handles.own(firstDecoder!!.run(firstInputs))
             val firstMs = elapsedMs(firstStart)
-            encoderResult.close()
+            handles.release(encoderResult)
 
             val autoregressiveStart = System.nanoTime()
             var loopIndex = 0
@@ -299,8 +306,8 @@ class GenieBenchmarkEngine(private val context: Context) : AutoCloseable {
                     val outputIndex = if (stageOutputsIncludeStopCondition && index >= 2) index + 1 else index
                     stageInputs[name] = decoderResult.get(outputIndex) as OnnxTensor
                 }
-                val next = stageDecoder!!.run(stageInputs)
-                decoderResult.close()
+                val next = handles.own(stageDecoder!!.run(stageInputs))
+                handles.release(decoderResult)
                 decoderResult = next
                 iterations += 1
                 if (tensorIsTrue(decoderResult.get(2))) break
@@ -318,11 +325,12 @@ class GenieBenchmarkEngine(private val context: Context) : AutoCloseable {
             } catch (_: NoGeneratedSemanticTokensException) {
                 throw NoGeneratedSemanticTokensException(iterations)
             } finally {
-                decoderResult.close()
+                handles.release(decoderResult)
             }
-            val semanticTensor = OnnxTensor.createTensor(
+            checkCancelled(shouldCancel)
+            val semanticTensor = handles.own(OnnxTensor.createTensor(
                 env, java.nio.LongBuffer.wrap(semantic), longArrayOf(1, 1, semantic.size.toLong())
-            )
+            ))
 
             checkCancelled(shouldCancel)
             val vocoderInputs = linkedMapOf<String, OnnxTensor>()
@@ -331,17 +339,18 @@ class GenieBenchmarkEngine(private val context: Context) : AutoCloseable {
             }
             val vocoderStart = System.nanoTime()
             val audioResult = try {
-                vocoder!!.run(vocoderInputs)
+                handles.own(vocoder!!.run(vocoderInputs))
             } finally {
-                semanticTensor.close()
+                handles.release(semanticTensor)
             }
             val vocoderMs = elapsedMs(vocoderStart)
 
+            checkCancelled(shouldCancel)
             val audioTensor = audioResult.get(0) as OnnxTensor
             val audioInfo = audioTensor.info as TensorInfo
             val audio = FloatArray(elementCount(audioInfo.shape))
             audioTensor.floatBuffer.get(audio)
-            audioResult.close()
+            handles.release(audioResult)
             check(audio.isNotEmpty() && audio.all { it.isFinite() }) { "VITS 输出了无效音频" }
 
             val total = encoderMs + firstMs + autoregressiveMs + vocoderMs
@@ -357,10 +366,8 @@ class GenieBenchmarkEngine(private val context: Context) : AutoCloseable {
                 if (seconds > 0.0) total / (seconds * 1000.0) else Double.POSITIVE_INFINITY,
                 elapsedMs(requestStartedNs), semantic.size, semantic.contentHashCode().toUInt().toString(16),
                 peak, rms, clippedPercent, case.playbackGainDb,
-                (Debug.getPss() / 1024L).toInt(), audio
+                (pssKb() / 1024L).toInt(), audio
             )
-        } finally {
-            loadedInputs.values.forEach { runCatching { it.close() } }
         }
     }
 

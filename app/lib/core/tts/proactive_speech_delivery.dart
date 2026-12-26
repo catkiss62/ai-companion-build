@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
+import '../ai/message_language_variant_service.dart';
+import '../models/chat_language_variant.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../models/chat_message.dart';
@@ -20,6 +22,20 @@ class ProactiveSpeechDelivery {
   static const lease = Duration(minutes: 2);
   String? _activeToken;
   BrainWorkFence? _activeFence;
+
+  // Automatic delivery reuses a verified translation, without starting a
+  // translation request in a background engine. Respect edits and restores.
+  Future<({String text, ChatLanguage language})> cachedReading(ChatMessage message) async {
+    final original = (text: message.content, language: ChatLanguage.chinese);
+    final language = ChatLanguage.tryParse(await db.getSetting('tts_language'));
+    if (language == null || language == ChatLanguage.chinese) return original;
+    final current = await db.messageById(message.id);
+    if (current == null || !current.hasSameTranslationSource(message)) return original;
+    final variant = current.languageVariants[language];
+    if (variant == null || variant.messageId != message.id ||
+        !MessageLanguageVariantDecoder.isPlausibleVariant(variant, language)) return original;
+    return (text: variant.content, language: language);
+  }
 
   static Future<bool> _headMatches(DatabaseExecutor sql, ChatMessage message) async {
     final latest = await sql.query('messages',

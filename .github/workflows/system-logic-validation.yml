@@ -46,6 +46,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R21 reading, multilingual replies, playback ownership and interruption
+        working-directory: app
+        run: >-
+          flutter test --no-pub --timeout 120s --reporter expanded
+          test/r21_*_test.dart test/tts_*_test.dart
+          test/immersive_stop_commit_v042104_test.dart test/immersive_message_language_variant_test.dart
+          test/message_language_variant_service_test.dart test/chat_language_variant_test.dart
+          test/small_form_presentation_test.dart test/reply_revision_ownership_test.dart
+          test/proactive_presentation_v042145_test.dart test/work_host_v042243_test.dart
+          test/r09_room_boundaries_test.dart test/speech_presentation_owner_v042121_test.dart
       - name: R20 island billing, background, photos, trips, meetings and notebook
         working-directory: app
         run: >-
@@ -571,3 +581,20 @@ jobs:
           path: app/build/model_dialogue_ui.png
           if-no-files-found: ignore
           retention-days: 7
+
+  voice-native:
+    if: contains(github.event.head_commit.message, '[voice native]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Test native speech cancellation, sampling, playback leases and export
+        working-directory: app/android
+        run: |
+          install -D -m 0644 ../tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle
+          chmod +x gradlew
+          ./gradlew -p ../tools/voice_export_tests testDebugUnitTest --stacktrace

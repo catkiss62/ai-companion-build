@@ -4,13 +4,19 @@ plugins {
 }
 val syncProductionSources = tasks.register<Sync>("syncProductionSources") {
     from("../../android/app/src/main/kotlin/com/aicompanion/localfirst") {
-        include("VoiceExportPcmTuning.kt", "VoiceExportOwnership.kt", "memory/BgeTokenizer.kt")
+        include("PlaybackSessionRegistry.kt", "VoiceExportPcmTuning.kt", "VoiceExportOwnership.kt", "memory/BgeTokenizer.kt")
+    }
+    from("../../android/app/src/main/kotlin/com/catkiss62/geniettsbenchmark") {
+        include("InferenceResources.kt", "TtsCheckpointPolicy.kt")
     }
     into(layout.buildDirectory.dir("generated/production-sources"))
 }
 val syncProductionTests = tasks.register<Sync>("syncProductionTests") {
     from("../../android/app/src/test/kotlin/com/aicompanion/localfirst") {
-        include("VoiceExportPcmTuningTest.kt", "VoiceExportOwnershipTest.kt", "memory/BgeTokenizerTest.kt")
+        include("R21PlaybackSessionTest.kt", "VoiceExportPcmTuningTest.kt", "VoiceExportOwnershipTest.kt", "memory/BgeTokenizerTest.kt")
+    }
+    from("../../android/app/src/test/kotlin/com/catkiss62/geniettsbenchmark") {
+        include("R21InferenceTest.kt")
     }
     into(layout.buildDirectory.dir("generated/production-tests"))
 }
@@ -25,7 +31,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
     sourceSets.getByName("main").java.srcDir(layout.buildDirectory.dir("generated/production-sources"))
     // Kotlin source discovery does not honor Java include filters on a shared
-    // directory. Sync the two original test files into their own source root.
+    // directory. Sync only the selected test files into their own source root.
     sourceSets.getByName("test").java.srcDir(layout.buildDirectory.dir("generated/production-tests"))
 }
 tasks.named("preBuild").configure { dependsOn(syncProductionSources, syncProductionTests) }

@@ -3,13 +3,23 @@ package com.aicompanion.localfirst
 import android.content.Context
 import android.os.Debug
 import android.os.Process
+import android.os.SystemClock
 import android.util.AtomicFile
-import org.json.JSONObject
+import com.catkiss62.geniettsbenchmark.TtsCheckpointPolicy
 import java.io.File
+import org.json.JSONObject
 
 /** A tiny cross-process crash breadcrumb. It never stores input text or filesystem paths. */
 object TtsProcessCheckpoint {
     private const val FILE_NAME = "genie_tts_process_checkpoint.json"
+
+    private data class Metrics(val pssKb: Long, val rssKb: Int, val threads: Int)
+
+    private val policy = TtsCheckpointPolicy(SystemClock::elapsedRealtime) {
+        Metrics(runCatching { Debug.getPss() }.getOrDefault(0L), currentRssKb(), currentThreadCount())
+    }
+
+    internal fun pssKb(): Long = policy.metrics().pssKb
 
     @Synchronized
     fun write(
@@ -40,6 +50,7 @@ object TtsProcessCheckpoint {
         referenceEchoScore: Double = 0.0,
     ) {
         runCatching {
+            val metrics = policy.metrics(failure = failure.isNotEmpty())
             val payload = JSONObject()
                 .put("at", System.currentTimeMillis())
                 .put("stage", DiagnosticRedaction.safeToken(stage, 96))
@@ -67,9 +78,9 @@ object TtsProcessCheckpoint {
                 .put("referenceEchoSuspected", referenceEchoSuspected)
                 .put("referenceEchoReason", DiagnosticRedaction.safeToken(referenceEchoReason, 64))
                 .put("referenceEchoScore", referenceEchoScore.coerceIn(-1.0, 1.0))
-                .put("pssKb", Debug.getPss())
-                .put("rssKb", currentRssKb())
-                .put("threads", currentThreadCount())
+                .put("pssKb", metrics.pssKb)
+                .put("rssKb", metrics.rssKb)
+                .put("threads", metrics.threads)
                 .toString()
                 .toByteArray(Charsets.UTF_8)
             val atomic = AtomicFile(File(context.noBackupFilesDir, FILE_NAME))

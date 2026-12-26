@@ -29,6 +29,7 @@ import '../somatic/somatic_engine.dart';
 import '../storage/secure_config.dart';
 import '../tts/tts_playback_queue.dart';
 import '../tts/tts_provider.dart';
+import '../tts/tts_queue_service.dart';
 import '../tts/tts_service.dart';
 import '../tts/tts_structured_stream_parser.dart';
 import 'immersive_message_language_variant_service.dart';
@@ -48,6 +49,7 @@ class ImmersiveRoomController extends ChangeNotifier {
     SecureConfig? secureConfig,
     MessageLanguageVariantGateway? languageVariantGateway,
     ImmersiveRoomRepository? roomRepository,
+    TtsQueueService? playbackService,
   })  : db = db ?? AppDatabase.instance,
         secureConfig = secureConfig ?? SecureConfig.instance {
     repository = roomRepository ?? ImmersiveRoomRepository(this.db);
@@ -72,7 +74,7 @@ class ImmersiveRoomController extends ChangeNotifier {
     ttsService = TtsService(db: this.db,
       qFormOverride: () async => (await _captureEntryForm()).qForm);
     ttsPlayback = TtsPlaybackQueue(
-      service: ttsService,
+      service: playbackService ?? ttsService,
       onStateChanged: (state) {
         ttsState = state;
         _safeNotify();
@@ -377,45 +379,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       messages = [...messages, assistant];
       art.committed(assistant);
       room = await repository.roomById(roomId);
-      _safeNotify();
-      var projectedAssistant = assistant;
-      final selectedLanguage =
-          ChatLanguage.tryParse(await db.getSetting('tts_language')) ??
-              ChatLanguage.chinese;
-      if (selectedLanguage != ChatLanguage.chinese) {
-        try {
-          projectedAssistant = await ensureLanguageVariant(
-            assistant,
-            selectedLanguage,
-          );
-        } catch (translationError) {
-          final translationNotice =
-              '外语版本生成失败，本次保留中文：$translationError';
-          notice = notice == null
-              ? translationNotice
-              : '${notice!}\n$translationNotice';
-        }
-      }
-      final speechLanguage = selectedLanguage == ChatLanguage.chinese ||
-              _hasPlausibleLanguageVariant(
-                projectedAssistant,
-                selectedLanguage,
-              )
-          ? selectedLanguage
-          : ChatLanguage.chinese;
-      if ((_streamSpeechIntent?.valid ?? false) && !_streamSpeechStarted &&
-          (await db.getSetting('tts_enabled')) != '0' &&
-          (await db.getSetting('auto_tts')) != '0') {
-        final emotion = await _ttsEmotionCueFor(assistant);
-        unawaited(ttsPlayback.playText(
-          projectedAssistant.contentFor(speechLanguage),
-          intent: _streamSpeechIntent,
-          manual: false,
-          ownerId: assistant.id,
-          emotion: emotion,
-          language: speechLanguage,
-        ));
-      }
+      await _presentCommittedReply(assistant);
       unawaited(_maybeRefreshRollingState(
         apiKey: apiKey,
         endpoint: endpoint,
@@ -852,7 +816,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       room = await repository.roomById(roomId);
       art.committed(assistant);
       _hint.replace('已确认截断回复；它现在会进入房间上下文与后续摘要。', temporary: true);
-      _safeNotify();
+      await _presentCommittedReply(assistant, confirmedDraft: draft);
       final endpoint = firstConnection.endpoint;
       final model = await FirstChannelModel.read(db);
       unawaited(_maybeRefreshRollingState(
@@ -860,13 +824,6 @@ class ImmersiveRoomController extends ChangeNotifier {
         endpoint: endpoint,
         model: model,
       ));
-      if ((await db.getSetting('tts_enabled')) != '0' &&
-          (await db.getSetting('auto_tts')) != '0') {
-        final language =
-            ChatLanguage.tryParse(await db.getSetting('tts_language')) ??
-                ChatLanguage.chinese;
-        unawaited(speakMessage(assistant, language: language));
-      }
     } on GenerationCancelledByUserException {
       // Stopping confirmation keeps the previously visible draft and user turn.
       error = null;
@@ -1013,6 +970,7 @@ class ImmersiveRoomController extends ChangeNotifier {
       messages = await repository.messagesForRoom(roomId);
       art.committed(assistant);
       room = await repository.roomById(roomId);
+      await _presentCommittedReply(assistant);
       unawaited(_maybeRefreshRollingState(
         apiKey: internalApiKey,
         endpoint: internalEndpoint,
@@ -1206,6 +1164,78 @@ class ImmersiveRoomController extends ChangeNotifier {
     );
   }
 
+  // Only a committed reply owns a bubble. Keep the live stream and its
+  // cancellation token instead of starting another read after the DB write.
+  Future<void> _presentCommittedReply(
+    ImmersiveMessage assistant, {
+    ImmersiveMessage? confirmedDraft,
+  }) async {
+    if (_disposed) return;
+    _streamingDraftVisible = false;
+    if (confirmedDraft != null) {
+      // Keeping a draft has no new generation stream of its own.
+      await _configureStreamingSpeech(ownerId: assistant.id);
+    }
+    final intent = _streamSpeechIntent;
+    if (_streamSpeechStarted && intent != null) {
+      ttsPlayback.bindCommittedOwner(intent, assistant.id);
+    }
+    _safeNotify();
+
+    // Rendering the selected translation is independent of autoplay.
+    var projectedAssistant = assistant;
+    final selectedLanguage =
+        ChatLanguage.tryParse(await db.getSetting('tts_language')) ??
+            ChatLanguage.chinese;
+    if (_disposed) return;
+    if (selectedLanguage != ChatLanguage.chinese) {
+      try {
+        final cached = confirmedDraft?.languageVariants[selectedLanguage];
+        if (confirmedDraft != null && cached != null &&
+            cached.messageId == confirmedDraft.id &&
+            cached.language == selectedLanguage &&
+            confirmedDraft.content.trim() == assistant.content &&
+            _hasPlausibleLanguageVariant(confirmedDraft, selectedLanguage)) {
+          // Only copy a completed preview of this exact retained draft.
+          // A regenerated reply always gets its own translation.
+          final retained = ChatLanguageVariant(
+            messageId: assistant.id, language: selectedLanguage,
+            content: cached.content, segments: cached.segments,
+          );
+          await repository.saveLanguageVariant(retained);
+          projectedAssistant = _projectVariant(assistant, retained);
+        } else {
+          projectedAssistant = await ensureLanguageVariant(
+            assistant, selectedLanguage,
+          );
+        }
+      } catch (translationError) {
+        final translationNotice =
+            '外语版本生成失败，本次保留中文：$translationError';
+        notice = notice == null
+            ? translationNotice
+            : '${notice!}\n$translationNotice';
+      }
+    }
+    if (_disposed || _streamSpeechStarted || intent == null || !intent.valid ||
+        (await db.getSetting('tts_enabled')) == '0' ||
+        (await db.getSetting('auto_tts')) == '0') return;
+    final speechLanguage = selectedLanguage == ChatLanguage.chinese ||
+            _hasPlausibleLanguageVariant(projectedAssistant, selectedLanguage)
+        ? selectedLanguage
+        : ChatLanguage.chinese;
+    final emotion = await _ttsEmotionCueFor(assistant);
+    if (_disposed || !intent.valid) return;
+    unawaited(ttsPlayback.playText(
+      projectedAssistant.contentFor(speechLanguage),
+      intent: intent,
+      manual: false,
+      ownerId: assistant.id,
+      emotion: emotion,
+      language: speechLanguage,
+    ));
+  }
+
   Future<ImmersiveMessage> ensureLanguageVariant(
     ImmersiveMessage message,
     ChatLanguage language,
@@ -1218,17 +1248,26 @@ class ImmersiveRoomController extends ChangeNotifier {
       message: message,
       language: language,
     );
-    final updated = message.copyWith(
+    return _projectVariant(message, variant);
+  }
+
+  ImmersiveMessage _projectVariant(
+    ImmersiveMessage message,
+    ChatLanguageVariant variant,
+  ) {
+    ImmersiveMessage withVariant(ImmersiveMessage source) => source.copyWith(
       languageVariants: <ChatLanguage, ChatLanguageVariant>{
-        ...message.languageVariants,
-        language: variant,
+        ...source.languageVariants,
+        variant.language: variant,
       },
     );
-    messages = messages
-        .map((item) => item.id == message.id ? updated : item)
-        .toList(growable: false);
-    _safeNotify();
-    return updated;
+    if (!_disposed) {
+      messages = messages.map((item) =>
+          item.id == message.id && item.content == message.content
+              ? withVariant(item) : item).toList(growable: false);
+      _safeNotify();
+    }
+    return withVariant(message);
   }
 
   bool _hasPlausibleLanguageVariant(

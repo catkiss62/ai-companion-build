@@ -43,6 +43,7 @@ object PlaybackSessionRegistry {
     @Synchronized fun validForTail(value: Long): Boolean = lease == value || lease == -1L
     @Synchronized fun matches(value: Long): Boolean = value == lease
     @Synchronized fun current(value: Long): Boolean = value == lease && phase != "idle"
+    @Synchronized fun activeSpeech(): Long? = lease.takeIf { it >= 0 && phase != "idle" }
     @Synchronized fun phase(value: Long, next: String) { if (value == lease) { phase = next; version++ } }
     @Synchronized fun ownsHost(hostId: String): Long? = if (host == hostId && phase != "idle") lease else null
     @Synchronized fun snapshot(): Map<String, Any> = mapOf("lease" to lease, "host" to host,

@@ -2649,12 +2649,17 @@ class ChatController extends ChangeNotifier {
       canStart: () => !_disposed && !generationActive && !analyzingImage &&
           canStart?.call() != false && !ttsState.running,
       play: () async {
+        final generation = ttsPlayback.generation;
+        final reading = await proactiveSpeech.cachedReading(message);
+        if (!await proactiveSpeech.canContinue(message) || _disposed ||
+            generation != ttsPlayback.generation || generationActive || analyzingImage ||
+            canStart?.call() == false || ttsState.running) return false;
         final intent = ttsPlayback.createIntent(ownerId: message.id,
           canContinue: () async => !_disposed && !generationActive && !analyzingImage &&
               await proactiveSpeech.canContinue(message),
           formForPlayback: message.formContext.isKnown ? message.formContext.form == 'q' : null);
         final visual = ChatVisualResolver.resolveEmotionKey(message.emotionKey);
-        await ttsPlayback.playText(message.content, intent: intent,
+        await ttsPlayback.playText(reading.text, intent: intent, language: reading.language,
           manual: true, ownerId: message.id, emotion: _ttsEmotionCue(message),
           leadIn: emotionSounds.play(visual, intent: intent).then<void>((_) {}));
         await ttsPlayback.waitUntilIdle();

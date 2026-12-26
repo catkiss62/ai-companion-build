@@ -15,6 +15,7 @@ import java.io.File
 
 /** Playback is scoped to the open recording dialog, independently of the renderer. */
 internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
+    private val appContext = context.applicationContext
     private val folder = File(context.filesDir, "singing/songs").canonicalFile
     private val channel = MethodChannel(messenger, "ai_companion/singing_playback")
     private var player: MediaPlayer? = null
@@ -52,6 +53,12 @@ internal class SingingPlayback(context: Context, messenger: BinaryMessenger) {
             focused = audio.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC,
                 AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             if (!focused) return
+        }
+        if (!album) {
+            // Only yield an active reading, never a QQ export or a newer lease.
+            PlaybackSessionRegistry.activeSpeech()?.let {
+                NativeTtsEngine.shared(appContext).stopPlayback(it)
+            }
         }
         current.start()
     }

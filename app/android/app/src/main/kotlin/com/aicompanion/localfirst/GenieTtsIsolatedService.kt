@@ -3,15 +3,17 @@ package com.aicompanion.localfirst
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
-import org.json.JSONArray
-import org.json.JSONObject
+import com.catkiss62.geniettsbenchmark.TtsCheckpointPolicy
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Owns all Genie/ORT objects in the private :genie_tts process. */
 class GenieTtsIsolatedService : Service() {
@@ -144,6 +146,7 @@ class GenieTtsIsolatedService : Service() {
                     voice = activeVoice,
                     shouldCancel = { requestGeneration != generation.get() },
                     onStage = { nextStage, metadata ->
+                        if (requestGeneration != generation.get()) throw CancellationException()
                         phoneCount = (metadata["phoneCount"] as? Number)?.toInt()
                             ?: phoneCount
                         phoneMin = (metadata["phoneMin"] as? Number)?.toLong()
@@ -180,24 +183,34 @@ class GenieTtsIsolatedService : Service() {
                             ?: referenceEchoScore
                         markStage(
                             nextStage,
-                            durable = nextStage.startsWith("prepare_frontend_") ||
-                                nextStage == "load_acoustic_models" ||
-                                nextStage.startsWith("infer_"),
+                            durable = TtsCheckpointPolicy.beforeNativeCall(nextStage),
                         )
                     },
                 )
-                if (requestGeneration != generation.get()) return@serialized ""
+                if (requestGeneration != generation.get()) {
+                    markStage("generation_cancelled")
+                    return@serialized ""
+                }
                 check(wav.size >= 44) { "Genie TTS returned invalid WAV data" }
                 val directory = File(cacheDir, "genie-tts-ipc").apply { mkdirs() }
                 directory.listFiles()?.filter { it.isFile && it.lastModified() < System.currentTimeMillis() - 3_600_000L }
                     ?.forEach { it.delete() }
                 val output = File(directory, "${UUID.randomUUID()}.wav")
                 output.outputStream().use { it.write(wav) }
+                if (requestGeneration != generation.get()) {
+                    output.delete()
+                    markStage("generation_cancelled")
+                    return@serialized ""
+                }
                 markStage("wav_ready", durable = true)
                 lastError = ""
                 lastErrorType = ""
                 output.absolutePath
             } catch (error: Throwable) {
+                if (requestGeneration != generation.get() && error is Exception) {
+                    markStage("generation_cancelled")
+                    return@serialized ""
+                }
                 lastError = error.message ?: error.javaClass.simpleName
                 lastErrorType = error.javaClass.simpleName
                 markStage("generate_failed", error.javaClass.simpleName, durable = true)
@@ -206,8 +219,9 @@ class GenieTtsIsolatedService : Service() {
         }
 
         override fun stop() {
+            // Binder must not collect memory statistics, wait for disk or
+            // overwrite the next request's worker-owned diagnostic fields.
             generation.incrementAndGet()
-            markStage("generation_cancelled")
         }
 
         override fun releaseRuntime() = serialized {
@@ -271,6 +285,7 @@ class GenieTtsIsolatedService : Service() {
 
     private fun markStage(next: String, failure: String = "", durable: Boolean = false) {
         stage = next
+        if (!TtsCheckpointPolicy.persist(durable, failure)) return
         TtsProcessCheckpoint.write(
             applicationContext,
             stage = next,

@@ -154,16 +154,33 @@ class MessageLanguageVariantDecoder {
     return List<ChatSegment>.unmodifiable(translated);
   }
 
+  static final _kana = RegExp(r'[ぁ-ゖァ-ヺｦ-ﾟ]');
+  static final _han = RegExp(r'[\u3400-\u9fff]');
+  static final _otherScript = RegExp(r'[\u0400-\u052f\u0600-\u06ff\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]');
+  static final _latinSentence = RegExp(r"[a-zA-Z]{2,}(?:[\s,.'’!?-]+[a-zA-Z]+){2,}");
+  static final _chineseProse = RegExp(r'我们|你们|他们|她们|这个|那个|怎么|什么|还没|已经|说了|这里|那里|知道了|我在|的是|[吗呢吧啦着过这说么让给还听谁没为]$');
+
   static bool isPlausibleText(String text, ChatLanguage target) {
-    if (target != ChatLanguage.english) return true;
-    return !RegExp(r'[\u3040-\u30ff\u3400-\u9fff]').hasMatch(text);
+    if (text.trim().isEmpty) return false;
+    if (target == ChatLanguage.chinese) return true;
+    if (target == ChatLanguage.english) {
+      return !_otherScript.hasMatch(text) &&
+          !RegExp(r'[\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f]').hasMatch(text);
+    }
+    // Short kanji-only replies, proper names and numbers can be Japanese.
+    if (_kana.hasMatch(text)) return true;
+    if (_otherScript.hasMatch(text) || _latinSentence.hasMatch(text)) return false;
+    final han = _han.allMatches(text).take(7).map((m) => m[0]!).join();
+    return han.length < 7 && !_chineseProse.hasMatch(han);
   }
 
   static bool isPlausibleVariant(
     ChatLanguageVariant variant,
     ChatLanguage target,
   ) =>
+      variant.language == target &&
       variant.segments.isNotEmpty &&
+      isPlausibleText(variant.content, target) &&
       variant.segments.every((item) => isPlausibleText(item.text, target));
 }
 

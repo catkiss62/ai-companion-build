@@ -699,7 +699,7 @@ class _VoiceEmotionSettingsPageState
       final result = await action();
       // The action itself supplies the result. A second status call queues
       // behind the native worker and can make a successful import seem hung.
-      _ttsAutoAffinity = _ttsStatus?.autoAffinityEnabled ?? _ttsAutoAffinity;
+      // Preview and resource-only status never change the saved preference.
       _lastResolvedVoice =
           await _db.getSetting('last_tts_resolved_voice') ?? '';
       if (mounted) setState(() => _status = result);
@@ -1029,9 +1029,12 @@ class _VoiceEmotionSettingsPageState
                                         text,
                                         language: language,
                                       );
+                                      if (!ok && await _tts.isSilentOrVibrate()) {
+                                        return '手机处于静音或振动模式，切换到响铃后再试听。';
+                                      }
                                       return ok
                                           ? '${language.label}测试语音已提交播放。'
-                                          : '${language.label}测试语音生成失败；请导出诊断报告。';
+                                          : '${language.label}测试语音未播放，可重试或查看诊断报告。';
                                     },
                                   ),
                           icon: const Icon(Icons.volume_up_outlined),

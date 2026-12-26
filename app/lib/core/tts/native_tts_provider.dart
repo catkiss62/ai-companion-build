@@ -22,6 +22,8 @@ class NativeTtsProvider implements TtsProvider {
   }
   Future<Map<Object?, Object?>> playbackSnapshot() async =>
       await _channel.invokeMapMethod<Object?, Object?>('playbackSnapshot') ?? const {};
+  Future<bool> isSilentOrVibrate() async =>
+      await _channel.invokeMethod<bool>('isSilentOrVibrate') == true;
   Map<String, Object?> _arguments(Object? value) => {
     if (value is Map) ...value.cast<String, Object?>(),
     if (playbackLease != null) 'lease': playbackLease,

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:ai_companion_localfirst/core/models/chat_language_variant.dart';
+import 'package:ai_companion_localfirst/core/models/chat_segment.dart';
 import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -72,6 +74,28 @@ void main() {
   List<MethodCall> generated() => calls.where((c)=>c.method=='generate').toList();
   List<MethodCall> enqueued() => calls.where((c)=>c.method=='enqueueAudio').toList();
 
+  test('R21 proactive opening reuses a matching stored language without requesting one', () async {
+    final chat = controller();
+    addTearDown(chat.dispose);
+    final source = message('A', 1000, proactive: true);
+    await db.insertMessage(source);
+    chat.messages = await db.recentMessages();
+    await db.setSetting('tts_language', 'en');
+    final delivery = ProactiveSpeechDelivery(db);
+    expect((await delivery.cachedReading(source)).language, ChatLanguage.chinese);
+    const variant = ChatLanguageVariant(
+      messageId: 'A', language: ChatLanguage.english, content: '“Wait here.”',
+      segments: [ChatSegment(kind: ChatSegmentKind.dialogue, text: 'Wait here.')],
+    );
+    await db.upsertMessageLanguageVariant(variant, source: source,
+        fence: (await db.captureBrainWorkFence())!);
+    expect((await delivery.cachedReading(source.copyWith(content: '另一个版本'))).language,
+        ChatLanguage.chinese);
+    await chat.onChatOpened();
+    expect(generated(), isNotEmpty);
+    expect(generated().every((call) => (call.arguments as Map)['language'] == 'en'), isTrue);
+    expect(await db.getSetting(ProactiveSpeechDelivery.spokenKey), 'A');
+  });
   test('real chat-open entry never searches past later user or ordinary answer for proactive A',() async {
     final chat=controller(); addTearDown(chat.dispose);
     await db.insertMessage(message('A',1000,proactive:true));

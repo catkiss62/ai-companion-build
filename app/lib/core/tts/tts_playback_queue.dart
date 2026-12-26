@@ -66,6 +66,17 @@ class TtsPlaybackQueue {
   int _generation = 0;
   int get generation => _generation;
   PlaybackIntent? _intent;
+  /// A streamed draft can receive its persisted message ID while its audio
+  /// is still draining. Do not move another utterance's controls with it.
+  void bindCommittedOwner(PlaybackIntent intent, String ownerId) {
+    final session = _session;
+    if (session == null || !identical(session.intent, intent) ||
+        !_isActive(session) || session.idle.isCompleted ||
+        ownerId.isEmpty || session.ownerId == ownerId) return;
+    session.ownerId = ownerId;
+    _notify();
+  }
+
   PlaybackIntent createIntent({bool? formForPlayback, String? ownerId,
       Future<bool> Function()? canContinue}) {
     final stopped = _invalidateAndStop();
@@ -163,6 +174,9 @@ class TtsPlaybackQueue {
     }
     _streaming = false;
     session.closed = true;
+    // An open stream whose every ready entry was empty hasn't started a
+    // pump yet. Consume these entries even when endStream arrives much later.
+    if (session.ready.isNotEmpty) _startPlaybackPump(session);
     session.signalReadyEntry();
     _maybeComplete(session);
   }
@@ -237,6 +251,11 @@ class TtsPlaybackQueue {
   Future<void> waitUntilIdle() => _session?.idle.future ?? Future<void>.value();
 
   bool get playedAny => (_session?.completedPlaybackCount ?? 0) > 0;
+  bool get playedAll {
+    final session = _session;
+    return session != null && session.idle.isCompleted && session.total > 0 &&
+        session.completedPlaybackCount == session.total;
+  }
 
   Future<void> stop() async {
     await _invalidateAndStop();
@@ -254,6 +273,7 @@ class TtsPlaybackQueue {
     final old = _session;
     _session = null;
     _current = '';
+    old?.signalReadyEntry();
     if (old != null && !old.idle.isCompleted) old.idle.complete();
     _notify();
     try {
@@ -361,6 +381,7 @@ class TtsPlaybackQueue {
           session.rawWorkerActive = true;
           unawaited(_drainRawQueue(session, manual: manual));
         }
+        session.signalReadyEntry();
         _maybeComplete(session);
         _notify();
       }
@@ -445,6 +466,7 @@ class TtsPlaybackQueue {
 
   Future<void> _drainPlayback(_A2Session session) async {
     var streamStarted = false;
+    var submitted = 0;
     try {
       while (_isActive(session)) {
         while (_isActive(session) &&
@@ -477,11 +499,12 @@ class TtsPlaybackQueue {
             await session.service.enqueuePlayback(audio,
               speedMultiplier: voice == TtsVoiceMode.gentle ? 1.2 : 1.0);
           }
+          if (!_isActive(session)) return;
+          submitted++;
           if (!session.audiblePlaybackStarted) {
             session.audiblePlaybackStarted = true;
             _notify();
           }
-          if (!_isActive(session)) return;
         }
         if (!_isActive(session)) return;
         final allSubmitted = session.closed &&
@@ -492,17 +515,16 @@ class TtsPlaybackQueue {
         if (allSubmitted) {
           if (streamStarted) {
             await session.service.finishPlayback();
-            if (_isActive(session)) session.completedPlaybackCount = session.nextToPlay;
+            if (_isActive(session)) session.completedPlaybackCount = submitted;
           }
           break;
         }
         await session.waitForReadyEntry();
       }
     } catch (_) {
-      // One failed native stream is optional and must not poison chat.
-      try {
-        if (_isActive(session)) await session.service.stop();
-      } catch (_) {}
+      // Reject the whole stream. A prefilled suffix must neither wait forever
+      // nor open another track when a late synthesis callback arrives.
+      if (_isActive(session)) await _invalidateAndStop();
     } finally {
       if (_isActive(session)) {
         session.playbackActive = false;
@@ -568,7 +590,7 @@ class _A2Session {
   final PlaybackIntent intent;
   final int token;
   final bool manual;
-  final String? ownerId;
+  String? ownerId;
   final TtsEmotionCue? emotion;
   final Future<void>? leadIn;
   final ChatLanguage language;

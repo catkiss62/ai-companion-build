@@ -53,6 +53,7 @@ class NativeTtsBridge(
                         result.error("preview_busy", "请先结束当前语音", null)
                     } else result.success(engine.claimPlayback(hostId, message))
                 }
+                "isSilentOrVibrate" -> result.success(engine.isSilentOrVibrate())
                 "playbackSnapshot" -> result.success(engine.playbackSnapshot())
                 "claimVoiceExport" -> result.success(engine.claimVoiceExport(hostId))
                 "generateVoiceExport" -> {

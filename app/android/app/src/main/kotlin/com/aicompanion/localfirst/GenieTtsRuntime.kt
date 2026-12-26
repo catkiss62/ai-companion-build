@@ -21,7 +21,7 @@ import kotlin.math.roundToInt
 
 /** Production adapter around the verified Genie core with the Jiuhu V2Pro voice. */
 class GenieTtsRuntime(private val context: Context) : AutoCloseable {
-    private val engine = GenieBenchmarkEngine(context)
+    private val engine = GenieBenchmarkEngine(context, TtsProcessCheckpoint::pssKb)
     private val referenceEchoGuard = ReferenceAudioEchoGuard(context)
     private var root: File? = null
     private var modelLoad = ModelLoadInfo(false, 0L)

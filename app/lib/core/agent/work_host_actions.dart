@@ -299,6 +299,7 @@ class WorkHostActions {
             : await TtsService(db: db).speak(
                 text as String,
                 manual: true,
+                requireComplete: true,
                 ownerId: 'work-$order',
                 canContinue: () async =>
                     !token.isCancelled && await db.brainWorkAllowed(),

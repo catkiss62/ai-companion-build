@@ -119,11 +119,14 @@ class _RealDeviceCheckpointPageState extends State<RealDeviceCheckpointPage> {
       // preview() intentionally bypasses the user's automatic-TTS switch while
       // still applying the exact same pronunciation replacements and engine.
       final ok = await tts.preview(_ttsProbeText);
+      final muted = !ok && await tts.isSilentOrVibrate();
       if (!mounted) return;
       setState(() {
         note = ok
             ? '测试语音已提交播放。请确认 token/DeepSeek 轻音、首句等待和是否有爆音/断句异常。'
-            : '测试语音未能播放。请先运行深度自检，再导出诊断报告。';
+            : muted
+                ? '手机处于静音或振动模式，切换到响铃后再试听。'
+                : '测试语音未能播放。请先运行深度自检，再导出诊断报告。';
       });
     } catch (e) {
       if (!mounted) return;

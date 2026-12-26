@@ -27,15 +27,41 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
   final TtsTextProcessor processor;
   final Future<bool> Function()? qFormOverride;
   bool? _appliedAutoAffinity;
+  // A service is shared by several queues, and a fresh service can be opened
+  // for manual preview. Diagnostics belong to the latest playback request.
+  static final _latestClaim = Expando<Object>();
+  Object? _claim;
+  bool _failed = false;
+
+  Future<bool> isSilentOrVibrate() async {
+    final native = provider;
+    if (native is! NativeTtsProvider) return false;
+    try {
+      return await native.isSilentOrVibrate();
+    } catch (_) {
+      // Older bridges still have a mandatory check at beginAudioStream.
+      return false;
+    }
+  }
   @override
   int? get playbackLease => provider is NativeTtsProvider ? (provider as NativeTtsProvider).playbackLease : null;
   @override
   Future<TtsQueueService> openPlaybackSession({bool? qForm, String? ownerId}) async {
-    final owned = provider is NativeTtsProvider ? await (provider as NativeTtsProvider).claimPlayback(ownerId: ownerId) : provider;
+    final claim = Object();
+    _latestClaim[db] = claim;
+    TtsProvider? owned;
     try {
+      owned = provider is NativeTtsProvider ? await (provider as NativeTtsProvider).claimPlayback(ownerId: ownerId) : provider;
       final frozen = qForm ?? (qFormOverride != null ? await qFormOverride!() : (await PlayfulFormStore(db).load()).qForm);
-      return TtsService(db: db, provider: owned, processor: processor, qFormOverride: () async => frozen);
-    } catch (_) { await owned.stop(); rethrow; }
+      return TtsService(db: db, provider: owned, processor: processor, qFormOverride: () async => frozen)
+        .._claim = claim;
+    } catch (error) {
+      await _recordError(error.toString(), claim: claim);
+      if (owned is NativeTtsProvider || identical(_latestClaim[db], claim)) {
+        await owned?.stop();
+      }
+      rethrow;
+    }
   }
 
 
@@ -54,6 +80,7 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
       emotionKey: emotion?.key ?? '',
       confidence: emotion?.confidence ?? 0,
     );
+    if (!identical(_claim, _latestClaim[db])) return resolved;
     try {
       await db.setSetting(
         'last_tts_resolved_voice',
@@ -82,7 +109,7 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
   }
 
   Future<TtsStatus> setAutoAffinity(bool enabled) async {
-    await provider.stop();
+    await stop();
     final status = await provider.configureAutoAffinity(enabled);
     if (status.autoAffinityEnabled != enabled) {
       throw StateError('TTS 推理配置切换失败');
@@ -227,6 +254,7 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
   }) async {
     if ((await db.getSetting('tts_enabled')) == '0') return null;
     if (!manual && (await db.getSetting('auto_tts')) == '0') return null;
+    if (await isSilentOrVibrate()) return null;
 
     try {
       final status = await provider.status();
@@ -285,8 +313,10 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
         voice: voice,
         segmentIndex: segmentIndex,
       );
-      if (audio == null || audio.isEmpty) return null;
-      await _recordError('');
+      if (audio == null || audio.isEmpty) {
+        await _recordError('语音合成未返回音频');
+        return null;
+      }
       return audio;
     } catch (e) {
       await _recordError(e.toString());
@@ -294,8 +324,18 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
     }
   }
 
+  Future<void> _playbackStep(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (error) {
+      // The ringer may change between synthesis and playback.
+      if (!await isSilentOrVibrate()) await _recordError(error.toString());
+      rethrow;
+    }
+  }
+
   @override
-  Future<void> beginPlayback() => provider.beginAudioStream();
+  Future<void> beginPlayback() => _playbackStep(provider.beginAudioStream);
 
   @override
   Future<void> enqueuePlayback(
@@ -303,14 +343,18 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
     double speedMultiplier = 1.0,
   }) async {
     if (wavBytes.isEmpty) return;
-    await provider.enqueueAudio(
+    await _playbackStep(() => provider.enqueueAudio(
       wavBytes,
       speedMultiplier: speedMultiplier,
-    );
+    ));
   }
 
   @override
-  Future<void> finishPlayback() => provider.finishAudioStream();
+  Future<void> finishPlayback() async {
+    await _playbackStep(provider.finishAudioStream);
+    // Completing one of several chunks does not clear another chunk's error.
+    if (!_failed) await _recordError('');
+  }
 
   @override
   Future<void> enqueuePresented(Uint8List wavBytes, {required double speedMultiplier,
@@ -318,8 +362,8 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
     required String language}) async {
     final native = provider;
     if (native is NativeTtsProvider) {
-      await native.enqueuePresentedAudio(wavBytes, speedMultiplier: speedMultiplier,
-        textStart: textStart, textLength: textLength, fingerprint: fingerprint, language: language);
+      await _playbackStep(() => native.enqueuePresentedAudio(wavBytes, speedMultiplier: speedMultiplier,
+        textStart: textStart, textLength: textLength, fingerprint: fingerprint, language: language));
     } else {
       await enqueuePlayback(wavBytes, speedMultiplier: speedMultiplier);
     }
@@ -330,6 +374,7 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
   Future<bool> speak(
     String visibleText, {
     bool manual = false,
+    bool requireComplete = false,
     Future<void>? leadIn,
     TtsEmotionCue? emotion,
     String? ownerId,
@@ -339,9 +384,11 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
     Future<bool> Function()? canContinue,
   }) async {
     final queue = TtsPlaybackQueue(service: this);
+    PlaybackIntent? requested;
     try {
       final intent = queue.createIntent(formForPlayback: formForPlayback, ownerId: ownerId,
           canContinue: canContinue);
+      requested = intent;
       final preparedLeadIn = leadInFactory?.call(intent) ?? leadIn;
       await queue.playText(
         visibleText,
@@ -354,9 +401,17 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
         language: language,
       );
       await queue.waitUntilIdle();
-      return intent.valid && queue.playedAny;
+      return intent.valid && (requireComplete ? queue.playedAll : queue.playedAny);
     } catch (e) {
-      await _recordError(e.toString());
+      if (requested != null && requested.valid) {
+        try {
+          final owned = await requested.service;
+          if (owned is TtsService) await owned._recordError(e.toString());
+        } catch (_) {
+          // Claim errors were already handled in openPlaybackSession.
+        }
+      }
+      await queue.stop();
       return false;
     }
   }
@@ -367,10 +422,29 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
   }) async =>
       speak(visibleText, manual: true, language: language);
 
-  Future<void> _recordError(String value) async {
+  Future<void> _recordError(String value, {Object? claim}) async {
+    final owner = claim ?? _claim;
+    bool current() => identical(owner, _latestClaim[db]);
+    if (!current() || value.contains('stale_playback_owner') ||
+        value.contains('playback_superseded')) return;
+    if (value.isNotEmpty) _failed = true;
     final text = value.length <= 320 ? value : value.substring(0, 320);
     try {
-      await db.setSetting('last_tts_error', text);
+      final native = provider;
+      if (native is NativeTtsProvider && playbackLease != null) {
+        final lease = (await native.playbackSnapshot())['lease'];
+        if (lease != null && lease != playbackLease) return;
+      }
+      final sql = await db.database;
+      await sql.transaction((txn) async {
+        if (!current()) return;
+        if (text.isEmpty) {
+          await txn.rawUpdate("UPDATE settings SET value='' WHERE key='last_tts_error' AND value<>''");
+        } else {
+          await txn.rawInsert('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
+              ['last_tts_error', text]);
+        }
+      });
     } catch (_) {
       // Voice diagnostics are best-effort. A SQLite/settings error here must
       // never turn optional speech into a chat/proactive failure.
@@ -378,7 +452,10 @@ class TtsService implements TtsQueueService, TtsSessionFactory, TtsPlaybackLease
   }
 
   @override
-  Future<void> stop() => provider.stop();
+  Future<void> stop() {
+    if (_claim == null || identical(_claim, _latestClaim[db])) _latestClaim[db] = null;
+    return provider.stop();
+  }
   Future<void> pause() => provider.pause();
   Future<void> resume() => provider.resume();
   Future<void> setSpeed(double value) => provider.setSpeed(value);

@@ -149,6 +149,8 @@ class NativeTtsEngine private constructor(context: Context) {
         }
     }
 
+    fun isSilentOrVibrate(): Boolean = SystemAudioPolicy.isSilentOrVibrate(appContext)
+
     fun generationToken(): Long = synchronized(this) { speechGeneration }
 
     fun generate(
@@ -171,6 +173,7 @@ class NativeTtsEngine private constructor(context: Context) {
                 speed = speed,
             )
         } catch (error: Throwable) {
+            if (generation != generationToken() && error is Exception) return null
             val checkpoint = TtsProcessCheckpoint.read(appContext)
             RuntimeDiagnosticStore.record(
                 appContext,

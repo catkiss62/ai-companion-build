@@ -7,6 +7,8 @@ import 'tts_text_processor.dart';
 class TtsStructuredStreamParser {
   final StringBuffer _buffer = StringBuffer();
   TtsSpeechRole? _role;
+  static const _quotes = {'「': '」', '“': '”', '"': '"', '『': '』'};
+  final _closing = <String>[];
 
   List<TtsPreparedUnit> add(String delta) {
     if (delta.isEmpty) return const <TtsPreparedUnit>[];
@@ -16,8 +18,10 @@ class TtsStructuredStreamParser {
       if (character == '\r') continue;
       if (_role == null) {
         if (character.trim().isEmpty) continue;
-        if (_isDialogueOpen(character)) {
+        final end = _quotes[character];
+        if (end != null) {
           _role = TtsSpeechRole.dialogue;
+          _closing.add(end);
           continue;
         }
         _role = TtsSpeechRole.narration;
@@ -28,9 +32,19 @@ class TtsStructuredStreamParser {
         _emit(ready);
         continue;
       }
-      if ((_role == TtsSpeechRole.dialogue && _isDialogueClose(character)) ||
-          (_role == TtsSpeechRole.narration &&
-              _isNarrationClose(character))) {
+      if (_role == TtsSpeechRole.dialogue) {
+        // Preserve inner quotes across chunks and sentence breaks.
+        if (_closing.last == character) {
+          _closing.removeLast();
+          if (_closing.isEmpty) {
+            _emit(ready);
+            continue;
+          }
+        } else {
+          final end = _quotes[character];
+          if (end != null) _closing.add(end);
+        }
+      } else if (_isNarrationClose(character)) {
         _emit(ready);
         continue;
       }
@@ -48,6 +62,7 @@ class TtsStructuredStreamParser {
 
   void reset() {
     _buffer.clear();
+    _closing.clear();
     _role = null;
   }
 
@@ -58,17 +73,14 @@ class TtsStructuredStreamParser {
     if (text.isNotEmpty && role != null) {
       target.add(TtsPreparedUnit(text: text, role: role));
     }
-    if (!keepRole) _role = null;
+    if (!keepRole) {
+      _role = null;
+      _closing.clear();
+    }
   }
 
   static bool _isSentenceBoundary(String value) =>
       const <String>{'。', '！', '？', '!', '?', '；', ';'}.contains(value);
-
-  static bool _isDialogueOpen(String value) =>
-      const <String>{'「', '“', '"'}.contains(value);
-
-  static bool _isDialogueClose(String value) =>
-      const <String>{'」', '”', '"'}.contains(value);
 
   static bool _isNarrationOpen(String value) =>
       const <String>{'（', '('}.contains(value);

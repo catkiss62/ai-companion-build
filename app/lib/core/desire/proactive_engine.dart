@@ -3016,20 +3016,25 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       // user-selected policy.
       final visual = ChatVisualResolver.resolveEmotionKey(message.emotionKey);
       final speechDelivery = ProactiveSpeechDelivery(db);
-      unawaited(speechDelivery.deliver(message, play: () => tts.speak(
-        text,
-        manual: true,
-        leadInFactory: (intent) => emotionSounds.play(visual, intent: intent).then<void>((_) {}),
-        formForPlayback: message.formContext.isKnown ? message.formContext.form == 'q' : null,
-        emotion: TtsEmotionCue(
-          key: message.emotionKey,
-          label: message.emotionLabel,
-          confidence: message.emotionConfidence,
-          source: message.emotionSource,
-        ),
-        ownerId: message.id,
-        canContinue: () => speechDelivery.canContinue(message),
-      )));
+      unawaited(speechDelivery.deliver(message, play: () async {
+        final reading = await speechDelivery.cachedReading(message);
+        if (!await speechDelivery.canContinue(message)) return false;
+        return tts.speak(
+          reading.text,
+          language: reading.language,
+          manual: true,
+          leadInFactory: (intent) => emotionSounds.play(visual, intent: intent).then<void>((_) {}),
+          formForPlayback: message.formContext.isKnown ? message.formContext.form == 'q' : null,
+          emotion: TtsEmotionCue(
+            key: message.emotionKey,
+            label: message.emotionLabel,
+            confidence: message.emotionConfidence,
+            source: message.emotionSource,
+          ),
+          ownerId: message.id,
+          canContinue: () => speechDelivery.canContinue(message),
+        );
+      }));
     }
     return ProactiveDecision(
       sent: true,
