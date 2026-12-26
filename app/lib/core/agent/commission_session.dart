@@ -166,7 +166,7 @@ class CommissionSession {
           final cached = WorkQuiz.restoredResult(last['quizResult'] as Map,effectiveGoal,order);
           final missingResultPhoto = cached['display'] == '已取得网页结果' &&
               WorkQuiz.photosAllowed(effectiveGoal, finalResult:true) && cached['screenshot'] == null;
-          if (!missingResultPhoto && (!WorkQuiz.forUser(effectiveGoal) || cached['forUser'] == true)) {
+          if (!missingResultPhoto && WorkQuiz.reusable(cached, effectiveGoal)) {
             quizResult = cached;
           }
         }
@@ -686,6 +686,18 @@ class CommissionSession {
       }
       if (report['end'] == 'budget') reportStep('已到调研上限，整理已有依据与缺口');
       if (report['end'] == 'evidence_incomplete') reportStep('部分依据未核实，整理已有资料');
+      // A partial report is still useful, but must not trigger a completion
+      // chime. Use the same decision for the response and the durable turn.
+      final missing = (report['tasks'] as List? ?? const []).whereType<Map>()
+          .where((t) => t['end'] != 'planner_finished')
+          .map((t) => '${t['task']}（${t['reason'] ?? '交付或资料仍待核实'}）').join('；');
+      final pending = missing.isNotEmpty ? missing : switch (report['end']) {
+        'evidence_incomplete' => '本轮所需资料尚未核实',
+        'delivery_incomplete' => '委托的交付物尚未核实',
+        'budget' => '已达到调研上限，尚未确认完成',
+        _ => '',
+      };
+      final partial = pending.isNotEmpty;
       onPhase?.call(CommissionPhase.composing);
       reportStep('正在整理结果');
       final messages = <Map<String, Object?>>[
@@ -695,6 +707,7 @@ class CommissionSession {
         ...catalog,
         if (report['end'] == 'evidence_incomplete')
           {'role': 'user', 'content': '逐项标明本轮已读及未取得的依据。旧资料只能作为历史信息，README 未涉及的问题请说明仍待核实。'},
+        if (partial) {'role':'user','content':'本轮还有未完成的部分。$pending。请交付已有进展，不要声称全部完成。'},
         if (report.containsKey('tasks')) {'role':'user','content':'按各项任务的独立回执分别作答。附件部分只采用该项得到的结论，联网部分只按该项已核实结果说明。'},
         {'role': 'user', 'content': '本次调研数据：${jsonEncode(report)}'},
         {'role': 'user', 'content': report['delivered_html'] == null
@@ -712,11 +725,6 @@ class CommissionSession {
         }
       }
       cancel.throwIfCancelled();
-      final partial = report['tasks'] is List && (report['tasks'] as List)
-          .whereType<Map>().any((t) => t['end'] != 'planner_finished');
-      final pending = partial ? (report['tasks'] as List).whereType<Map>()
-          .where((t) => t['end'] != 'planner_finished')
-          .map((t) => '${t['task']}（${t['reason'] ?? '交付或资料仍待核实'}）').join('；') : '';
       if (partial) answer += '\n\n尚未完成：$pending';
       if(deferred.isNotEmpty && !partial) {
         final after = WorkHostActions(db,order,threadId ?? id,deferred,cancel,

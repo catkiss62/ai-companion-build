@@ -6,6 +6,47 @@ import '../platform/android_bridge.dart';
 import 'commission_workspace.dart';
 
 class WorkspaceArchive {
+  // Keep both reports if a local file has changed. Reserve names belonging
+  // to other items in the ZIP and reuse a previously imported identical copy.
+  static Future<String> _installReport(
+    CommissionWorkspace workspace, String name, String body,
+    Set<String> existing, Set<String> incoming,
+  ) async {
+    final title = name.substring('报告-'.length, name.length - 3);
+    for (var i = 1; ; i++) {
+      final suffix = i == 1 ? '' : '-$i';
+      final stem = title.substring(0, title.length.clamp(0, 75 - suffix.length).toInt());
+      final candidate = '报告-$stem$suffix.md';
+      if (candidate != name && incoming.contains(candidate)) continue;
+      if (existing.contains(candidate)) {
+        if (await workspace.read(candidate) == body) return candidate;
+        continue;
+      }
+      await workspace.saveMarkdown(candidate, body, expected: null);
+      existing.add(candidate);
+      return candidate;
+    }
+  }
+
+  // Update only file references. User instructions, historical quoted text
+  // and digests must retain their original content.
+  static void _relink(Map row, Map<String, String> renamed, [int depth = 0]) {
+    if (renamed.isEmpty) return;
+    for (final field in ['htmlCandidate','delivered_html','artifact','saved','file','reportTarget','target']) {
+      final replacement = renamed[row[field]];
+      if (replacement != null) row[field] = replacement;
+    }
+    if (depth >= 4) return;
+    for (final field in ['evidence','receipts','sourceTasks','tasks']) {
+      final entries = row[field];
+      if (entries is List) {
+        for (final child in entries.whereType<Map>()) {
+          _relink(child, renamed, depth + 1);
+        }
+      }
+    }
+  }
+
   static const _maxBytes = 512 * 1024 * 1024;
 
   static void _checkSize(int bytes) {
@@ -89,25 +130,21 @@ class WorkspaceArchive {
           var count = 0;
           final renamed = <String,String>{};
           // Install artifacts first even if a transcript is first in the ZIP.
-          for (final name in names.where((n)=>n.endsWith('.html'))) {
+          bool report(String n) => n.startsWith('报告-') && n.endsWith('.md');
+          for (final name in names.where((n)=>n.endsWith('.html') || report(n))) {
             final raw = await File('${staged.path}/$name').readAsString();
-            final installed = await workspace.importHtml(name,raw);
+            final installed = report(name)
+                ? await _installReport(workspace, name, raw, existing, names)
+                : await workspace.importHtml(name,raw);
             if (installed != name) renamed[name] = installed;
             count++;
           }
-          for (final name in names.where((n)=>!n.endsWith('.html'))) {
+          for (final name in names.where((n)=>!n.endsWith('.html') && !report(n))) {
             final source = File('${staged.path}/$name');
             if (name.endsWith('.json')) {
               final turns = CommissionWorkspace.decodeRecords(name, await source.readAsString());
               for (final row in turns) {
-                for (final field in ['htmlCandidate','delivered_html']) {
-                  if (renamed.containsKey(row[field])) row[field] = renamed[row[field]];
-                }
-                for (final field in ['receipts','evidence']) {
-                  for (final item in (row[field] as List? ?? []).whereType<Map>()) {
-                    if (renamed.containsKey(item['artifact'])) item['artifact'] = renamed[item['artifact']];
-                  }
-                }
+                _relink(row, renamed);
               }
               if (name.startsWith('会话-')) {
                 await workspace.mergeTurns(name, turns, keepExisting: true);

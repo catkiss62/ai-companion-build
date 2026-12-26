@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'read_instruction.dart';
 import 'commission_workspace.dart';
 import '../database/app_database.dart';
@@ -48,7 +49,18 @@ class WorkHistoryLookup {
     return _namesOnly.hasMatch(text) || RegExp(r'读|查|翻|看|找|记得|做(?:过|了)?(?:些|点)?(?:什么|啥|哪些)|有哪些|有什么|里面.{0,5}内容|原文|第.{0,3}段|做到|进度|结果|交付|还在').hasMatch(text);
   }
 
-  static bool followup(String raw) => RegExp(r'原文|全文|读.{0,6}段|第.{1,3}段|这份.{0,8}(文件|报告|内容)|里面.{0,6}(写|说)').hasMatch(_scope(raw));
+  static bool followup(String raw) => RegExp(r'原文|全文|读.{0,6}段|第.{1,6}段|这份.{0,8}(文件|报告|内容)|里面.{0,6}(写|说)|(?:接着|继续|往下)读(?:这份|刚才的)?(?:报告|文件)').hasMatch(_scope(raw));
+
+  static final _paragraph = RegExp(r'第\s*([0-9零一二两三四五六七八九十百千万]+)\s*段');
+  static int? _paragraphNumber(String label) {
+    final decimal = int.tryParse(label);
+    if (decimal != null) return decimal;
+    final match = RegExp(r'^([一二三四五六七八九]?)十([一二三四五六七八九]?)$').firstMatch(label);
+    int digit(String n) => '一二三四五六七八九'.indexOf(n) + 1;
+    if (match == null) return label == '两' ? 2 : label.length == 1 ? digit(label) : null;
+    return (match[1]!.isEmpty ? 1 : digit(match[1]!)) * 10 +
+        (match[2]!.isEmpty ? 0 : digit(match[2]!));
+  }
 
   static int score(String text, String target) {
     final stem = target.replaceFirst(RegExp(r'^(报告|作品|技能)-'), '').replaceFirst(RegExp(r'\.(md|html)$'), '').toLowerCase();
@@ -108,14 +120,27 @@ class WorkHistoryLookup {
         [row['goal'],row['orderGoal'],row['answer'],..._artifacts(row)].whereType<String>().every(allowed);
     Map? previous;
     String? anchor;
+    final raw = messageId.isEmpty ? null : await db.getSetting(anchorKey);
+    Map? saved;
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final parsed = jsonDecode(raw);
+        if (parsed is Map && parsed['file'] is String &&
+            (parsed['paragraph'] == null || parsed['paragraph'] is int) &&
+            (parsed['next_offset'] == null || parsed['next_offset'] is int)) {
+          saved = parsed;
+        }
+      } on FormatException {
+        // A stale cursor must not prevent a new, explicitly named read.
+      }
+    }
     if (!explicit(rawText)) {
       if (exclusions.isNotEmpty || !followup(rawText) || messageId.isEmpty) return result('未请求工作区资料',{},found:false);
       final users = (await db.recentMessagesForPrompt(limit:12)).where((m)=>m.isUser).toList();
       final index = users.indexWhere((m)=>m.id == messageId);
-      final raw = await db.getSetting(anchorKey);
-      if (index > 0 && raw != null && raw.isNotEmpty) {
-        final saved = jsonDecode(raw) as Map;
-        if (saved['turn'] == users[index-1].id) { previous=saved; anchor = saved['file'] as String?; }
+      if (saved != null && (saved['turn'] == messageId || index > 0 && saved['turn'] == users[index-1].id)) {
+        previous=saved;
+        anchor = saved['file'] as String?;
       }
       if(anchor == null) return result('当前对话没有已定位的工作文件',{},found:false);
     }
@@ -142,13 +167,17 @@ class WorkHistoryLookup {
       return result('已查询近期工作',{'tasks':[for(final row in recent) summary(row)]});
     }
     final wantsBody = followup(text) || RegExp(r'读|原文|内容|看看.{0,50}(?:md|html)|打开').hasMatch(text);
-    final rows = (exact != null || exclusions.isNotEmpty) && range == null && wantsBody ? <Map<String,Object?>>[] :
-        (await workspace.conversations()).values.expand((g)=>g).toList()
-      ..sort((a,b)=>(b['at'] as int? ?? 0).compareTo(a['at'] as int? ?? 0));
-    final matchedRows = rows.where(allowedRow).where((r) => range == null ||
-        (r['at'] as int? ?? 0) >= range.start.millisecondsSinceEpoch &&
-        (r['at'] as int? ?? 0) < range.end.millisecondsSinceEpoch).toList();
-    final referenced = matchedRows.expand(_artifacts).toSet();
+    // An undated file read can be resolved from the directory alone, even
+    // when a unique title rather than a literal filename was requested.
+    Future<List<Map<String,Object?>>> matchingTurns() async {
+      final rows = (await workspace.conversations()).values.expand((g)=>g).toList()
+        ..sort((a,b)=>(b['at'] as int? ?? 0).compareTo(a['at'] as int? ?? 0));
+      return rows.where(allowedRow).where((r) => range == null ||
+          (r['at'] as int? ?? 0) >= range.start.millisecondsSinceEpoch &&
+          (r['at'] as int? ?? 0) < range.end.millisecondsSinceEpoch).toList();
+    }
+    final datedRows = range == null ? null : await matchingTurns();
+    final referenced = datedRows?.expand(_artifacts).toSet() ?? <String>{};
     final names = files.where((n)=>range == null || referenced.contains(n)).toList();
     if (exact != null && !names.contains(exact)) return result('指定时间没有该文件',{},found:false);
     final scoped = ReadInstruction.decline.hasMatch(owner) || owner!=rawText.trim();
@@ -158,24 +187,51 @@ class WorkHistoryLookup {
     final target = exact ?? (wanted.isNotEmpty && names.contains(wanted) && score(text,wanted)>0 ? wanted :
         ranked.isNotEmpty && ranked.first.rank>0 && (ranked.length==1 || ranked.first.rank>ranked[1].rank) ? ranked.first.name : null);
     if (target != null && names.contains(target)) {
-      if (messageId.isNotEmpty) await db.setSetting(anchorKey,jsonEncode({'turn':messageId,'file':target,'location':location}));
       if (wantsBody) {
         final body = target.endsWith('.html') ? await workspace.readHtml(target) : await workspace.read(target);
-        final paragraph = RegExp(r'第([一二三四五六七八九十]|[1-9][0-9]?)段').firstMatch(text);
-        if(paragraph!=null) {
-          final label = paragraph.group(1)!;
-          final n = int.tryParse(label) ?? '一二三四五六七八九十'.indexOf(label)+1;
+        final version = sha256.convert(utf8.encode(body)).toString();
+        final pointer = previous ?? (saved?['turn'] == messageId ? saved : null);
+        final label = _paragraph.firstMatch(text.replaceAll(_filename,''))?[1];
+        final continuing = RegExp(r'接着读|继续读|往下读|续读').hasMatch(text);
+        final supplied = int.tryParse(args['offset'] ?? '');
+        if (args.containsKey('offset') && (supplied == null || supplied < 0)) {
+          return result('无效的续读位置',{'file':target},found:false);
+        }
+        final requestedParagraph = label == null ? null : _paragraphNumber(label);
+        final resume = supplied != null && supplied > 0 ||
+            continuing && (label == null || requestedParagraph == pointer?['paragraph']);
+        final n = label != null ? requestedParagraph : resume ? pointer?['paragraph'] as int? : null;
+        if (label != null && (n == null || n < 1)) {
+          return result('未能确认段号，请用数字指定',{'file':target},found:false);
+        }
+        if (resume && (pointer == null || pointer['file'] != target || pointer['location'] != location ||
+            pointer['version'] != version || pointer['paragraph'] != n)) {
+          return result('文件版本或续读位置无法核实，请重新指定文件和段落',{'file':target},found:false);
+        }
+        var excerpt = body;
+        if(n!=null) {
           var sections = body.trim().split(RegExp(r'\r?\n[ \t]*\r?\n+'));
           if(sections.length==1) sections = body.split(RegExp(r'\r?\n')).where((s)=>s.trim().isNotEmpty).toList();
           if(n>sections.length) return result('未找到第 $n 段',{'file':target,'paragraphs':sections.length},found:false);
-          final excerpt=sections[n-1];
-          return result('已读取 $target 第 $n 段',{'file':target,'paragraph':n,'text':excerpt.substring(0,excerpt.length.clamp(0,4500).toInt())});
+          excerpt = sections[n-1];
         }
-        final offset = (int.tryParse(args['offset'] ?? '') ?? 0).clamp(0,body.length).toInt();
-        final end = (offset+4500).clamp(0,body.length).toInt();
-        return result('已读取 $target',{'file':target,'text':body.substring(offset,end),if(end<body.length)'next_offset':end});
+        final offset = resume ? supplied ?? pointer?['next_offset'] as int? : 0;
+        if (offset == null || offset < 0 || offset > excerpt.length ||
+            resume && offset != pointer?['next_offset']) {
+          return result('没有对应的续读位置',{'file':target},found:false);
+        }
+        var end = (offset+4500).clamp(0,excerpt.length).toInt();
+        if (end < excerpt.length && end > offset &&
+            (excerpt.codeUnitAt(end-1) & 0xfc00) == 0xd800) end--;
+        final cursor = {'file':target,'version':version,if(n!=null)'paragraph':n,
+          if(end<excerpt.length)'next_offset':end};
+        if (messageId.isNotEmpty) await db.setSetting(anchorKey,jsonEncode({'turn':messageId,'location':location,...cursor}));
+        return result(n == null ? '已读取 $target' : '已读取 $target 第 $n 段',
+            {...cursor,'offset':offset,'text':excerpt.substring(offset,end)});
       }
+      if (messageId.isNotEmpty) await db.setSetting(anchorKey,jsonEncode({'turn':messageId,'file':target,'location':location}));
     }
+    final matchedRows = datedRows ?? (exclusions.isNotEmpty && wantsBody ? <Map<String,Object?>>[] : await matchingTurns());
     final recent = range == null && RegExp(r'最近|近期|刚才').hasMatch(text) && target == null &&
         !ranked.any((e)=>e.rank>0);
     final cutoff = today.subtract(const Duration(hours:48)).millisecondsSinceEpoch;

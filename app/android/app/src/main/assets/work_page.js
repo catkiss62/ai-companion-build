@@ -20,6 +20,7 @@
   const rawControls = all('button,input[type=radio],input[type=checkbox],input[type=submit],[role=radio],[role=checkbox],[role=button],select,canvas',root)
     .filter(e => eligible(e) || (e.matches('input[type=radio],input[type=checkbox]') && !e.disabled && Array.from(e.labels || []).some(visible)));
   const nextPattern = /^(?:下一题|下一頁|下一页|继续|下一步|查看结果|显示结果|看结果|提交(?:答案)?|开始(?:测试|答题)?|next|continue|submit|start|finish|show (?:my )?result|see (?:my )?result|get (?:my )?result)/i;
+  const rulesPattern = /^(?:查看|阅读|打开)?(?:测试|答题|问卷)?(?:规则|说明)$|^(?:view )?(?:rules|instructions)$/i;
   const controls = [];
   const add = (e,kind,name,aux) => {if(controls.length<100) controls.push({e,kind,name,aux});};
   const questionBlock = first('.hantei-card,.zdc-quiz-body,.zdc-quiz-card,[data-current-question]') ||
@@ -36,13 +37,14 @@
   }catch(_){} return '';};
   const originHost=arg.host;
   for(const e of rawControls) {
+    if(e.matches('a[href]')) continue; // handled as a checked link below
     if(e.closest('nav,header,footer') && !questionBlock?.contains(e)) continue;
     if(questionBlock && !questionBlock.contains(e) && !nextPattern.test(label(e)) && !e.matches('.zdc-tarot-draw')) continue;
     if(e.matches('[data-dere-autoadvance],[data-dere-clear]') || /(?:上一题|上一页|重测|再测|重置|previous|reset|restart|retest|share|分享|登录|sign in)/i.test(label(e))) continue;
     if(e.matches('select')) {
       for(const o of e.options) if(o.value && !o.disabled) add(e,'option',clean(o.text),o.index);
     } else if(e.matches('canvas') && !result) add(e,'canvas',label(e)||'画布');
-    else add(e,!e.closest('.zdc-quiz-answers,[role=radiogroup],.dere-scale') && nextPattern.test(label(e)) ? 'next' : 'button',label(e)||'图片选项');
+    else add(e,!e.closest('.zdc-quiz-answers,[role=radiogroup],.dere-scale') && (nextPattern.test(label(e)) || rulesPattern.test(label(e))) ? 'next' : 'button',label(e)||'图片选项');
   }
   if(!arg.explore || question){
     for(const e of all('a[href]',questionBlock || root)){
@@ -67,6 +69,7 @@
   const summary = panel ? text(panel,2600) : '';
   const title = panel && (text(first('.zdc-quiz-result-name,[data-dere-summary] h3,h2,h3,h1',panel),140) || text(panel,100));
   const controlsInfo=controls.map(({e,kind,name,aux},i)=>({id:i,kind,name,...(kind==='link'?{url:aux}:{}),
+    ...(kind==='link' && e.matches('[role=radio],.answer,.option') && !nextPattern.test(name) && !rulesPattern.test(name) ? {answer:true}:{}),
     ...(selected(e)||kind==='option' && e.selectedIndex===aux?{selected:true}:{}),...(e.matches('input[type=checkbox],[role=checkbox]')?{multiple:true}:{})}));
   const position=text(first('.hantei-qnum,.zdc-quiz-step,[aria-current=step],.question-number,[data-progress]'),80);
   const section=questionBlock || first('main,article') || document.body;
@@ -78,12 +81,15 @@
   if(command==='act') {
     if(arg.key!==key) return 'changed';
     if(arg.point) {
+      if(arg.observedKey!==key || arg.observedPage!==snap.page) return 'changed';
       const [x,y]=arg.point;
       if(!(x>=0 && x<1 && y>=0 && y<1)) return 'miss';
       const cx=x*innerWidth, cy=y*innerHeight, hit=document.elementFromPoint(cx,cy);
-      if(!hit || !hit.closest('button,label,canvas,input[type=radio],input[type=checkbox],[role=button],[role=radio],[role=checkbox]')) return 'miss';
+      const target=hit?.closest('button,label,canvas,input[type=radio],input[type=checkbox],[role=button],[role=radio],[role=checkbox]');
+      if(!target || target.closest('a[href],nav,header,footer') || target.disabled || target.getAttribute('aria-disabled')==='true') return 'miss';
+      const navigation=controls.some(c=>c.kind==='next' && c.e===target) || rulesPattern.test(label(target));
       for(const type of ['pointerdown','pointerup','click']) hit.dispatchEvent(new (type==='click'?MouseEvent:PointerEvent)(type,{bubbles:true,clientX:cx,clientY:cy}));
-      return 'ok';
+      return navigation ? 'navigate' : 'ok';
     }
     if(Array.isArray(arg.many)){
       const items=arg.many.map(i=>controls[i]);
