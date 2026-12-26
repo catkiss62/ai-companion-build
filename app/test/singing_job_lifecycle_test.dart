@@ -182,6 +182,41 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test('new recording saves after commit without waiting on shared storage', () async {
+    const libraryChannel = MethodChannel('ai_companion/song_library');
+    final pending = Completer<void>();
+    final saved = <String>[];
+    host.setMockMethodCallHandler(libraryChannel, (call) async {
+      if (call.method == 'supported') return true;
+      if (call.method != 'ensure') throw StateError('unexpected library operation');
+      final file = File(call.argument<String>('path')!);
+      final digest = sha256.convert(await file.readAsBytes()).toString();
+      if (call.argument<String>('sha256') != digest ||
+          !service.jobs.any((j) => j.playable && j.outputSha256 == digest)) {
+        throw StateError('uncommitted recording');
+      }
+      saved.add(digest);
+      await pending.future;
+      return 'content://songs/$digest';
+    });
+    try {
+      await service.importModel();
+      await service.library.setEnabled(true);
+      await commitTurn('library-new-song');
+      await service.enqueueFromChat('晴窗', requestId: 'library-new-song');
+      await _wait(() => !service.busy && saved.isNotEmpty);
+      final card = service.forRequest('library-new-song')!;
+      expect(card.playable, isTrue);
+      expect(card.backedUp, isFalse);
+      expect(saved, [card.outputSha256]);
+      expect(service.library.busy, isTrue);
+    } finally {
+      pending.complete();
+      await _wait(() => !service.library.busy);
+      host.setMockMethodCallHandler(libraryChannel, null);
+    }
+  });
+
   test(
     'two links to the same recording reuse the finished file before another source download',
     () async {

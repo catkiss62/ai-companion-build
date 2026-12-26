@@ -85,8 +85,26 @@ class R21SongLibraryTest {
             return 1
         }
 
-        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
-            if (rows.remove(uri)?.file?.delete() == true) 1 else 0
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
+            // Rollback uses an unpublished item URI. Explicit image removal
+            // uses the collection with a guarded selection, like MediaStore.
+            val key = if (selection == null) {
+                if (rows[uri]?.values?.getAsInteger(Col.IS_PENDING) != 1) return 0
+                uri
+            } else {
+                val args = requireNotNull(selectionArgs)
+                val target = ContentUris.withAppendedId(uri, args[0].toLong())
+                val values = rows[target]?.values ?: return 0
+                if (selection != "${Col._ID}=? AND ${Col.OWNER_PACKAGE_NAME}=? AND " +
+                    "${Col.RELATIVE_PATH}=? AND ${Col.DISPLAY_NAME}=? AND ${Col.IS_PENDING}=0" ||
+                    args[1] != requireNotNull(context).packageName ||
+                    values.getAsString(Col.RELATIVE_PATH) != args[2] ||
+                    values.getAsString(Col.DISPLAY_NAME) != args[3] ||
+                    values.getAsInteger(Col.IS_PENDING) != 0) return 0
+                target
+            }
+            return if (rows.remove(key)?.file?.delete() == true) 1 else 0
+        }
     }
 
     @Before fun setup() {
@@ -187,6 +205,10 @@ class R21SongLibraryTest {
         assertThrows(IllegalArgumentException::class.java) { songs.ensure(original.path, hash) }
         val image = store.rows.values.single()
         assertEquals("Download/小鲸鱼图片库/", image.values.getAsString(Col.RELATIVE_PATH))
+        image.file.writeBytes(png + byteArrayOf(1))
+        assertFalse(images.remove(uri, hash))
+        assertTrue(image.file.exists())
+        image.file.writeBytes(png)
         assertTrue(images.remove(uri, hash))
         assertTrue(store.rows.isEmpty())
         assertArrayEquals(png, original.readBytes())
