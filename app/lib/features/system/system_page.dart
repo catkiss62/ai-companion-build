@@ -213,7 +213,7 @@ class _SystemPageState extends State<SystemPage> with WidgetsBindingObserver {
           blockCategory: classified.blockCategory,
         );
         resultNote = decision.sent
-            ? '网页分享闭环已发送一条真实主动消息；请回聊天页查看，并导出脱敏诊断。'
+            ? '网页分享闭环已发送一条真实主动消息。请回聊天页查看，需要排查时可保存完整诊断。'
             : '闭环已真实判断但没有发送：${decision.reason}。若模型选择 WAIT，候选会记为 declined；系统阻断则保留待下次判断。';
       }
       await _refresh(clearNote: false);
@@ -482,7 +482,7 @@ class _SystemPageState extends State<SystemPage> with WidgetsBindingObserver {
           child: ListTile(
             leading: const Icon(Icons.health_and_safety_outlined),
             title: const Text('真机测试前自检'),
-            subtitle: const Text('一次检查权限、后台、Active Brain、Nearby 与本地 TTS；可导出脱敏报告'),
+            subtitle: const Text('检查权限、后台、Active Brain、Nearby 与本地 TTS。可保存完整诊断，可能含对话。'),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => Navigator.of(context).pushNamed('/preflight'),
           ),
@@ -698,7 +698,7 @@ class _SystemPageState extends State<SystemPage> with WidgetsBindingObserver {
                 if (s?.accessibility == true &&
                     s?.accessibilityConnected != true)
                   const Text(
-                    '完整诊断能帮你区分已授权但未连接、组件不匹配和进程重启。',
+                    '系统授权与实际连接是两件事。保存完整诊断可区分组件不匹配、进程重启或未连接。',
                   ),
                 if ((s?.accessibilityLastReason ?? '').isNotEmpty)
                   Text(

@@ -25,6 +25,14 @@ jobs:
           persist-credentials: false
       - name: Verify current source and handoff version before setup
         run: python3 app/tools/validate_current_ledger_handoff.py
+      - name: Check overlay and accessibility recovery guidance before packaging
+        working-directory: app
+        run: |
+          python3 tools/validate_v0322_overlay_time_diagnostics.py
+          if grep -nE '导出脱敏(诊断|报告)|保存脱敏诊断报告' lib/features/system/system_page.dart lib/features/system/preflight_diagnostics_page.dart; then
+            echo 'Obsolete diagnostics export guidance remains' >&2
+            exit 1
+          fi
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.44.9'
