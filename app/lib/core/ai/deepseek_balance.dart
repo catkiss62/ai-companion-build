@@ -13,6 +13,10 @@ class DeepSeekBalance {
   static Timer? _midnightTimer;
   static Timer? _catchUpTimer;
   static bool _sampling = false;
+  // Only automatic catch-up waits. Never retain the key or carry an
+  // authentication failure across accounts, app restarts or a clock rollback.
+  static ({String account, DateTime at})? _rejected;
+  static const _authRetry = Duration(hours: 1);
   static final _balanceUri = Uri.https('api.deepseek.com', '/user/balance');
 
   // A relay key belongs to the relay even if its model is named DeepSeek.
@@ -37,7 +41,7 @@ class DeepSeekBalance {
       final now = DateTime.now();
       final next = DateTime(now.year, now.month, now.day + 1);
       _midnightTimer = Timer(next.difference(now), () {
-        unawaited(_sampleMissingDay(db));
+        unawaited(sampleMissingDay(db));
         scheduleMidnight();
       });
     }
@@ -45,20 +49,29 @@ class DeepSeekBalance {
     // Also catches process resume and local clock/date changes. A current-day
     // baseline avoids extra network calls on ordinary ticks.
     _catchUpTimer = Timer.periodic(const Duration(minutes: 1),
-      (_) => unawaited(_sampleMissingDay(db)));
+      (_) => unawaited(sampleMissingDay(db)));
   }
 
-  static Future<void> _sampleMissingDay(AppDatabase db) async {
+  static Future<void> sampleMissingDay(AppDatabase db, {
+    http.Client Function()? clientFactory,
+    Future<String?> Function()? keyReader,
+    DateTime Function()? clock,
+  }) async {
     if (_sampling) return;
     _sampling = true;
     try {
       if (!await db.brainWorkAllowed()) return;
-      final key = await _officialKey();
-      if (key == null || key.isEmpty || await DailyBalanceSpend.hasBaseline(db,
-          DailyBalanceSpend.account(key))) return;
-      await display(db: db);
+      final key = (await (keyReader ?? _officialKey)())?.trim();
+      if (key == null || key.isEmpty) return;
+      final now = (clock ?? DateTime.now)();
+      final account = DailyBalanceSpend.account(key);
+      final rejected = _rejected;
+      if (rejected != null && rejected.account == account &&
+          !now.isBefore(rejected.at) && now.difference(rejected.at) < _authRetry) return;
+      if (await DailyBalanceSpend.hasBaseline(db, account, now: now)) return;
+      await display(db: db, clientFactory: clientFactory, keyReader: keyReader, clock: clock);
     } catch (_) {
-      // A failed baseline is retried by the next tick, never treated as zero.
+      // An unavailable sample is never treated as a zero balance.
     } finally { _sampling = false; }
   }
 
@@ -89,7 +102,11 @@ class DeepSeekBalance {
         ..headers['Authorization'] = 'Bearer $key';
       final response = await client.send(request).then(http.Response.fromStream)
           .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        _rejected = (account: DailyBalanceSpend.account(key), at: now());
+      }
       if (response.statusCode != 200) return 'DeepSeek 余额：查询失败（HTTP ${response.statusCode}）';
+      if (_rejected?.account == DailyBalanceSpend.account(key)) _rejected = null;
       final decoded = jsonDecode(response.body);
       if (decoded is! Map || decoded['balance_infos'] is! List) {
         return 'DeepSeek 余额：返回格式不支持';

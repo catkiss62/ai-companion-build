@@ -43,11 +43,19 @@ for key, length, first in db.execute(projection + ' ORDER BY key', (chunk_bytes,
         continue
     assert len(first) <= chunk_bytes
     output = bytearray(first)
+    page_queries = 0
     while len(output) < length:
-        count = min(chunk_bytes, length - len(output))
-        part = db.execute(chunk_sql, (len(output) + 1, count, key)).fetchone()[0]
-        assert len(part) == count
-        output.extend(part)
+        page_bytes = min(8 * chunk_bytes, length - len(output))
+        count = (page_bytes + chunk_bytes - 1) // chunk_bytes
+        parts = db.execute(chunk_sql, (chunk_bytes, chunk_bytes, len(output) + 1,
+                                      page_bytes, key, count)).fetchall()
+        page_queries += 1
+        assert len(parts) == count
+        for i, (part, part_no) in enumerate(parts):
+            assert part_no == i and len(part) == min(chunk_bytes, length - len(output))
+            output.extend(part)
+    if key == 'large':
+        assert page_queries == 8
     restored[key] = output.decode('utf-8')
 assert restored == original
 assert json.loads(json.dumps(restored, ensure_ascii=False)) == original

@@ -714,6 +714,13 @@ class ChatController extends ChangeNotifier {
 
   Future<bool>? _externalSync;
 
+  // Only the manual fallback control needs these two secure settings. A
+  // visible job can stay unchanged across many 400 ms timeline checks.
+  int _replyControlsVisit = 0;
+  (String, String, int, int)? _controlsReadFor;
+
+  void invalidateExternalReplyControls() => _replyControlsVisit++;
+
   Future<bool> syncExternalMessages() {
     if (_disposed) return Future.value(false);
     // Refresh-on-open and the polling timer can overlap on a busy database.
@@ -739,8 +746,21 @@ class ChatController extends ChangeNotifier {
       final job = await db.blockingGenerationJob() ??
           await db.failedGenerationNeedingAttention();
       if (_disposed || sending) return false;
-      _secondChannelEnabled = (await secureConfig.readChatProvider()).isGeminiRelay;
-      _thirdChannelEnabled = await _readThirdEnabled();
+      if (job == null || job.status == 'awaiting_confirmation') {
+        _controlsReadFor = null;
+      } else {
+        final key = (job.id, job.status, job.assistantSourceRevision, _replyControlsVisit);
+        if (_controlsReadFor != key) {
+          final second = (await secureConfig.readChatProvider()).isGeminiRelay;
+          final third = await _readThirdEnabled();
+          if (_disposed || sending) return false;
+          runtimeChanged = runtimeChanged || second != _secondChannelEnabled ||
+              third != _thirdChannelEnabled;
+          _secondChannelEnabled = second;
+          _thirdChannelEnabled = third;
+          _controlsReadFor = key;
+        }
+      }
       final selected = job != null &&
           await db.getSetting(FinalReplyControl.settingKey) == job.id;
       runtimeChanged = runtimeChanged || _externalDeepSeekSelected != selected || _externalReplyJobId != job?.id;

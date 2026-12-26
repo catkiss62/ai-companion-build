@@ -23,6 +23,7 @@ import '../../core/tts/tts_text_processor.dart';
 import '../../core/tts/tts_voice_profile.dart';
 import '../../widgets/action_tint_text.dart';
 import '../../widgets/room_depth_background.dart';
+import 'chat_appearance_settings.dart';
 import 'live2d_settings_page.dart';
 
 class CompanionStateOverviewPage extends StatefulWidget {
@@ -132,6 +133,7 @@ class _ProactiveContactSettingsPageState
   @override
   void initState() {
     super.initState();
+    ChatAppearanceSettings.recordEditorVisit();
     _load();
   }
 
@@ -389,6 +391,7 @@ class _ChatVisualSettingsPageState extends State<ChatVisualSettingsPage> {
   @override
   void initState() {
     super.initState();
+    ChatAppearanceSettings.recordEditorVisit();
     _load();
   }
 
@@ -608,6 +611,7 @@ class _VoiceEmotionSettingsPageState
   @override
   void initState() {
     super.initState();
+    ChatAppearanceSettings.recordEditorVisit();
     _load();
   }
 
@@ -1121,6 +1125,7 @@ class _TextPerformanceSettingsPageState
   @override
   void initState() {
     super.initState();
+    ChatAppearanceSettings.recordEditorVisit();
     _load();
   }
 

@@ -4139,7 +4139,7 @@ class AppDatabase {
     return reread ? await db.query('rule_layers', orderBy: 'key ASC') : rows;
   }
 
-  Future<void> _migrateUntouchedImmersiveRoomNovelRules(Database db) async {
+  Future<void> _migrateUntouchedImmersiveRoomNovelRules(DatabaseExecutor db) async {
     await db.update(
       'immersive_rooms',
       {
@@ -4156,7 +4156,7 @@ class AppDatabase {
     );
   }
 
-  Future<void> _migrateUntouchedPersonalitySpectrum(Database db) async {
+  Future<void> _migrateUntouchedPersonalitySpectrum(DatabaseExecutor db) async {
     const legacySha256 =
         'e7035045f0853b5e15eb610ed02441d86519e866443870e4b08a394319907dd2';
     final rows = await db.query(
@@ -4189,7 +4189,7 @@ class AppDatabase {
     }
   }
 
-  Future<void> _seedWorldBookPresets(Database db) async {
+  Future<void> _seedWorldBookPresets(DatabaseExecutor db, {required bool upgrade}) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     // Read only preset identities. A user-created behavior with the same
     // name already supplies a preset, even if its ID is not the bundled ID.
@@ -4260,14 +4260,14 @@ class AppDatabase {
       );
     }
 
-    final templates = await _promptTemplateContents(db);
+    Map<String, String>? templates;
     for (final option in PersonalityCatalog.bases) {
       if (ids.contains('builtin.worldbook.personality.${option.key}')) continue;
       final content = PersonalityCatalog.compileProfile(
         option.key,
         PersonalityCatalog.noneKey,
         trial: true,
-        templates: templates,
+        templates: templates ??= await _promptTemplateContents(db),
       )
           .replaceFirst(RegExp(r'^# 当前试穿：[^\n]*\n'), '')
           .replaceAll('只按上述因果自然反应', '按上述因果自然反应');
@@ -4281,16 +4281,17 @@ class AppDatabase {
       );
     }
     for (final option in PersonalityCatalog.postures) {
-      if (option.key != 'younger' && ids.contains('builtin.worldbook.posture.${option.key}')) continue;
+      if ((!upgrade || option.key != 'younger') &&
+          ids.contains('builtin.worldbook.posture.${option.key}')) continue;
       final content = PersonalityCatalog.compileProfile(
         PersonalityCatalog.noneKey,
         option.key,
         trial: true,
-        templates: templates,
+        templates: templates ??= await _promptTemplateContents(db),
       )
           .replaceFirst(RegExp(r'^# 当前试穿：[^\n]*\n'), '')
           .replaceAll('只按上述因果自然反应', '按上述因果自然反应');
-      if (option.key == 'younger') {
+      if (upgrade && option.key == 'younger') {
         final existing = await db.query(
           'reference_documents',
           columns: const ['id', 'raw_content'],
@@ -4325,7 +4326,7 @@ class AppDatabase {
       final content = PersonalityCatalog.compileSpecial(
         option.key,
         intimacyActive: false,
-        templates: templates,
+        templates: templates ??= await _promptTemplateContents(db),
       )
           .replaceFirst('# 当前特殊表达：${option.label}\n', '')
           .replaceAll('临时特殊风格试穿', '当前启用的特殊风格模块')
@@ -4343,19 +4344,14 @@ class AppDatabase {
     }
   }
 
+  // This proof belongs to the live database only. It must not survive an
+  // import, even when restoring a backup from this very installation.
+  static const _legacyRulesChecked = 'local_legacy_rules_checked_v1';
+
   Future<void> ensureReady() async {
     final db = await database;
     await _refreshAiInterestFreshness(db, DateTime.now());
-    await _migrateUntouchedV04166SpecialStyle(db);
-    await _migrateUntouchedImmersiveRoomNovelRules(db);
-    await _migrateUntouchedPersonalitySpectrum(db);
-    await _seedWorldBookPresets(db);
-    await db.delete(
-      'settings',
-      where: 'key IN (?, ?)',
-      whereArgs: const ['chat_temperature', 'chat_thinking_enabled'],
-    );
-    for (final entry in const <String, String>{
+    const defaults = <String, String>{
       'nsfw_active': '0',
       'nsfw_reference_active': '0',
       'nsfw_manual_override': '',
@@ -4383,18 +4379,51 @@ class AppDatabase {
       'emotion_sound_enabled': '0',
       'emotion_sound_volume': '0.15',
       'show_emotion_label': '1',
-    }.entries) {
-      await db.insert(
-        'settings',
-        {'key': entry.key, 'value': entry.value},
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
+    };
+    // Never load the bodies of settings just to detect missing keys. The two
+    // retired model names and the legacy dictionary still get repaired if
+    // brought in by a partial configuration transfer.
+    final rows = await db.rawQuery('''
+      SELECT key FROM settings WHERE key IN (${List.filled(defaults.length, '?').join(',')})
+        OR (key = ? AND value = '1')
+        OR key IN ('chat_temperature', 'chat_thinking_enabled')
+        OR (key = 'model' AND value IN ('[特价]gemini-3.7-flash-0.5', 'gemini-3.7-flash'))
+        OR (key = 'tts_replacements_json' AND value = ?)
+    ''', [...defaults.keys, _legacyRulesChecked, '{"Yuki":"有希"}']);
+    final present = {for (final row in rows) row['key'] as String};
+    if (!present.contains(_legacyRulesChecked)) {
+      await db.transaction((txn) async {
+        // A second Flutter engine may have completed the same upgrade.
+        if (await SqliteSettingsReader.read(txn, _legacyRulesChecked) == '1') return;
+        await _migrateUntouchedV04166SpecialStyle(txn);
+        await _migrateUntouchedImmersiveRoomNovelRules(txn);
+        await _migrateUntouchedPersonalitySpectrum(txn);
+        await _seedWorldBookPresets(txn, upgrade: true);
+        await txn.insert('settings', {'key': _legacyRulesChecked, 'value': '1'},
+            conflictAlgorithm: ConflictAlgorithm.replace);
+      });
+    } else {
+      // Keep the repair of missing built-ins without rereading templates.
+      await _seedWorldBookPresets(db, upgrade: false);
+    }
+    final missing = defaults.keys.where((key) => !present.contains(key));
+    if (missing.isNotEmpty) {
+      final batch = db.batch();
+      for (final key in missing) {
+        batch.insert('settings', {'key': key, 'value': defaults[key]},
+            conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+      await batch.commit(noResult: true);
+    }
+    if (present.contains('chat_temperature') || present.contains('chat_thinking_enabled')) {
+      await db.delete('settings', where: 'key IN (?, ?)',
+          whereArgs: const ['chat_temperature', 'chat_thinking_enabled']);
     }
     // +204/+205 stored the selected relay alias in the shared `model` row.
     // The hybrid runtime uses that row exclusively for its required DeepSeek
     // internal lane, so restore the preserved DeepSeek choice before any
     // background or foreground generation job can be created.
-    await db.rawUpdate('''
+    if (present.contains('model')) await db.rawUpdate('''
       UPDATE settings
       SET value = COALESCE(
         (SELECT value FROM settings WHERE key = 'deepseek_model'),
@@ -4405,7 +4434,7 @@ class AppDatabase {
     ''');
     // Update only the untouched legacy default. User-authored replacement
     // dictionaries, including ones that still mention Yuki, always win.
-    await db.update(
+    if (present.contains('tts_replacements_json')) await db.update(
       'settings',
       {'value': '{"token":"拖肯","DeepSeek":"地铺C咳"}'},
       where: 'key = ? AND value = ?',
@@ -17630,6 +17659,11 @@ class AppDatabase {
     final rows = await db.rawQuery('''
       SELECT * FROM awareness_observations
       WHERE expires_at > ? AND confidence >= ?
+        AND (kind NOT IN ('current_app', 'current_activity', 'recent_activity',
+                          'app_switching', 'availability', 'screen_state',
+                          'notification_pressure')
+             OR NOT EXISTS (SELECT 1 FROM settings
+                            WHERE key = 'perception_enabled' AND value = '0'))
       ORDER BY CASE kind
         WHEN 'screen_state' THEN 0
         WHEN 'current_activity' THEN 1
@@ -21935,6 +21969,7 @@ class AppDatabase {
       for (final table in tables) {
         if (table == 'settings') {
           result[table] = (await SqliteSettingsReader.readAll(txn))
+              .where((r) => r['key'] != _legacyRulesChecked)
               .where((r) => !portable || (!_localWeatherSettings.contains(r['key']) &&
                   !_weatherCacheSettings.contains(r['key'])))
               .where((r) => !const {_outboundPhase, singingAuthorityRevisionKey, 'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1', 'video_chat_thread_v1', 'video_share_receipt_v1'}.contains(r['key']) && !(r['key'] as String).startsWith('video_response_v1:')
@@ -22290,6 +22325,7 @@ class AppDatabase {
           if (table == 'settings' &&
               (localKeys.contains(row['key']) || _weatherCacheSettings.contains(row['key']) ||
                   row['key'] == singingAuthorityRevisionKey ||
+                  row['key'] == _legacyRulesChecked ||
                   (row['key'] as String? ?? '').startsWith(planAttemptPrefix) ||
                   (row['key'] as String? ?? '').startsWith(qqSingingLocalPrefix) ||
                   (row['key'] as String? ?? '').startsWith(pendingSongPrefix) ||

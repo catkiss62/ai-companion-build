@@ -25,15 +25,11 @@ class FatigueAffectController {
     final storedUpdatedAt = _date(await db.getSetting(updatedAtKey));
     final lastExertionAt = _date(await db.getSetting(lastExertionAtKey));
     final lastSource = await db.getSetting(lastExertionSourceKey) ?? '';
-    final latestHeaders = await db.recentMessageHeaders(limit: 1);
-    final lastMessageAt = latestHeaders.isEmpty ? null : latestHeaders.last.createdAt;
-    final wakefulAt = _latest(lastExertionAt, lastMessageAt);
-    final updatedAt = storedUpdatedAt ?? instant;
-    final repaid = FatigueAffectPolicy.repaySleepDebt(
-      sleepDebt: storedDebt,
-      updatedAt: updatedAt,
+    final repaid = await _recoverQuietIntervals(
+      debt: storedDebt,
+      updatedAt: storedUpdatedAt ?? instant,
       now: instant,
-      lastWakefulAt: wakefulAt,
+      lastExertionAt: lastExertionAt,
     );
     if (persistRecovery &&
         ((repaid - storedDebt).abs() >= 0.0001 || storedUpdatedAt == null)) {
@@ -52,6 +48,60 @@ class FatigueAffectController {
       lastExertionAt: lastExertionAt,
       lastExertionSource: lastSource,
       activityActivation: activityActivation,
+    );
+  }
+
+  Future<double> _recoverQuietIntervals({
+    required double debt,
+    required DateTime updatedAt,
+    required DateTime now,
+    required DateTime? lastExertionAt,
+  }) async {
+    if (debt <= 0 || !now.isAfter(updatedAt)) return debt;
+    final latestHeaders = await db.recentMessageHeaders(limit: 1);
+    final lastMessageAt =
+        latestHeaders.isEmpty ? null : latestHeaders.last.createdAt;
+    var wakefulAt = _latest(lastExertionAt, lastMessageAt);
+    if (lastMessageAt != null && lastMessageAt.isAfter(updatedAt)) {
+      // A first message after waking must end the overnight interval, not
+      // discard it. Read a single predecessor and a bounded timestamp prefix
+      // from the created_at index. Never infer quiet across omitted messages.
+      final start = updatedAt.millisecondsSinceEpoch;
+      final rows = await (await db.database).rawQuery('''
+        SELECT MAX(created_at) AS created_at FROM messages WHERE created_at <= ?
+        UNION ALL
+        SELECT created_at FROM (
+          SELECT created_at FROM messages
+          WHERE created_at > ? AND created_at <= ?
+          ORDER BY created_at LIMIT 128
+        )
+        ORDER BY created_at
+      ''', [start, start, now.millisecondsSinceEpoch]);
+      var previous = lastExertionAt;
+      for (final row in rows) {
+        final stamp = row['created_at'] as int?;
+        if (stamp == null) continue;
+        final at = DateTime.fromMillisecondsSinceEpoch(stamp);
+        if (previous != null && !at.isAfter(previous)) continue;
+        if (at.isAfter(updatedAt)) {
+          debt = FatigueAffectPolicy.repaySleepDebt(
+            sleepDebt: debt,
+            updatedAt: updatedAt,
+            now: at,
+            lastWakefulAt: previous,
+          );
+          if (debt <= 0) return 0;
+        }
+        previous = at;
+      }
+      // A message may have been committed since the header read.
+      wakefulAt = _latest(wakefulAt, previous);
+    }
+    return FatigueAffectPolicy.repaySleepDebt(
+      sleepDebt: debt,
+      updatedAt: updatedAt,
+      now: now,
+      lastWakefulAt: wakefulAt,
     );
   }
 

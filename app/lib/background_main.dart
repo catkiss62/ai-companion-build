@@ -132,8 +132,10 @@ Future<void> companionBackgroundMain() async {
 Future<void> _clearBackgroundErrorSafely(AppDatabase db) async {
   try {
     if (!await db.brainWorkAllowed()) return;
-    await db.setSetting('last_background_error', '');
-    await db.setSetting('last_background_error_category', 'none');
+    await db.setSettingsAtomically({
+      'last_background_error': '',
+      'last_background_error_category': 'none',
+    });
   } catch (_) {}
 }
 
@@ -142,20 +144,13 @@ Future<void> _recordBackgroundErrorSafely(AppDatabase db, Object error) async {
     if (!await db.brainWorkAllowed()) return;
     final previous =
         int.tryParse(await db.getSetting('background_error_count') ?? '') ?? 0;
-    await db.setSetting('background_error_count', (previous + 1).toString());
     final raw = error.toString();
-    await db.setSetting(
-      'last_background_error',
-      raw.length <= 320 ? raw : raw.substring(0, 320),
-    );
-    await db.setSetting(
-      'last_background_error_category',
-      classifyRuntimeError(error),
-    );
-    await db.setSetting(
-      'last_background_error_at',
-      DateTime.now().millisecondsSinceEpoch.toString(),
-    );
+    await db.setSettingsAtomically({
+      'background_error_count': (previous + 1).toString(),
+      'last_background_error': raw.length <= 320 ? raw : raw.substring(0, 320),
+      'last_background_error_category': classifyRuntimeError(error),
+      'last_background_error_at': DateTime.now().millisecondsSinceEpoch.toString(),
+    });
   } catch (_) {}
 }
 

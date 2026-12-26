@@ -286,7 +286,7 @@ class _SystemPageState extends State<SystemPage> with WidgetsBindingObserver {
       final posted = delayedProactiveTest['notificationPosted'] == true;
       return '上次：App=${label.isEmpty ? '未识别' : label} · 来源=$source · '
           '取样=$retries次 · App识别=${label.isEmpty ? '失败' : '成功'} · '
-          '弹窗=${posted ? '已发布' : '失败'}';
+          '${delayedNotificationOutcome(posted, delayedProactiveTest['notificationReason'])}';
     }
     if (state == 'cancelled') return '上次测试已取消';
     return '尚未测试';

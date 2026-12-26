@@ -107,6 +107,7 @@ object CurrentAppResolver {
 
     /** Called only for a real external Accessibility window, never its text. */
     fun noteForegroundApp(context: Context, packageName: String, source: String) {
+        if (source.startsWith("accessibility_") && !CompanionRuntimeState.accessibilityConnected) return
         if (!isTrackablePackage(context, packageName)) return
         val now = System.currentTimeMillis()
         CompanionRuntimeState.noteForegroundWindow(packageName)
@@ -115,6 +116,15 @@ object CurrentAppResolver {
             .putLong(KEY_OBSERVED_AT, now)
             .putString(KEY_SOURCE, source.take(40))
             .apply()
+    }
+
+    /** An independently observed UsageStats result survives a service rebind. */
+    fun clearAccessibilityWindow(context: Context, reason: String) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString(KEY_SOURCE, "").orEmpty().startsWith("usage_")) return
+        if (prefs.contains(KEY_PACKAGE) || CompanionRuntimeState.foregroundWindowSnapshot() != null) {
+            clearTrackedApp(context, reason)
+        }
     }
 
     /** Launcher/screen-off are boundaries; an old app cannot leak across them. */
@@ -210,7 +220,8 @@ object CurrentAppResolver {
             },
             persisted,
         ).filter {
-            isTrackablePackage(context, it.first) &&
+            (it.third.startsWith("usage_") || CompanionRuntimeState.accessibilityConnected) &&
+                isTrackablePackage(context, it.first) &&
                 now - it.second in 0..TRACKED_APP_MAX_AGE_MS
         }.maxByOrNull { it.second }
         if (accessibility != null) {

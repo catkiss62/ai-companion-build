@@ -17,11 +17,13 @@ class NotificationActivity {
 
   // Legacy Android rows did not always identify MessagingStyle. A missing
   // category alone is insufficient to classify a browser event as chat.
+  static const legacyPackages = {
+    'com.tencent.mobileqq', 'com.tencent.mm', 'org.telegram.messenger',
+    'com.whatsapp', 'com.google.android.apps.messaging',
+  };
+
   static bool communication(String package, String category, bool messaging) =>
-      category == 'msg' || messaging || (category.isEmpty && const {
-        'com.tencent.mobileqq', 'com.tencent.mm', 'org.telegram.messenger',
-        'com.whatsapp', 'com.google.android.apps.messaging',
-      }.contains(package));
+      category == 'msg' || messaging || (category.isEmpty && legacyPackages.contains(package));
 
   static NotificationActivity collect(List<Map<String, Object?>> rows, DateTime now) {
     final end = now.millisecondsSinceEpoch;

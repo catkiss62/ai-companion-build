@@ -74,6 +74,7 @@ class AccessibilityBridgeService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (activeService !== this) return
         val e = event ?: return
         val sourcePackage = e.packageName?.toString().orEmpty()
         val allowedPackage = PrivacyFilter.allowPackage(sourcePackage)
@@ -297,7 +298,8 @@ class AccessibilityBridgeService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         cancelWindowProbe()
-        if (activeService === this) activeService = null
+        if (activeService !== this) return super.onUnbind(intent)
+        activeService = null
         CompanionRuntimeState.markAccessibilityDisconnected(this, "unbound")
         NativeEventStore.addDeviceEvent(
             this,
@@ -311,8 +313,8 @@ class AccessibilityBridgeService : AccessibilityService() {
 
     override fun onDestroy() {
         cancelWindowProbe()
-        if (activeService === this) activeService = null
-        if (CompanionRuntimeState.accessibilityConnected) {
+        if (activeService === this) {
+            activeService = null
             CompanionRuntimeState.markAccessibilityDisconnected(this, "destroyed")
         }
         CompanionRuntimeState.noteAccessibilityDestroyed(this)

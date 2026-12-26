@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/chat_api_provider.dart';
+import 'package:ai_companion_localfirst/core/ai/third_channel_config.dart';
 import 'package:ai_companion_localfirst/core/presentation/inline_feedback.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/brain_work_fence.dart';
@@ -24,6 +25,25 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _CountedReplySettings extends SecureConfig {
+  _CountedReplySettings() : super.forTesting(const FlutterSecureStorage());
+  int secondReads = 0;
+  int thirdReads = 0;
+  bool relay = true;
+
+  @override
+  Future<ChatApiProvider> readChatProvider() async {
+    secondReads++;
+    return relay ? ChatApiProvider.aiWangYouGemini : ChatApiProvider.deepSeek;
+  }
+
+  @override
+  Future<ThirdChannelConfig> readThirdChannel() async {
+    thirdReads++;
+    return const ThirdChannelConfig();
+  }
+}
 
 class _Paths extends PathProviderPlatform {
   _Paths(this.path);
@@ -88,6 +108,34 @@ void main() {
     );
     return (await db.messageById('reply'))!;
   }
+
+  test('idle sync skips secure reads and external reply controls refresh on return', () async {
+    final credentials = _CountedReplySettings();
+    final chat = ChatController(db: db, secureConfig: credentials);
+    addTearDown(chat.dispose);
+    for (var i = 0; i < 5; i++) {
+      await chat.syncExternalMessages();
+    }
+    expect((credentials.secondReads, credentials.thirdReads), (0, 0));
+
+    final id = await start();
+    await chat.syncExternalMessages();
+    expect(chat.showManualReplyControl, isTrue);
+    await chat.syncExternalMessages();
+    expect((credentials.secondReads, credentials.thirdReads), (1, 1));
+
+    credentials.relay = false;
+    chat.invalidateExternalReplyControls();
+    await chat.syncExternalMessages();
+    expect(chat.showManualReplyControl, isFalse);
+    expect((credentials.secondReads, credentials.thirdReads), (2, 2));
+
+    await complete(id, '「已经回来了」');
+    await chat.syncExternalMessages();
+    expect(chat.messages.last.id, 'reply');
+    expect(chat.externalGenerationActive, isFalse);
+    expect((credentials.secondReads, credentials.thirdReads), (2, 2));
+  });
 
   http.Response translation(String text) => http.Response(
     jsonEncode({

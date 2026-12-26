@@ -44,6 +44,7 @@ import '../integration/moe_expression_prompt_adapter.dart';
 import '../moe/application/moe_dynamics_policy.dart';
 import '../moe/infrastructure/sqlite_moe_repository.dart';
 import '../models/desire_state.dart';
+import '../models/proactive_notification_settings.dart';
 import '../models/thought.dart';
 import '../platform/android_bridge.dart';
 import '../storage/secure_config.dart';
@@ -1862,11 +1863,11 @@ class PreflightDiagnosticsService {
             capabilities['delayedProactiveTestLabelResolved'] == true;
         checks.add(PreflightCheck(
           id: 'delayed_proactive_notification',
-          title: '5分钟测试 · 通知送达',
+          title: '5分钟测试 · 通知发布',
           level: notificationPosted ? 'pass' : 'warn',
           summary: notificationPosted
-              ? '测试已到点并成功向 Android 发布对话通知。'
-              : '测试已到点，但通知未成功发布；请查看通知原因与频道状态。',
+              ? '已向 Android 提交通知，横幅是否可见需在手机上确认。'
+              : '测试已到点，${delayedNotificationOutcome(false, capabilities['delayedProactiveTestNotificationReason'])}。',
         ));
         checks.add(PreflightCheck(
           id: 'delayed_proactive_current_app',

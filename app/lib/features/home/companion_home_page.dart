@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../../core/database/app_database.dart';
@@ -7,6 +5,7 @@ import '../../core/continuity/daily_continuity_presentation.dart';
 import '../../core/models/interaction_session.dart';
 import '../../core/models/proactive_intent.dart';
 import '../../core/platform/memory_galaxy.dart';
+import '../../core/presentation/visible_page_refresh.dart';
 import '../../core/relationship/relationship_presentation.dart';
 import '../relationship/relationship_page.dart';
 import 'companion_home_state.dart';
@@ -25,72 +24,40 @@ class CompanionHomePage extends StatefulWidget {
 }
 
 class _CompanionHomePageState extends State<CompanionHomePage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, VisiblePageRefresh<CompanionHomePage> {
   late final CompanionHomeRepository repository =
       CompanionHomeRepository(AppDatabase.instance);
 
   CompanionHomeSnapshot? snapshot;
-  Timer? refreshTimer;
   bool loading = true;
-  bool refreshing = false;
   bool openingGalaxy = false;
   String? error;
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _refresh();
-    refreshTimer = Timer.periodic(const Duration(seconds: 12), (_) {
-      unawaited(_refresh(silent: true));
-    });
-  }
+  Duration get refreshInterval => const Duration(seconds: 12);
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      unawaited(_refresh(silent: true));
-    }
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    refreshTimer?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _refresh({bool silent = false}) async {
-    if (refreshing) return;
-    refreshing = true;
-    if (!silent && mounted) {
-      setState(() {
-        loading = snapshot == null;
-        error = null;
-      });
-    }
+  Future<void> refreshVisiblePage() async {
+    final current = captureVisibleVisit();
     try {
       final next = await repository.load();
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         snapshot = next;
         loading = false;
         error = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         loading = false;
         error = '暂时没能刷新她的状态，请下拉再试。';
       });
-    } finally {
-      refreshing = false;
     }
   }
 
   Future<void> _openTransfer() async {
     await Navigator.of(context).pushNamed('/transfer');
-    if (mounted) await _refresh(silent: true);
   }
 
   Future<void> _openMemoryGalaxy() async {
@@ -129,7 +96,7 @@ class _CompanionHomePageState extends State<CompanionHomePage>
     final session = data?.activeSession;
     final perception = data?.latestPerception;
     return RefreshIndicator(
-      onRefresh: _refresh,
+      onRefresh: refreshNow,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(18, 20, 18, 28),

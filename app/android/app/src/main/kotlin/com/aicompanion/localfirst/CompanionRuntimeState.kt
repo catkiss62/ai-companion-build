@@ -494,6 +494,8 @@ object CompanionRuntimeState {
     }
 
     fun markAccessibilityConnected(context: Context) {
+        // A killed process may not have received onUnbind for the old window.
+        CurrentAppResolver.clearAccessibilityWindow(context, "accessibility_reconnected")
         accessibilityConnected = true
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.edit()
@@ -512,6 +514,7 @@ object CompanionRuntimeState {
 
     fun markAccessibilityDisconnected(context: Context, reason: String) {
         accessibilityConnected = false
+        CurrentAppResolver.clearAccessibilityWindow(context, "accessibility_$reason")
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.edit()
             .putLong(KEY_ACCESSIBILITY_LAST_DISCONNECTED, System.currentTimeMillis())

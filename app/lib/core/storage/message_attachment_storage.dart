@@ -335,16 +335,24 @@ class MessageAttachmentStorage {
   // Query owners after taking the same lock as restore/optimization. A caller's
   // pre-lock snapshot can refer to a completely different restored database.
   Future<int> pruneUnreferencedFiles({required AppDatabase db}) => SharedMediaLock.run(() async {
-    final owners = await db.allMessageAttachments();
-    final referenced = owners.expand((item) => [item.originalPath, item.thumbnailPath])
-        .where((path) => !MediaBlobStorage.isMediaReference(path))
-        .map(requireSafeRelativePath)
-        .toSet();
     final root = await rootDirectory;
-    var deleted = 0;
+    final folders = <Directory>[];
     for (final folder in const ['originals', 'thumbnails']) {
       final directory = Directory(p.join(root.path, folder));
-      if (!await directory.exists()) continue;
+      if (await directory.exists()) folders.add(directory);
+    }
+    if (folders.isEmpty) return 0;
+    // Only file ownership matters here. Never hydrate vision details for
+    // every historic image just to reconcile the two legacy directories.
+    final paths = await (await db.database).query('message_attachments',
+        columns: const ['original_path', 'thumbnail_path']);
+    final referenced = paths.expand((row) => [
+      row['original_path'] as String, row['thumbnail_path'] as String,
+    ]).where((path) => !MediaBlobStorage.isMediaReference(path))
+        .map(requireSafeRelativePath).toSet();
+    var deleted = 0;
+    for (final directory in folders) {
+      final folder = p.basename(directory.path);
       await for (final entity in directory.list(followLinks: false)) {
         if (entity is! File) continue;
         final relative = p.posix.join(folder, p.basename(entity.path));

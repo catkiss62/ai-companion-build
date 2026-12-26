@@ -4,6 +4,7 @@ plugins {
 }
 val syncProductionSources = tasks.register<Sync>("syncProductionSources") {
     from("../../android/app/src/main/kotlin/com/aicompanion/localfirst") {
+        include("MessageChannelStatus.kt", "CurrentAppResolver.kt", "CompanionRuntimeState.kt")
         include("RoomTiltFilter.kt", "OverlayBubblePosition.kt", "pet/PetOverlayContract.kt")
         include("GeneratedImageLibrary.kt", "SongLibraryFiles.kt", "PlaybackSessionRegistry.kt", "VoiceExportPcmTuning.kt", "VoiceExportOwnership.kt", "memory/BgeTokenizer.kt")
     }
@@ -14,6 +15,7 @@ val syncProductionSources = tasks.register<Sync>("syncProductionSources") {
 }
 val syncProductionTests = tasks.register<Sync>("syncProductionTests") {
     from("../../android/app/src/test/kotlin/com/aicompanion/localfirst") {
+        include("OverlayMessageChannelTest.kt", "OverlayForegroundWindowTest.kt")
         include("RoomTiltFilterTest.kt", "OverlayBubblePositionTest.kt", "pet/R22PetPolicyTest.kt")
         include("singing/R21SongLibraryTest.kt", "R21PlaybackSessionTest.kt", "VoiceExportPcmTuningTest.kt", "VoiceExportOwnershipTest.kt", "memory/BgeTokenizerTest.kt")
     }

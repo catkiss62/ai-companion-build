@@ -597,6 +597,10 @@ class ConversationSourceStore {
       await db.execute('ALTER TABLE messages ADD COLUMN source_ingest_seq INTEGER NOT NULL DEFAULT 0');
     }
     await DerivedSourceStore.ensureSchema(db);
+    // Most databases have no gaps. Keep that lookup independent of history
+    // size while preserving the deterministic order for legacy rows.
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_message_missing_source_seq '
+      'ON messages(created_at, id) WHERE source_ingest_seq <= 0');
     await initializeSequences(db);
     await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_message_source_seq '
       'ON messages(source_ingest_seq) WHERE source_ingest_seq > 0');
@@ -615,14 +619,18 @@ class ConversationSourceStore {
     var highWater = saved > maximum ? saved : maximum;
     final consumed = await _consumedSequenceCeiling(db);
     if (consumed > highWater) highWater = consumed;
-    final backfill = db.batch();
-    for (final row in missing) {
-      backfill.update('messages', {'source_ingest_seq': ++highWater},
-        where: 'id = ?', whereArgs: [row['id']]);
+    if (missing.isNotEmpty) {
+      final backfill = db.batch();
+      for (final row in missing) {
+        backfill.update('messages', {'source_ingest_seq': ++highWater},
+          where: 'id = ?', whereArgs: [row['id']]);
+      }
+      await backfill.commit(noResult: true);
     }
-    await backfill.commit(noResult: true);
-    await db.insert('settings', {'key': sequenceKey,
-      'value': '$highWater'}, conflictAlgorithm: ConflictAlgorithm.replace);
+    if (old.isEmpty || old.single['value'] != '$highWater') {
+      await db.insert('settings', {'key': sequenceKey,
+        'value': '$highWater'}, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
     if ((await db.query('settings', columns: ['key'], where: 'key = ?',
       whereArgs: [legacySummaryCoveredKey], limit: 1)).isEmpty) {
       final hasSummary = (await db.rawQuery('PRAGMA table_info(conversation_summaries)')).isNotEmpty;

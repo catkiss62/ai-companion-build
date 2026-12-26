@@ -1,4 +1,5 @@
 import '../../core/presentation/section_icon.dart';
+import '../../core/presentation/visible_page_refresh.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -17,7 +18,8 @@ class QqPrivateSettingsPage extends StatefulWidget {
   State<QqPrivateSettingsPage> createState() => _QqPrivateSettingsPageState();
 }
 
-class _QqPrivateSettingsPageState extends State<QqPrivateSettingsPage> {
+class _QqPrivateSettingsPageState extends State<QqPrivateSettingsPage>
+    with WidgetsBindingObserver, VisiblePageRefresh<QqPrivateSettingsPage> {
   static const _channel = MethodChannel('ai_companion/qq_private_control');
   final _appId = TextEditingController();
   final _secret = TextEditingController();
@@ -26,39 +28,41 @@ class _QqPrivateSettingsPageState extends State<QqPrivateSettingsPage> {
   bool _loading = true, _busy = false, _hideSecret = true;
   String _notice = '';
   String _replyChannel = 'first';
-  Timer? _timer;
   int _stateRequest = 0;
 
   @override
-  void initState() {
-    super.initState();
-    unawaited(_load());
-    _timer = Timer.periodic(const Duration(seconds: 2), (_) { if (!_busy) unawaited(_refresh()); });
-  }
+  Duration get refreshInterval => const Duration(seconds: 2);
 
-  Future<void> _load() async {
+  @override
+  Future<void> refreshVisiblePage() async {
+    if (_busy) return;
+    if (!_loading) return _refresh();
+    final current = captureVisibleVisit();
     try {
       final config = await QqPrivateConfig.read();
       final provider = await SecureConfig.instance.readChatProvider();
-      if (!mounted) return;
+      if (!current()) return;
       _replyChannel = config.replyChannel.isEmpty ? (provider.isGeminiRelay ? 'second' : 'first') : config.replyChannel;
       _config = config; _appId.text = config.appId; _secret.text = config.secret;
       await _refresh();
-    } catch (_) { if (mounted) setState(() => _notice = '配置读取失败，请退出后重试。');
-    } finally { if (mounted) setState(() => _loading = false); }
+    } catch (_) { if (current()) setState(() => _notice = '配置读取失败，请退出后重试。');
+    } finally { if (current()) setState(() => _loading = false); }
   }
 
   Future<void> _refresh() async {
+    final current = captureVisibleVisit();
+    if (!current()) return;
     final request = ++_stateRequest;
     try {
       final state = await _channel.invokeMapMethod<Object?, Object?>('snapshot');
       if (state == null || state['autoReconnect'] is! bool) {
         throw const FormatException('QQ connection preference unavailable');
       }
+      if (!current() || request != _stateRequest) return;
       final config = await QqPrivateConfig.read();
-      if (mounted && request == _stateRequest) setState(() { _state = state; _config = config;
+      if (current() && request == _stateRequest) setState(() { _state = state; _config = config;
         if (config.replyChannel.isNotEmpty) _replyChannel = config.replyChannel; });
-    } catch (_) { if (mounted && request == _stateRequest) setState(() => _notice = '暂时无法读取后台连接状态，保留上次显示。'); }
+    } catch (_) { if (current() && request == _stateRequest) setState(() => _notice = '暂时无法读取后台连接状态，保留上次显示。'); }
   }
 
   Future<void> _run(Future<void> Function() action) async {
@@ -166,7 +170,7 @@ class _QqPrivateSettingsPageState extends State<QqPrivateSettingsPage> {
   };
 
   @override
-  void dispose() { _timer?.cancel(); _appId.dispose(); _secret.dispose(); super.dispose(); }
+  void dispose() { _appId.dispose(); _secret.dispose(); super.dispose(); }
 
   @override
   Widget build(BuildContext context) {

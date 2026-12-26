@@ -8,6 +8,12 @@ import '../../core/sync/snapshot_restore_coordinator.dart';
 import '../../widgets/action_tint_text.dart';
 
 abstract final class ChatAppearanceSettings {
+  // The same editors can be reached through More while Chat stays mounted.
+  // Browsing the drawer itself must not imply a settings visit.
+  static int _editorVisit = 0;
+  static int get editorVisit => _editorVisit;
+  static void recordEditorVisit() => _editorVisit++;
+
   /// A single query prevents the mounted chat from mixing values across an
   /// import. All these settings are small scalars, never arbitrary text.
   static final _keys = <String>[

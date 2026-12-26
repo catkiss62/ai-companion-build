@@ -84,11 +84,23 @@ void main() {
         expect(values['large'], large);
         expect(values['small'], '保留');
         expect(limited.largestRowBytes, lessThan(128 * 1024));
-        expect(limited.queries, greaterThan(40));
+        expect(limited.queries, 9); // One projection followed by eight bounded pages.
       });
       expect(await db.getSetting('large'), large);
     },
   );
+
+  test('page boundaries preserve the next character and embedded NUL', () async {
+    const size = SqliteSettingsReader.chunkBytes;
+    for (final extra in ['', '🧭\u0000尾']) {
+      final value = "${'x' * (9 * size - 1)}$extra";
+      await db.setSetting('boundary', value);
+      final limited = _WindowBoundExecutor(await db.database);
+      expect(await SqliteSettingsReader.read(limited, 'boundary'), value);
+      expect(limited.largestRowBytes, lessThan(128 * 1024));
+      expect(limited.queries, extra.isEmpty ? 2 : 3);
+    }
+  });
 
   test('export JSON and restore keep complete multi MiB settings', () async {
     await db.setSetting('test_large', large);
@@ -147,9 +159,8 @@ class _ShortChunkExecutor extends _WindowBoundExecutor {
     final rows = await super.rawQuery(sql, arguments);
     if (sql.startsWith('SELECT substr(')) {
       return [
-        {
-          'value_chunk': <int>[0],
-        },
+        {...rows.first, 'value_chunk': <int>[0]},
+        ...rows.skip(1),
       ];
     }
     return rows;

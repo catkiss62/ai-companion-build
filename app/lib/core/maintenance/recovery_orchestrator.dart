@@ -476,15 +476,11 @@ class RecoveryOrchestrator {
       _orchestratorLease,
       holdFor: const Duration(minutes: 6),
     )) return;
-    await db.setSetting(
-      'recovery_orchestrator_last_started_at',
-      startedAt.millisecondsSinceEpoch.toString(),
-    );
-    await db.setSetting('recovery_orchestrator_state', 'running');
-    await db.setSetting(
-      'recovery_orchestrator_last_wake_reason',
-      _compact(wakeReason, 120),
-    );
+    await db.setSettingsAtomically({
+      'recovery_orchestrator_last_started_at': startedAt.millisecondsSinceEpoch.toString(),
+      'recovery_orchestrator_state': 'running',
+      'recovery_orchestrator_last_wake_reason': _compact(wakeReason, 120),
+    });
   }
 
   Future<void> _markCompleted({
@@ -502,26 +498,16 @@ class RecoveryOrchestrator {
           await db.getSetting('recovery_orchestrator_cycle_count') ?? '',
         ) ??
         0;
-    await db.setSetting('recovery_orchestrator_cycle_count', '${count + 1}');
-    await db.setSetting(
-      'recovery_orchestrator_last_completed_at',
-      now.millisecondsSinceEpoch.toString(),
-    );
-    await db.setSetting('recovery_orchestrator_state', state);
-    await db.setSetting(
-      'recovery_orchestrator_last_wake_reason',
-      _compact(wakeReason, 120),
-    );
-    await db.setSetting('recovery_orchestrator_last_error', '');
-    await db.setSetting('recovery_orchestrator_last_error_category', 'none');
-    await db.setSetting(
-      'recovery_orchestrator_next_wake_at',
-      now.add(nextDelay).millisecondsSinceEpoch.toString(),
-    );
-    await db.setSetting(
-      'recovery_orchestrator_last_proactive_reason',
-      _compact(proactiveReason, 220),
-    );
+    await db.setSettingsAtomically({
+      'recovery_orchestrator_cycle_count': '${count + 1}',
+      'recovery_orchestrator_last_completed_at': now.millisecondsSinceEpoch.toString(),
+      'recovery_orchestrator_state': state,
+      'recovery_orchestrator_last_wake_reason': _compact(wakeReason, 120),
+      'recovery_orchestrator_last_error': '',
+      'recovery_orchestrator_last_error_category': 'none',
+      'recovery_orchestrator_next_wake_at': now.add(nextDelay).millisecondsSinceEpoch.toString(),
+      'recovery_orchestrator_last_proactive_reason': _compact(proactiveReason, 220),
+    });
   }
 
   Future<void> _markFailed(Object error, String wakeReason) async {
@@ -531,31 +517,15 @@ class RecoveryOrchestrator {
       holdFor: const Duration(minutes: 2),
     )) return;
     final now = DateTime.now();
-    await db.setSetting('recovery_orchestrator_state', 'error');
-    await db.setSetting(
-      'recovery_orchestrator_last_completed_at',
-      now.millisecondsSinceEpoch.toString(),
-    );
-    await db.setSetting(
-      'recovery_orchestrator_last_wake_reason',
-      _compact(wakeReason, 120),
-    );
-    await db.setSetting(
-      'recovery_orchestrator_last_error',
-      _compact(error.toString(), 360),
-    );
-    await db.setSetting(
-      'recovery_orchestrator_last_error_category',
-      classifyRuntimeError(error),
-    );
-    await db.setSetting(
-      'recovery_orchestrator_last_error_at',
-      now.millisecondsSinceEpoch.toString(),
-    );
-    await db.setSetting(
-      'recovery_orchestrator_next_wake_at',
-      now.add(const Duration(minutes: 10)).millisecondsSinceEpoch.toString(),
-    );
+    await db.setSettingsAtomically({
+      'recovery_orchestrator_state': 'error',
+      'recovery_orchestrator_last_completed_at': now.millisecondsSinceEpoch.toString(),
+      'recovery_orchestrator_last_wake_reason': _compact(wakeReason, 120),
+      'recovery_orchestrator_last_error': _compact(error.toString(), 360),
+      'recovery_orchestrator_last_error_category': classifyRuntimeError(error),
+      'recovery_orchestrator_last_error_at': now.millisecondsSinceEpoch.toString(),
+      'recovery_orchestrator_next_wake_at': now.add(const Duration(minutes: 10)).millisecondsSinceEpoch.toString(),
+    });
   }
 
   Duration _smallestDelay(Duration fallback, [Duration? a, Duration? b]) {

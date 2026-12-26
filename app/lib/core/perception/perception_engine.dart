@@ -68,7 +68,6 @@ class PerceptionEngine {
 
     final context = await contextRefresher.refresh(
       reason: force ? 'manual_perception_capture' : 'inner_state_heartbeat',
-      now: now,
     );
     if (context == null) return null;
     final deviceLabel = await android.deviceLabel();

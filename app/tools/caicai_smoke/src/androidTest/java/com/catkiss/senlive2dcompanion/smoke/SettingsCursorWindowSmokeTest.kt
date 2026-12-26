@@ -47,20 +47,37 @@ class SettingsCursorWindowSmokeTest {
                         val bytes = ByteArrayOutputStream(length)
                         bytes.write(first)
                         var offset = first.size
+                        var pages = 0
                         while (offset < length) {
-                            val count = minOf(chunkBytes, length - offset)
-                            val partSql = "SELECT substr(CAST(value AS BLOB), ?, ?) AS value_chunk " +
-                                "FROM settings WHERE key = ?"
-                            (db.rawQuery(partSql, arrayOf((offset + 1).toString(), count.toString(), key)) as SQLiteCursor).use { part ->
+                            val pageBytes = minOf(8 * chunkBytes, length - offset)
+                            val rows = (pageBytes + chunkBytes - 1) / chunkBytes
+                            val partSql = "SELECT substr(page, n * ? + 1, ?) AS value_chunk, n AS part_no " +
+                                "FROM (SELECT substr(CAST(value AS BLOB), ?, ?) AS page " +
+                                "FROM settings WHERE key = ? LIMIT 1) " +
+                                "CROSS JOIN (SELECT 0 AS n UNION ALL SELECT 1 UNION ALL SELECT 2 " +
+                                "UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 " +
+                                "UNION ALL SELECT 6 UNION ALL SELECT 7) " +
+                                "WHERE n < CAST(? AS INTEGER) ORDER BY n"
+                            val args = arrayOf(chunkBytes.toString(), chunkBytes.toString(),
+                                (offset + 1).toString(), pageBytes.toString(), key, rows.toString())
+                            (db.rawQuery(partSql, args) as SQLiteCursor).use { part ->
                                 part.setWindow(CursorWindow("settings-chunk", 512L * 1024L))
-                                assertTrue(part.moveToFirst())
-                                val data = part.getBlob(0)
-                                assertEquals(count, data.size)
-                                bytes.write(data)
-                                offset += data.size
+                                var index = 0
+                                while (part.moveToNext()) {
+                                    assertEquals(index++, part.getInt(1))
+                                    val data = part.getBlob(0)
+                                    assertEquals(minOf(chunkBytes, length - offset), data.size)
+                                    bytes.write(data)
+                                    offset += data.size
+                                }
+                                assertEquals(rows, index)
                             }
+                            pages++
                         }
-                        if (key == "large") assertArrayEquals(expected, bytes.toByteArray())
+                        if (key == "large") {
+                            assertEquals(8, pages)
+                            assertArrayEquals(expected, bytes.toByteArray())
+                        }
                         restored[key] = bytes.toString("UTF-8")
                     }
                 }

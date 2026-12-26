@@ -1,8 +1,7 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../../core/database/app_database.dart';
+import '../../core/presentation/visible_page_refresh.dart';
 import 'qq_singing_requests.dart';
 import 'singing_request.dart';
 import 'singing_request_panel.dart';
@@ -15,30 +14,20 @@ class QqSingingInbox extends StatefulWidget {
   State<QqSingingInbox> createState() => _QqSingingInboxState();
 }
 
-class _QqSingingInboxState extends State<QqSingingInbox> {
+class _QqSingingInboxState extends State<QqSingingInbox>
+    with WidgetsBindingObserver, VisiblePageRefresh<QqSingingInbox> {
   final requests = QqSingingRequests(AppDatabase.instance);
-  Timer? _refresh;
   List<QqSingingTicket> _items = [];
   String _snapshot = '';
   int _revision = 0;
-  bool _reading = false;
   final _busy = <String>{};
-  @override
-  void initState() {
-    super.initState();
-    _read();
-    _refresh = Timer.periodic(const Duration(seconds: 5), (_) => _read());
-  }
 
   @override
-  void dispose() {
-    _refresh?.cancel();
-    super.dispose();
-  }
+  Duration get refreshInterval => const Duration(seconds: 5);
 
-  Future<void> _read() async {
-    if (_reading) return;
-    _reading = true;
+  @override
+  Future<void> refreshVisiblePage() async {
+    final current = captureVisibleVisit();
     final revision = _revision;
     try {
       final all = await requests.appTickets();
@@ -51,7 +40,7 @@ class _QqSingingInboxState extends State<QqSingingInbox> {
                     widget.singer.forRequest(r.renderRequest) == null),
           )
           .toList();
-      if (!mounted || revision != _revision) return;
+      if (!current() || revision != _revision) return;
       final snapshot = rows.map((t) => t.encode()).join();
       if (snapshot != _snapshot) {
         setState(() {
@@ -61,8 +50,6 @@ class _QqSingingInboxState extends State<QqSingingInbox> {
       }
     } catch (e) {
       debugPrint('QQ song inbox: ${e.runtimeType}');
-    } finally {
-      _reading = false;
     }
   }
 
@@ -95,7 +82,7 @@ class _QqSingingInboxState extends State<QqSingingInbox> {
         _snapshot = _items.map((row) => row.encode()).join();
       });
     } catch (e) {
-      await _read();
+      await refreshNow();
       if (mounted) {
         ScaffoldMessenger.of(
           context,

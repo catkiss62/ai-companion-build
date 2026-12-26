@@ -2,6 +2,7 @@ import '../database/app_database.dart';
 import '../diagnostics/proactive_policy_telemetry.dart';
 import '../platform/android_bridge.dart';
 import 'perception_interpreter.dart';
+import 'recent_activity_signals.dart';
 
 class CurrentDeviceContextCapture {
   const CurrentDeviceContextCapture({
@@ -46,18 +47,16 @@ class CurrentDeviceContextRefresher {
     if (!await db.brainWorkAllowed()) return null;
     if ((await db.getSetting('perception_enabled')) == '0') return null;
 
-    final instant = now ?? DateTime.now();
     try {
       final deviceState = await android.getPerceptionState();
       var usage =
           deviceState.usageAccess || deviceState.accessibilityConnected
               ? await android.getRecentUsage(minutes: 90)
               : const <UsageEventInfo>[];
-      final recentSignals = await db.recentDeviceEvents(
-        minutes: 30,
-        activityOnly: true,
-        limit: 240,
-      );
+      // Android stamps the live foreground result during the call. A cutoff
+      // taken before dispatch would reject that sample as a future event.
+      var instant = now ?? DateTime.now();
+      final recentSignals = await recentActivitySignals(db, instant);
       final deviceStateEvents = await db.recentDeviceStateEvents();
       var interpretation = interpreter.interpret(
         usage: usage,
@@ -88,6 +87,7 @@ class CurrentDeviceContextRefresher {
           currentAppRetryUsed = true;
           final retried = await android.resolveCurrentAppWithRetries();
           if (retried != null) {
+            instant = now ?? DateTime.now();
             usage = <UsageEventInfo>[...usage, retried];
             interpretation = interpreter.interpret(
               usage: usage,
@@ -141,7 +141,8 @@ class CurrentDeviceContextRefresher {
       // A transfer can begin while the Android snapshot is being interpreted.
       // Do not let the old device persist even short-lived Awareness after it
       // has lost Active Brain ownership.
-      if (!await db.brainWorkAllowed()) return null;
+      if (!await db.brainWorkAllowed() ||
+          await db.getSetting('perception_enabled') == '0') return null;
       await db.syncAwarenessObservations(
         drafts: interpretation.observations,
         managedKeys: interpretation.managedKeys,
@@ -203,6 +204,8 @@ class CurrentDeviceContextRefresher {
       );
       await db.setSetting('current_context_last_error', '');
 
+      // Tool reads use the capture directly, bypassing the Awareness query.
+      if (await db.getSetting('perception_enabled') == '0') return null;
       return CurrentDeviceContextCapture(
         at: instant,
         deviceState: deviceState,

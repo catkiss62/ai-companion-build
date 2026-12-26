@@ -245,11 +245,18 @@ object CompanionNotification {
             .setShowWhen(true)
             .build()
         val manager = context.getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !manager.areNotificationsEnabled()) {
+        val blocked = try {
+            MessageChannelStatus.blockedReason(manager, channelId)
+        } catch (_: RuntimeException) {
+            // A failed settings query is inconclusive for a probe. Still
+            // attempt real messages on devices with a broken settings API.
+            if (intentKind == "diagnostic_test") "channel_check_failed" else null
+        }
+        if (blocked != null) {
             recordOutcome(
                 context,
                 posted = false,
-                reason = "notifications_disabled",
+                reason = blocked,
                 channelId = channelId,
                 soundKey = normalizedSound,
             )
@@ -258,11 +265,12 @@ object CompanionNotification {
                 source = "system",
                 eventType = "companion_notification_suppressed",
                 appPackage = context.packageName,
-                summary = "主动消息已经写入本地，但系统通知当前被关闭。",
+                summary = "本次通知未发布，请检查系统通知和对应频道。",
+                metadata = mapOf("channel" to channelId, "reason" to blocked),
             )
             return mapOf(
                 "posted" to false,
-                "reason" to "notifications_disabled",
+                "reason" to blocked,
                 "channelId" to channelId,
                 "soundKey" to normalizedSound,
             )

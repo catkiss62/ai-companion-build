@@ -46,6 +46,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R23 foreground evidence, startup, background and visible refresh
+        working-directory: app
+        run: >-
+          flutter test --no-pub --timeout 120s --reporter expanded
+          test/r23_*_test.dart test/sqlite_settings_backup_v04255_test.dart
+          test/reply_revision_ownership_test.dart test/daily_balance_spend_test.dart
+          test/notification_activity_v04286_test.dart test/proactive_notification_settings_test.dart
+          test/perception_interpreter_v20_test.dart test/awareness_observation_test.dart
+          test/fatigue_affect_debt_v04191_test.dart test/phone_activity_evidence_v04273_test.dart
+          test/screen_off_contact_policy_v04115_test.dart test/conversation_source_store_test.dart
+          test/rule_layer_migration_v590_test.dart test/g3_moe_sequence_restore_v042104_test.dart
+          test/message_attachment_test.dart test/failed_reply_ds_recovery_v042130_test.dart
+          test/qq_connection_preference_test.dart
       - name: R22 visible chat, Live2D motion ownership, touch editor and overlay speech
         working-directory: app
         run: >-

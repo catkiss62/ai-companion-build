@@ -154,11 +154,10 @@ class _StartupRecoveryRootState extends State<_StartupRecoveryRoot> with Widgets
         () => AppDatabase.instance.ensureDeviceId().timeout(const Duration(seconds: 10)),
       );
       _markRunning(3);
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-      _markDone(3);
       if (!mounted) return;
       DeepSeekBalance.installDailySampling(AppDatabase.instance);
       if (Platform.isAndroid) _creativeTimer ??= CreativeWorker.startPolling(AppDatabase.instance);
+      _markDone(3);
       setState(() {
         _ready = true;
         _running = false;

@@ -359,7 +359,6 @@ class PromptBuilder {
         reason: mode == PromptGenerationMode.proactive
             ? 'prompt_proactive'
             : 'prompt_user_turn',
-        now: instant,
       );
     } catch (_) {}
     final awareness = await db.activeAwarenessObservations(limit: 6, now: instant);

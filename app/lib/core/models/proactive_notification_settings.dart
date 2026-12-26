@@ -1,3 +1,15 @@
+String delayedNotificationOutcome(bool posted, Object? reason) {
+  if (posted) return '已提交通知';
+  return switch (reason) {
+    'notifications_disabled' => '应用通知已关闭',
+    'channel_disabled' => '该通知频道已关闭',
+    'channel_group_disabled' => '通知频道组已关闭',
+    'channel_missing' => '未找到通知频道',
+    'channel_check_failed' => '无法确认频道状态',
+    _ => '通知未发布',
+  };
+}
+
 enum ProactivePopupMode {
   alwaysPopup,
   smart,

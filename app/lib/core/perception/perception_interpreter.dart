@@ -354,10 +354,8 @@ class PerceptionInterpreter {
   _UsageFacts _summarizeUsage(List<UsageEventInfo> events, DateTime now) {
     if (events.isEmpty) return const _UsageFacts();
     final sorted = [...events]..sort((a, b) => a.timestamp.compareTo(b.timestamp));
-    final starts = <String, DateTime>{};
-    final categoryByPackage = <String, String>{};
     final labelByPackage = <String, String>{};
-    final durationsByCategory = <String, int>{};
+    final elapsedByCategory = <String, int>{};
     String? currentPackage;
     String? currentCategory;
     String? currentAppLabel;
@@ -367,59 +365,65 @@ class PerceptionInterpreter {
     var switchesLast30 = 0;
     final switchSince = now.subtract(const Duration(minutes: 30));
 
+    // Keep sub-minute visits until all intervals in the category are summed.
+    // A new foreground also ends the previous one if Android omitted its pause.
+    void closeInterval(DateTime end) {
+      final start = currentStartedAt;
+      if (start == null || !end.isAfter(start)) return;
+      final key = currentCategory ?? 'unknown';
+      elapsedByCategory[key] = (elapsedByCategory[key] ?? 0) +
+          end.difference(start).inMilliseconds;
+    }
+
     for (final event in sorted) {
       final category = _resolvedCategory(event);
-      categoryByPackage[event.packageName] = category;
       final label = event.appLabel.trim();
       if (label.isNotEmpty) labelByPackage[event.packageName] = label;
       if (event.eventType == 'foreground') {
-        starts[event.packageName] = event.timestamp;
+        if (currentPackage != event.packageName) {
+          closeInterval(event.timestamp);
+          currentStartedAt = event.timestamp;
+          currentCategory = category;
+        } else if (category != 'unknown') {
+          // The live resolver appends a second foreground sample at read time.
+          currentCategory = category;
+        }
         currentPackage = event.packageName;
-        currentCategory = category;
         currentAppLabel = labelByPackage[event.packageName];
         currentSource = event.contextSource;
-        currentStartedAt = event.timestamp;
         if (!event.timestamp.isBefore(switchSince) &&
             lastForegroundPackage != null &&
             lastForegroundPackage != event.packageName) {
           switchesLast30++;
         }
         lastForegroundPackage = event.packageName;
-      } else if (event.eventType == 'background') {
-        final start = starts.remove(event.packageName);
-        if (start != null && event.timestamp.isAfter(start)) {
-          final minutes = event.timestamp.difference(start).inMinutes;
-          final key = categoryByPackage[event.packageName] ?? category;
-          durationsByCategory[key] = (durationsByCategory[key] ?? 0) + minutes;
-        }
-        if (currentPackage == event.packageName) {
-          currentPackage = null;
-          currentCategory = null;
-          currentAppLabel = null;
-          currentSource = null;
-          currentStartedAt = null;
-        }
+      } else if (event.eventType == 'background' &&
+          currentPackage == event.packageName) {
+        closeInterval(event.timestamp);
+        currentPackage = null;
+        currentCategory = null;
+        currentAppLabel = null;
+        currentSource = null;
+        currentStartedAt = null;
       }
     }
-    for (final entry in starts.entries) {
-      final minutes = now.difference(entry.value).inMinutes.clamp(0, 90).toInt();
-      final key = categoryByPackage[entry.key] ?? 'unknown';
-      durationsByCategory[key] = (durationsByCategory[key] ?? 0) + minutes;
-    }
+    closeInterval(now);
 
-    final entries = durationsByCategory.entries.where((e) => e.value > 0).toList()
+    final entries = elapsedByCategory.entries
+        .where((e) => e.value >= Duration.millisecondsPerMinute).toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    final total = entries.fold<int>(0, (sum, e) => sum + e.value);
+    final total = elapsedByCategory.values.fold<int>(0, (sum, ms) => sum + ms);
     final dominant = entries.isEmpty ? null : entries.first;
+    int minutes(int ms) => (ms ~/ Duration.millisecondsPerMinute).clamp(0, 90).toInt();
     return _UsageFacts(
       currentCategory: currentCategory,
       currentAppLabel: currentAppLabel,
       currentSource: currentSource,
       currentStartedAt: currentStartedAt,
-      durationsByCategory: {for (final e in entries) e.key: e.value},
+      durationsByCategory: {for (final e in entries) e.key: minutes(e.value)},
       switchesLast30Minutes: switchesLast30,
       dominantCategory: dominant?.key,
-      dominantMinutes: dominant?.value ?? 0,
+      dominantMinutes: dominant == null ? 0 : minutes(dominant.value),
       dominantShare: dominant == null || total <= 0 ? 0 : dominant.value / total,
     );
   }

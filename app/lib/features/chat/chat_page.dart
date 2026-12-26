@@ -571,6 +571,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   Future<void> _onChatOpened() async {
     final epoch = ++_chatOpenEpoch;
     if (_initializingMessages || !_chatVisible) return;
+    controller.invalidateExternalReplyControls();
     unawaited(_checkNotificationReplies());
     _refreshLanguage().ignore();
     try {
@@ -647,6 +648,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       unawaited(_caicaiMotion.stop());
     }
     if (!oldWidget.active && widget.active) {
+      if (!_initializingMessages && _appearanceVisit != ChatAppearanceSettings.editorVisit) {
+        _loadVisualSettings().ignore();
+      }
       // A backup can replace the persisted form while this tab stays mounted.
       // Refresh it when the user returns, even if no new chat turn was added.
       unawaited(_refreshPlayfulForm());
@@ -871,6 +875,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   }
 
   int _visualSettingsRevision = 0;
+  int _appearanceVisit = 0;
 
   void refreshRestoredAppearance() {
     // Display refresh cannot change the outcome of an already committed
@@ -881,6 +886,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
   Future<void> _loadVisualSettings() async {
     final db = AppDatabase.instance;
     final revision = ++_visualSettingsRevision;
+    final visit = ChatAppearanceSettings.editorVisit;
     final languageEdit = _languageEdit;
     final languageRead = _languageRead;
     final age = await db.relationshipAge();
@@ -905,6 +911,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     _dialogueColor = ChatDialogueColorOption.fromSetting(
       prefs[ChatDialogueColorOption.settingKey],
     );
+    _appearanceVisit = visit;
     _relationshipAge = age;
     _ttsEnabled = prefs['tts_enabled'] == '1';
     _showForeignReplies =
@@ -2253,7 +2260,6 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       }
     } finally {
       _panelOpen = false;
-      if (mounted) unawaited(_loadVisualSettings());
     }
   }
 
@@ -2295,7 +2301,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       ),
     ),
     if (_relationshipAge != null)
-      _RelationshipDaysCard(age: _relationshipAge!),
+      _RelationshipDaysCard(age: RelationshipAge(
+        startedAt: _relationshipAge!.startedAt, now: DateTime.now(),
+      )),
     const _QuickPanelHeading('常用'),
     _QuickPanelTile(
       icon: Icons.phone_iphone_rounded,
@@ -2807,10 +2815,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                         leading: const Icon(Icons.tune_rounded),
                         title: const Text('全部设置'),
                         subtitle: const Text('浏览全部功能分类。'),
-                        onTap: () async {
+                        onTap: () {
                           Navigator.pop(dialogContext);
                           widget.onOpenMore?.call();
-                          await _loadVisualSettings();
                         },
                       ),
                     ],
@@ -2833,6 +2840,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
 
   Future<void> _openLive2DSettings() async {
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const Live2DSettingsPage()));
+    if (mounted) await _loadVisualSettings();
   }
 
   Future<void> _openQuickPanelV2() async {
@@ -2990,10 +2998,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                     icon: Icons.tune_rounded,
                     title: '全部设置',
                     subtitle: '浏览全部功能分类。',
-                    onTap: () async {
+                    onTap: () {
                       Navigator.pop(dialogContext);
                       widget.onOpenMore?.call();
-                      await _loadVisualSettings();
                     },
                   ),
                 ],
