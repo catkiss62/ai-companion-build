@@ -41,7 +41,7 @@ void main() {
     for (final text in ['ありがとう', '本当？', '大丈夫', '10:15', 'DeepSeekの話', 'ｺﾝﾆﾁﾊ']) {
       expect(accept(text, ja), isTrue, reason: text);
     }
-    for (final text in ['あっ', '中文', '안녕하세요', 'Привет']) {
+    for (final text in ['あっ', 'ｺﾝﾆﾁﾊ', '中文', '안녕하세요', 'Привет']) {
       expect(accept(text, en), isFalse, reason: text);
     }
     expect(accept("I'm here!", en), isTrue);

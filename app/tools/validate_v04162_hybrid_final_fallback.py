@@ -144,7 +144,8 @@ def main() -> None:
     require(
         translation,
         "isPlausibleVariant",
-        r"[\u3040-\u30ff\u3400-\u9fff]",
+        # R21 also rejects half-width kana in a purported English variant.
+        r"!RegExp(r'[\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f]').hasMatch(text)",
         "for (var attempt = 1; attempt <= 2; attempt++)",
     )
     require(chat, "_hasPlausibleLanguageVariant")
