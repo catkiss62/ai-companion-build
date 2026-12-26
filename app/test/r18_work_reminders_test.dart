@@ -47,6 +47,30 @@ void main() {
     }
   });
 
+  test('only an unquoted tail about the request declines creation', () {
+    for (final goal in [
+      '明天九点提醒我喝水这条不用了',
+      '明天八点提醒我喝水这件事不用设置了',
+      '明天九点提醒我喝水这个功能怎么用',
+      '提醒我查询车票这条不用了',
+      '提醒我取消订单这条不用了',
+      '提醒我朗读课文这条不用了',
+    ]) {
+      expect(WorkHostActions.requested(goal), isEmpty, reason: goal);
+    }
+    for (final goal in [
+      '明天提醒我「喝水这条不用了」',
+      '明天提醒我喝水这条不用了之后改做运动',
+      '提醒我告诉同事这条不用了',
+      '提醒我这个功能怎么用',
+      '提醒我问同事这个功能怎么用',
+      '提醒我查询这个功能怎么用',
+    ]) {
+      expect(WorkHostActions.requested(goal), {'remind'}, reason: goal);
+    }
+    expect(WorkHostActions.requested('提醒我取消订单这条不用了，完成后响一声'), {'ring'});
+  });
+
   late AppDatabase db;
   const key = CalendarReminderStore.settingKey;
   const channel = MethodChannel('ai_companion/system');
@@ -85,6 +109,30 @@ void main() {
       expect((await CalendarReminderStore(db).load()).map((e) => e.title),
           ['吃药', '取消两条提醒']);
     });
+
+    for (final goal in [
+      '九点提醒我喝水这条不用了，十点提醒我取药',
+      '十点提醒我取药，九点提醒我喝水这条不用了',
+      '十点提醒我取药，九点提醒我喝水这个功能怎么用',
+    ]) {
+      test('declining one request preserves existing and unrelated reminders: $goal', () async {
+        await host('old', '八点提醒我喝水').execute({
+          'action': 'remind', 'text': '喝水', 'local_time': '${day}T08:00',
+        });
+        final next = host('new', goal);
+        expect(next.allowed, {'remind'});
+        await expectLater(next.execute({
+          'action': 'remind', 'text': '喝水', 'local_time': '${day}T09:00',
+        }), throwsFormatException);
+        await next.execute({
+          'action': 'remind', 'text': '取药', 'local_time': '${day}T10:00',
+        });
+        expect(next.confirmed, {'remind'});
+        expect(await host('new', goal).verifyExisting(), hasLength(1));
+        final rows = await CalendarReminderStore(db).load();
+        expect(rows.map((r) => '${r.title}@${r.hour}'), ['喝水@8', '取药@10']);
+      });
+    }
 
     for (final repeat in ['weekly', 'daily', 'yearly', 'once']) {
       test('editing time preserves $repeat and verifies the original receipt', () async {

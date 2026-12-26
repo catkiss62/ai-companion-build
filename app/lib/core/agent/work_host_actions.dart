@@ -115,6 +115,24 @@ class WorkHostActions {
     return head.end;
   }
 
+  // Check a reference to the whole request before hiding its payload. Never
+  // hand a withdrawn title (e.g. 取消订单) back to the cancel/audio parser.
+  static final _creationTail = RegExp(
+    r'(?:(?:这条(?:提醒|闹钟)?|这件事|这个提醒|这个闹钟)(?:就|先|暂时)?(?:不用|不必|不需要)(?:再)?(?:设|设置|提醒)?了'
+    r'|(这个(?:提醒)?功能(?:怎么|如何)(?:用|使用|设置)))\s*$',
+  );
+  static final _relayText = RegExp(r'告诉|转告|通知|说');
+  static final _learnFeature = RegExp(r'查|问|学习|研究|了解|看|教');
+
+  static bool _declinesCreation(String visible, int? start) {
+    if (start == null) return false;
+    final tail = _creationTail.firstMatch(visible.substring(start));
+    if (tail == null) return false;
+    final title = visible.substring(start, start + tail.start).trim();
+    if (title.isEmpty || _relayText.hasMatch(title)) return false;
+    return tail[1] == null || !_learnFeature.hasMatch(title);
+  }
+
   static Iterable<String> _instructionParts(String text, {RegExp? split}) sync* {
     var start = 0;
     for (final delimiter in (split ?? _clauses).allMatches(_maskTitles(text))) {
@@ -152,6 +170,7 @@ class WorkHostActions {
         .replaceAll(RegExp(r'(?:别|不要)忘(?:了|记)?'), '记得');
     for (final clause in instruction.split(_clauses)) {
       final start = _reminderTextStart(clause);
+      if (_declinesCreation(clause, start)) continue;
       final part = start == null ? clause : clause.substring(0, start);
       final withdrawals = _audioWithdrawal.allMatches(part);
       for (final match in withdrawals) {
@@ -346,6 +365,11 @@ class WorkHostActions {
       // Mask quotation contents while locating verbs; keep offsets for exact titles.
       final visible = _maskTitles(clause);
       final start = _reminderTextStart(visible);
+      if (_declinesCreation(visible, start)) {
+        // A second, valid creation must not authorize the discarded title.
+        if (action == 'remind') hasExclusions = true;
+        continue;
+      }
       if (start != null && _positiveActions(clause).contains('remind')) {
         if (action == 'remind') {
           final title = clause.substring(start).trim().replaceFirst(RegExp(r'^[:：]\s*'), '');
