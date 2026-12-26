@@ -235,7 +235,14 @@ void main() {
           'cedar_toy_enabled': '0', 'post_turn_queue_enabled': '0', 'daily_continuity_enabled': '0',
           'memory_fading_enabled': '0', 'memory_consolidation_enabled': '0', 'relationship_continuity_enabled': '0',
           'personality_learning_enabled': '0'});
-        final job = await db.createGenerationTurn(user: ChatMessage(id: 'u', role: 'user', content: '继续聊吧', createdAt: DateTime.now()),
+        if (scenario == 'first_base') {
+          final now = DateTime.now();
+          await db.insertMessage(ChatMessage(id:'prior-u', role:'user',
+            content:'画完了。', createdAt:now.subtract(const Duration(minutes:2))));
+          await db.insertMessage(ChatMessage(id:'prior-a', role:'assistant',
+            content:'「画的是哪种花？」', createdAt:now.subtract(const Duration(minutes:1))));
+        }
+        final job = await db.createGenerationTurn(user: ChatMessage(id: 'u', role: 'user', content: scenario == 'first_base' ? '两朵向日葵。' : '继续聊吧', createdAt: DateTime.now()),
           assistantMessageId: 'a', model: 'deepseek-v4-flash', reasoningEffort: 'high', thinking: false);
         if (scenario == 'manual_first') await db.selectDeepSeekForGeneration(job.id);
         await db.tryAcquireLocalLease('chat_turn_lease');
@@ -246,6 +253,16 @@ void main() {
         }
         final result = await running.timeout(const Duration(seconds: 30));
         expect(result.status, 'completed', reason: '${result.error}');
+        if (scenario == 'first_base') {
+          final sent = gatewayRequests.single['messages'] as List;
+          final tail = sent.sublist(sent.length - 3);
+          expect(tail.map((m) => m['role']), ['user', 'assistant', 'user']);
+          expect(tail.map((m) => m['content']),
+              ['画完了。', '「画的是哪种花？」', '两朵向日葵。']);
+          expect(sent.where((m) => m['content'] == '两朵向日葵。'), hasLength(1));
+          expect(sent.any((m) => m['role'] == 'system' &&
+              m['content'].toString().contains('【本轮回答对象】')), isTrue);
+        }
         final assistant = (await db.messageById('a'))!;
         expect(secondPosts, scenario == 'both_fallback' ? 2 : scenario.endsWith('_fallback') ? 1 : 0);
         if (scenario == 'health_first' || scenario == 'both_fallback') {

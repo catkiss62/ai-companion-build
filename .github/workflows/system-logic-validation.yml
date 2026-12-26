@@ -46,6 +46,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R21.5 ordinary chat order, channel handoff, retries and tool receipts
+        working-directory: app
+        run: >-
+          flutter test --no-pub --timeout 120s --reporter expanded
+          test/r215_ordinary_writer_test.dart test/prompt_history_policy_v0311_test.dart
+          test/on_demand_agent_v042127_test.dart test/third_channel_chat_v042149_test.dart
+          test/r10_5_receipts_test.dart test/deepseek_prompt_cache_shape_v04189_test.dart
+          test/turn_recall_trace_test.dart test/recent_reply_repetition_guard_test.dart
+          test/final_reply_route_v04241_test.dart test/first_channel_generation_v594_test.dart
+          test/form_context_continuity_test.dart test/r09_chat_test.dart test/r09_completed_reply_test.dart
       - name: R21 reading, multilingual replies, playback ownership and interruption
         working-directory: app
         run: >-

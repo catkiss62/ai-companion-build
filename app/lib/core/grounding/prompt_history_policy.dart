@@ -28,6 +28,60 @@ class PromptHistoryPolicy {
         .toList(growable: false);
   }
 
+  /// Arrange the writer's copy after its last system notice, but before any
+  /// optional tool exchange. Never infer the current turn from its wording.
+  static List<Map<String, Object?>> ordinaryWriterPrefix(
+    List<Map<String, Object?>> messages, {
+    required Map<String, Object?> currentUser,
+    required List<ChatMessage> recent,
+    required String currentForm,
+  }) {
+    if (recent.isEmpty || !recent.last.isUser || recent.last.hasAttachments ||
+        currentUser['role'] != 'user' ||
+        currentUser['content'] != recent.last.content) {
+      return messages;
+    }
+    final current = messages.lastIndexWhere((m) => identical(m, currentUser));
+    if (current < 0 ||
+        messages.skip(current + 1).any((m) => m['role'] != 'system') ||
+        messages.any((m) => m['role'] == 'tool' ||
+            m.containsKey('tool_calls') || m.containsKey('tool_call_id'))) {
+      return messages;
+    }
+
+    // Move at most one complete pair. Keep the earlier prefix stable, and
+    // never move an old form's dialogue past the current form reminder.
+    var end = current;
+    while (end > 0 && messages[end - 1]['role'] == 'system') {
+      end--;
+    }
+    var start = end;
+    if (end >= 2 && recent.length >= 3) {
+      final question = recent[recent.length - 3];
+      final answer = recent[recent.length - 2];
+      bool canMove(ChatMessage turn, Map<String, Object?> row) {
+        if (turn.isProactive || turn.hasAttachments ||
+            row['role'] != turn.role || row['content'] != turn.content) {
+          return false;
+        }
+        final snapshot = turn.formContext;
+        return !snapshot.isKnown || snapshot.form == currentForm;
+      }
+      if (question.isUser && answer.isAssistant &&
+          canMove(question, messages[end - 2]) &&
+          canMove(answer, messages[end - 1])) {
+        start -= 2;
+      }
+    }
+    return [
+      ...messages.take(start),
+      ...messages.getRange(end, current),
+      ...messages.skip(current + 1),
+      ...messages.getRange(start, end),
+      currentUser,
+    ];
+  }
+
   static String formContextTranscript(List<ChatMessage> recent) {
     // Use precisely the same filtering/order as userTurnHistory. IDs and dates
     // are absent from that raw transcript, so its 1-based positions are the

@@ -62,6 +62,7 @@ import '../emotion/emotion_contract.dart';
 import '../grounding/service_template_guard.dart';
 import '../grounding/information_seeking_question_guard.dart';
 import '../grounding/operational_claim_grounding_guard.dart';
+import '../grounding/prompt_history_policy.dart';
 import '../grounding/recent_reply_repetition_guard.dart';
 import '../grounding/user_perspective_guard.dart';
 import '../integration/moe_shadow_coordinator.dart';
@@ -1650,6 +1651,15 @@ class DurableGenerationRunner {
       // finalRequestMessages. Only optional agent_request receipts are absent
       // there. Keep their paired tool history local to this generation attempt.
       final completedEntryHistory = <Map<String, Object?>>[];
+      // Decide once so optional tool results cannot change the writer prefix.
+      // A plain chat may still offer agent_request. Planning, island and song
+      // requests have separate contracts for their final messages.
+      final ordinaryUser = !songOnly && !islandDirect && !user.hasAttachments &&
+              !promptBuild.worldBookContext.hasRoleplay && localPlan == null &&
+              turnGoals.isEmpty && agentToolResults.isEmpty &&
+              videoReview == null && sharedVideoContext.isEmpty
+          ? promptBuild.messages.lastOrNull
+          : null;
       Future<({String reasoning, String content, List<DeepSeekToolCall> toolCalls, String finishReason})>
           generateFinal(List<Map<String,Object?>> messages) async {
         // Casual remarks about a single chat photo can reuse its verified
@@ -1698,7 +1708,7 @@ class DurableGenerationRunner {
               agentToolCalls<toolCallLimit();
           final commissionOutcome = agentToolResults
               .where((r) => r.toolId == 'creative_work.commission').lastOrNull;
-          final result=await generateFinalAttempt([
+          final writerPrefix = <Map<String, Object?>>[
             ...messages, if(offer) {'role':'system','content':OnDemandAgentEntry.prompt},
             if (commissionOutcome != null && !commissionOutcome.succeeded)
               {'role':'system','content': '本次作品操作的实际结果：${commissionOutcome.promptData}'
@@ -1708,8 +1718,19 @@ class DurableGenerationRunner {
               '旧问题、旧回复、摘要和工具资料只帮助理解本轮。'
               '用户没有明确续问时，不重新回答历史里已答过的问题。'},
             if (stickerPrompt.isNotEmpty) {'role':'system','content':stickerPrompt},
-            ...exchanges,
-          ],tools:offer ? [OnDemandAgentEntry.definition] : const []);
+          ];
+          final prefix = ordinaryUser == null
+              ? writerPrefix
+              : PromptHistoryPolicy.ordinaryWriterPrefix(
+                  writerPrefix,
+                  currentUser: ordinaryUser,
+                  recent: recent,
+                  currentForm: promptBuild.formContext.form,
+                );
+          final result = await generateFinalAttempt(
+            exchanges.isEmpty ? prefix : [...prefix, ...exchanges],
+            tools: offer ? [OnDemandAgentEntry.definition] : const [],
+          );
           if(!offer || result.toolCalls.isEmpty) return result;
           // Entry selection itself consumes model work. Switching families or
           // re-entering cannot reset the unified task budget.

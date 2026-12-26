@@ -160,6 +160,13 @@ void main(){
           jsonEncode({'choices':[{'message':{'content':'{}'},'finish_reason':'stop'}]}),200)));
         try{
           await db.tryAcquireLocalLease('chat_turn_lease');
+          if (action == 'direct') {
+            final now = DateTime.now();
+            await db.insertMessage(ChatMessage(id:'before-u',role:'user',
+              content:'故事讲完了。',createdAt:now.subtract(const Duration(minutes:2))));
+            await db.insertMessage(ChatMessage(id:'before-a',role:'assistant',
+              content:'「接下来想聊点什么？」',createdAt:now.subtract(const Duration(minutes:1))));
+          }
           final job=await db.createGenerationTurn(user:ChatMessage(id:'u',role:'user',content:switch(action){
             'withdraw'=>second?'这次不用检查':'算了别查了',
             'no_tools'=>'不要调用任何工具，也不要检查系统',
@@ -180,6 +187,18 @@ void main(){
           }else{
             expect(result.status,'completed',reason:result.error?.toString());
             expect(finals,action=='direct'||action=='no_tools'?1:2);
+            final first = writerRequests.first['messages'] as List;
+            if (action == 'direct') {
+              final tail = first.sublist(first.length - 3);
+              expect(tail.map((m) => m['role']), ['user','assistant','user']);
+              expect(tail.map((m) => m['content']),
+                  ['故事讲完了。','「接下来想聊点什么？」','今天就随便聊聊吧']);
+            }
+            if (action == 'choose' || action == 'no_tools') {
+              expect(first.last['role'], 'user');
+              expect(first.last['content'], action == 'choose'
+                  ? '今天就随便聊聊吧' : '不要调用任何工具，也不要检查系统');
+            }
             expect(plans,switch(action){'direct'||'withdraw'||'no_tools'=>0,'switch_family'=>3,_=>2});
             for (final requests in [plannerRequests,writerRequests]) {
               for (var i=1;i<requests.length;i++) {
