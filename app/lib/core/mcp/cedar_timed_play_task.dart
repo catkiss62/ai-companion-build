@@ -10,6 +10,7 @@ import '../models/desire_state.dart';
 import 'cedar_play_session_policy.dart';
 import 'cedar_play_transition_log.dart';
 import 'cedar_game_protocol.dart';
+import 'cedar_solo_episode_policy.dart';
 import 'cedar_toy_activity.dart';
 
 /// A user-authorized task is metadata for the existing Cedar continuation
@@ -34,18 +35,33 @@ class CedarTimedPlayTaskStore {
 
   /// This parses only a model-selected verbatim duration, never game intent.
   /// The semantic planner must first decide that the user requests work now.
+  // Discovery, the intent options and the eventual tool argument must all
+  // match the same complete span. "5分钟" is not evidence inside "35分钟".
+  static final _duration = RegExp(
+    r'(?<![\d零〇一二两三四五六七八九十百千万\-])(?<![\d一二两三四五六七八九十][点时:：.])'
+    r'(?:(\d{1,3}|[一二两三四五六七八九十]{1,3})\s*(?:分钟|分(?!钟|数|之|钱|贝|析)|(?:minutes?|mins?)(?![a-z]))'
+    r'|半(?:个)?小时|一刻钟|half(?:\s+an)?[ -]hour(?![a-z]))',
+    caseSensitive: false,
+  );
+
+  static Iterable<String> durationCandidates(String userText) sync* {
+    for (final match in _duration.allMatches(userText)) {
+      if (_minutes(match) != null) yield match[0]!;
+    }
+  }
+
   static int? durationMinutes(String durationText, String userText) {
     final text = durationText.trim();
-    if (text.isEmpty || !userText.contains(text)) return null;
-    if (const {'半小时', '半个小时', 'half an hour'}.contains(text.toLowerCase())) {
-      return 30;
+    if (text.isEmpty) return null;
+    for (final match in _duration.allMatches(userText)) {
+      if (match[0] == text) return _minutes(match);
     }
-    final match = RegExp(
-      r'^(\d{1,3}|[一二两三四五六七八九十]{1,3})\s*(分钟|分|minutes?|mins?)$',
-      caseSensitive: false,
-    ).firstMatch(text);
-    if (match == null) return null;
-    final raw = match.group(1)!;
+    return null;
+  }
+
+  static int? _minutes(RegExpMatch match) {
+    final raw = match[1];
+    if (raw == null) return match[0] == '一刻钟' ? 15 : 30;
     const digits = {
       '一': 1,
       '二': 2,
@@ -71,13 +87,7 @@ class CedarTimedPlayTaskStore {
     return count != null && count >= 1 && count <= 30 ? count : null;
   }
 
-  static bool hasDuration(String userText) =>
-      RegExp(
-            r'半(?:个)?小时|\d{1,3}\s*(?:分钟|minutes?|mins?)|[一二两三四五六七八九十]{1,3}分钟|half an hour',
-            caseSensitive: false,
-          )
-          .allMatches(userText)
-          .any((match) => durationMinutes(match.group(0)!, userText) != null);
+  static bool hasDuration(String userText) => durationCandidates(userText).isNotEmpty;
 
   Future<Map<String, dynamic>?> active() async =>
       decode(await db.getSetting(activeKey));
@@ -420,12 +430,19 @@ class CedarTimedPlayTaskStore {
     });
   }
 
+  // Use the same test both live and during recovery. An MCP outcome records
+  // receipt of a reply, even when the game explicitly declined to advance.
+  static bool _countsProgress(CedarGameEvent event) =>
+      event.kind == 'outcome' && event.isReadOnly == false &&
+      CedarSoloEpisodePolicy.isStateChangingAction(event.action) &&
+      !const {'wait', 'poll'}.contains(event.action) &&
+      !CedarPlatformActionPolicy.explicitlyRejected(event.summary) &&
+      !CedarActionFeedback.noProgress(event.summary);
+
   Future<void> recordProgress(CedarGameSession session) async {
     if (session.events.isEmpty) return;
     final event = session.events.last;
-    if (event.kind != 'outcome' || event.isReadOnly != false ||
-        CedarPlatformActionPolicy.isResultSnapshot(event.action) ||
-        CedarPlatformActionPolicy.isPlatformAction(event.action)) return;
+    if (!_countsProgress(event)) return;
     for (var retry = 0; retry < 3; retry++) {
       final raw = await db.getSetting(activeKey) ?? '';
       final task = decode(raw);
@@ -553,37 +570,28 @@ class CedarTimedPlayTaskStore {
     final existing = decode(await BrainWorkFence.value(txn, activeKey));
     if (onlyIfActive && existing?['id'] != task['id']) return false;
     final current = existing?['id'] == task['id'] ? existing! : task;
+    final state = await CedarToyActivityStore.readStateInTransaction(txn);
+    final session = state.sessions[current['gameId']];
+    final started = (current['startedAt'] as num?)?.toInt();
+    final events = started != null && session != null && session.id == current['sessionId']
+        ? session.events.where((event) =>
+            event.createdAt.millisecondsSinceEpoch >= started && _countsProgress(event)).toList()
+        : <CedarGameEvent>[];
+    // The session keeps only a bounded history. Keep earlier recorded moves
+    // while recovering any recent move committed just before interruption.
+    final recorded = (current['progressCount'] as num?)?.toInt() ?? 0;
+    final progress = started == null ? 0 : (recorded > events.length ? recorded : events.length);
     if(reason=='budget_complete' || reason=='no_progress') {
-      final state=await CedarToyActivityStore.readStateInTransaction(txn);
-      final session=state.sessions[current['gameId']];
-      final started=(current['startedAt'] as num?)?.toInt();
-      final hasOutcome=started!=null && session!=null && session.id==current['sessionId'] &&
-        session.events.any((e)=>e.kind=='outcome' && e.createdAt.millisecondsSinceEpoch>=started &&
-          e.isReadOnly == false &&
-          !CedarPlatformActionPolicy.isPlatformAction(e.action) && !CedarPlatformActionPolicy.isResultSnapshot(e.action));
-      reason=((current['progressCount'] as num?)?.toInt() ?? 0)>0 || hasOutcome
-          ? 'budget_complete' : 'no_progress';
+      reason = progress > 0 ? 'budget_complete' : 'no_progress';
     }
     final reports = decodeReports(await BrainWorkFence.value(txn, reportsKey));
     if (!reports.any((entry) => entry['id'] == current['id'])) {
-      final state = await CedarToyActivityStore.readStateInTransaction(txn);
-      final session = state.sessions[current['gameId']];
-      final started = (current['startedAt'] as num?)?.toInt();
-      final events = started != null && session != null && session.id == current['sessionId']
-          ? session.events.where((event) => event.kind == 'outcome' &&
-              event.createdAt.millisecondsSinceEpoch >= started &&
-              event.isReadOnly == false &&
-              !CedarPlatformActionPolicy.isResultSnapshot(event.action) &&
-              !CedarPlatformActionPolicy.isPlatformAction(event.action)).toList()
-          : <CedarGameEvent>[];
       reports.add({
         ...reportFields(current),
         'usedMs': usedMs,
         'reason': reason,
         'finishedAt': now.millisecondsSinceEpoch,
-        'progressCount': started == null ? 0 :
-            (((current['progressCount'] as num?)?.toInt() ?? 0)>events.length
-              ? current['progressCount'] : events.length),
+        'progressCount': progress,
         'outcomes': events.reversed.take(3).map((event) => {
           'action': event.action,
           'text': event.summary.substring(0, event.summary.length.clamp(0, 1500).toInt()),
@@ -593,7 +601,8 @@ class CedarTimedPlayTaskStore {
     }
     await CedarToyActivityStore.writeSettingsInTransaction(txn, {
       reportsKey: jsonEncode(reports),
-      diagnosticKey: jsonEncode(diagnostic({...current, 'usedMs': usedMs}, phase: reason, terminal: true)),
+      diagnosticKey: jsonEncode(diagnostic({...current, 'usedMs': usedMs, 'progressCount': progress},
+          phase: reason, terminal: true)),
       if (existing?['id'] == current['id']) activeKey: '',
       if (endPeriod) CedarPlaySessionStore.key: '',
       if (endPeriod) 'cedar_toy_play_session_end_reason': reason,
@@ -706,7 +715,8 @@ class CedarTimedPlayTaskStore {
     final current = session!;
     final unresolved = await db.getSetting('${CedarToyActivityStore.uncertainWritePrefix}${current.gameId}') ?? '';
     final blocked = unresolved.isNotEmpty || (task['blockReason']?.toString() ?? '').isNotEmpty;
-    final waiting = !current.needsContinuation || blocked;
+    final keepingPuzzle = current.keepingPuzzleUntilLater(now);
+    final waiting = !current.needsContinuation || blocked || keepingPuzzle;
     if (period == null || period.taskId != task['id'] || period.gameId != current.gameId ||
         period.limitMs != limit || period.usedMs < used ||
         now.isBefore(period.lastTickAt.subtract(CedarPlaySession.observedTaskGap))) {
@@ -724,7 +734,9 @@ class CedarTimedPlayTaskStore {
       // Checkpoint even when the next two-minute game step is not due.
       // Waiting for a human or an unroutable server response pauses the clock
       // without inventing a terminal game result or a new move.
-      if (!await periods.save(blocked ? period.blocked(now) : period.tick(now, pause: waiting),
+      // A saved "keep" still has a due time. Exclude its idle interval even
+      // if the process stopped between saving the choice and pausing the clock.
+      if (!await periods.save(blocked || keepingPuzzle ? period.blocked(now) : period.tick(now, pause: waiting),
           expectedSettings: {...controls,'${CedarToyActivityStore.uncertainWritePrefix}${current.gameId}':unresolved})) return;
     }
     final saved = await periods.load();

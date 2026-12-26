@@ -46,6 +46,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R19 game control, interrupted writes, progress and puzzle clocks
+        working-directory: app
+        run: >-
+          flutter test --no-pub --timeout 120s --reporter expanded
+          test/r19_cedar_*_test.dart test/review_recovery_v042107_test.dart
+          test/cedar_timed_recovery_v04261_test.dart test/cedar_share_rounds_v04256_test.dart
+          test/cedar_puzzle_mode_test.dart test/cedar_blocked_recovery_v042128_test.dart
+          test/cedar_control_commit_v042151_test.dart test/game_intent_pipeline_v042130_test.dart
+          test/cedar_timed_live_share_v04254_test.dart test/cedar_conversation_target_test.dart
+          test/cedar_toy_game_switching_v04169_test.dart test/agent_game_repair_v042129_test.dart
       - name: R19 QQ targets, receipts and idle polling
         working-directory: app
         run: >-

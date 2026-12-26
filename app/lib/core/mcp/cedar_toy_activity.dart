@@ -1,4 +1,5 @@
 import 'cedar_game_correction.dart';
+import 'cedar_conversation_target.dart';
 import '../database/cedar_media_schema.dart';
 import 'dart:convert';
 import '../wishes/wish_store.dart';
@@ -392,6 +393,13 @@ class CedarGameSession {
       (phase == CedarActivityPhase.active || phase == CedarActivityPhase.guideReady ||
        phase == CedarActivityPhase.waitingRemote || hasContinuationCall && phase == CedarActivityPhase.waitingUser);
   bool get needsContinuation => companionCanContinue || companionCanObserve || needsGuideRetry;
+
+  bool keepingPuzzleUntilLater(DateTime now) =>
+      mode == CedarParticipationMode.puzzle &&
+      phase == CedarActivityPhase.active &&
+      nextActor == 'companion' &&
+      waitingReason == CedarPuzzleState.keepReason &&
+      nextActionAt?.isAfter(now) == true;
   bool get isParkedUnresolvedWrite => phase==CedarActivityPhase.paused && pauseSource=='blocked_unresolved_write';
   bool get canRevisitAfterBudget {
     if (phase != CedarActivityPhase.paused || nextActor != 'companion' ||
@@ -923,7 +931,6 @@ class CedarToyActivityStore {
   static const realtimeDiagnosticsSettingKey =
       'cedar_toy_realtime_diagnostics_v1';
   static const viewingPaceSettingKey = 'cedar_toy_viewing_pace_v1';
-  static const viewerHeartbeatSettingKey = 'cedar_toy_viewer_heartbeat_at_v1';
   static const pendingDirectSharesSettingKey =
       'cedar_toy_pending_direct_shares_v1';
   static const executionFenceSettingKey =
@@ -941,31 +948,10 @@ class CedarToyActivityStore {
   static const maxNotices = 24;
   static const continuationGap = Duration(minutes: 2);
   static const realtimeContinuationGap = Duration(seconds: 1);
-  // The user may leave Flutter in the background while watching Cedar in the
-  // browser. Closing the activity window resets immediately; this long TTL is
-  // only a crash/stale-state fallback, not the normal close mechanism.
-  static const viewerHeartbeatTtl = Duration(hours: 6);
 
   final AppDatabase db;
   final Future<void> Function()? beforeStateCommit;
   static const Uuid _uuid = Uuid();
-
-  Future<void> beginViewing() async {
-    final now = DateTime.now();
-    await db.setSetting(
-      viewerHeartbeatSettingKey,
-      now.millisecondsSinceEpoch.toString(),
-    );
-  }
-
-  Future<void> touchViewer() => db.setSetting(
-        viewerHeartbeatSettingKey,
-        DateTime.now().millisecondsSinceEpoch.toString(),
-      );
-
-  Future<void> endViewing() async {
-    await db.setSetting(viewerHeartbeatSettingKey, '0');
-  }
 
   Future<CedarViewingPace> currentViewingPace({DateTime? now}) async {
     return CedarViewingPace.fromKey(
@@ -973,14 +959,8 @@ class CedarToyActivityStore {
     );
   }
 
-  Future<void> setViewingPace(CedarViewingPace pace) async {
-    final now = DateTime.now();
-    await db.setSetting(viewingPaceSettingKey, pace.key);
-    await db.setSetting(
-      viewerHeartbeatSettingKey,
-      now.millisecondsSinceEpoch.toString(),
-    );
-  }
+  Future<void> setViewingPace(CedarViewingPace pace) =>
+      db.setSetting(viewingPaceSettingKey, pace.key);
 
   Future<void> queueDirectShare(String thoughtId) async {
     final clean = thoughtId.trim();
@@ -1504,6 +1484,10 @@ class CedarToyActivityStore {
 
   Future<Map<String,dynamic>?> unresolvedWrite(String gameId) async {
     final raw = await db.getSetting('$uncertainWritePrefix$gameId') ?? '';
+    return _decodeUnresolvedWrite(raw);
+  }
+
+  static Map<String, dynamic>? _decodeUnresolvedWrite(String raw) {
     if (raw.isEmpty) return null;
     try {
       final value=jsonDecode(raw);
@@ -1511,6 +1495,15 @@ class CedarToyActivityStore {
     } catch (_) { /* An unreadable marker is still a blocker, never permission. */ }
     return const {'state':'invalid'};
   }
+
+  static bool _matchesWrite(Map pending, Map<String, Object?> params) =>
+      pending['params'] is Map && pending['state'] != 'invalid' &&
+      CedarStateSnapshotPolicy.matchesTarget(pending['params'] as Map, params);
+
+  static bool _validSnapshot(String gameId, Map pending, String action,
+      Map<String, Object?> params, McpToolOutcome outcome) =>
+      CedarPlatformActionPolicy.isStateQuery(action, params) && _matchesWrite(pending, params) &&
+      CedarStateSnapshotPolicy.accepts(outcome, {...params, 'game_id': gameId});
 
   /// Rebuild the missing read-only continuation after restart/restore. A local
   /// Stop is deliberately not resumed here; only an active authorized session
@@ -1549,9 +1542,15 @@ class CedarToyActivityStore {
       if (planningFence!=null&&!await planningFence.matches(txn)) return false;
       if (attemptFence!=null&&!await attemptFence.matches(txn)) return false;
       if (await BrainWorkFence.value(txn, executionFenceSettingKey) != executionId) return false;
-      if (CedarPlatformActionPolicy.isReadOnlyCall(action, params)) return true;
       final key = '$uncertainWritePrefix$gameId';
-      if ((await BrainWorkFence.value(txn, key)).isNotEmpty) return false;
+      final pending = _decodeUnresolvedWrite(await BrainWorkFence.value(txn, key));
+      if (CedarPlatformActionPolicy.isReadOnlyCall(action, params)) {
+        // Room discovery can feed a state query. Only that state query can
+        // replace the session snapshot or release the outstanding write.
+        return pending == null || ((action == 'rooms' ||
+            CedarPlatformActionPolicy.isStateQuery(action, params)) && _matchesWrite(pending, params));
+      }
+      if (pending != null) return false;
       if(claimKey.isNotEmpty && (claimValue.isEmpty || await BrainWorkFence.value(txn,claimKey)==claimValue))return false;
       await txn.insert('settings', {'key': key, 'value': jsonEncode({'schema': 1,
         'execution_id': executionId, 'turn_id': turnId, 'action': action, 'params': params, 'state': 'dispatching'})});
@@ -1569,25 +1568,16 @@ class CedarToyActivityStore {
       if (await BrainWorkFence.value(txn, executionFenceSettingKey) != executionId) return;
       final key = '$uncertainWritePrefix$gameId';
       final raw = await BrainWorkFence.value(txn, key);
-      Map data = const {};
-      try { final decoded = jsonDecode(raw); if (decoded is Map) data = decoded; } catch (_) {}
-      if (data.isEmpty) return;
+      final data = _decodeUnresolvedWrite(raw);
+      if (data == null || data['state'] == 'invalid') return;
       final oldParams = data['params'] is Map ? data['params'] as Map : const {};
-      var sameTarget = true;
-      // Transport revision/wait flags change when polling. Save/room identity
-      // does not: a different save must never resolve this write.
-      for (final name in const ['room_id', 'slot', 'slot_id', 'save_id', 'session_id', 'world_id']) {
-        final expected = oldParams[name]?.toString() ?? '';
-        if (expected.isNotEmpty && params[name]?.toString() != expected) sameTarget = false;
-      }
-      final isState = CedarPlatformActionPolicy.isStateQuery(action, params);
       // A successful snapshot establishes the current state for a fresh plan;
       // it never converts the original turn's unknown receipt into success.
       // A rooms list alone cannot release a write: read that room's state first.
-      final sameStateQuery = isState && sameTarget &&
-          CedarStateSnapshotPolicy.accepts(outcome, params);
+      final sameStateQuery = _validSnapshot(gameId, data, action, params, outcome);
       final ownResponse = data['execution_id'] == executionId &&
-          data['action'] == action && !CedarPlatformActionPolicy.isReadOnlyCall(action, params);
+          data['action'] == action && _matchesWrite(data, params) &&
+          !CedarPlatformActionPolicy.isReadOnlyCall(action, params);
       if (sameStateQuery) {
         await TurnExecutionStore.reconcileRemoteInTransaction(txn,
           turnId:data['turn_id']?.toString() ?? '',
@@ -1636,9 +1626,7 @@ class CedarToyActivityStore {
       final saved = _savedContinuation(session);
       if (saved != null) {
         final safeParams = Map<String, Object?>.from(saved.params)..remove('message');
-        final sameTarget = const ['room_id', 'slot', 'slot_id', 'save_id', 'session_id', 'world_id']
-            .every((name) => params[name] == null || params[name].toString().isEmpty ||
-                params[name].toString() == safeParams[name]?.toString());
+        final sameTarget = CedarStateSnapshotPolicy.matchesTarget(params, safeParams);
         if (sameTarget && (CedarPlatformActionPolicy.isStateQuery(saved.action, safeParams) ||
             (saved.action == 'rooms' && CedarPlatformActionPolicy.isReadOnlyCall(saved.action, safeParams)))) reconciliation = McpContinuationCall(game: gameId,
             action: saved.action, params: safeParams, waitScope: 'write_reconcile_once');
@@ -1653,7 +1641,7 @@ class CedarToyActivityStore {
         final viaCmd = !explicitAction && action == 'cmd' && session.guide.contains('command');
         final queryParams = <String, Object?>{
           if (viaCmd) 'command': query,
-          for (final name in const ['room_id', 'slot', 'slot_id', 'save_id', 'session_id', 'world_id'])
+          for (final name in CedarStateSnapshotPolicy.targetKeys)
             if (params.containsKey(name)) name: params[name],
         };
         final missing = CedarExecutableCallPolicy.missingExplicitRequiredFields(
@@ -1773,6 +1761,14 @@ class CedarToyActivityStore {
     var state = await loadState();
     final existing = state.sessions[gameId];
     if (existing == null) throw StateError('cedar_session_missing');
+    // Validate before deriving a viewer, continuation, event or media owner.
+    // The caller must not attach a rejected reply to the previous event.
+    if (CedarPlatformActionPolicy.isReadOnlyCall(action, submittedParams)) {
+      final pending = await unresolvedWrite(gameId);
+      if (pending != null && !_validSnapshot(gameId, pending, action, submittedParams, outcome)) {
+        throw StateError('cedar_unverified_recovery_snapshot');
+      }
+    }
     final now = DateTime.now();
     final viewerUrl = _viewerUrl(outcome) ?? existing.viewerUrl;
     final rawContinuation = _continuationCall(outcome);
@@ -2149,6 +2145,19 @@ class CedarToyActivityStore {
         final state = await readStateInTransaction(txn);
         final now = DateTime.now();
         var targetId = gameId.isEmpty ? state.activeGameId : gameId;
+        if (attemptFence != null) {
+          // A semantic goal (including a recovered or on-demand one) cannot
+          // override a withdrawal in the same, fenced user message. Manual
+          // controls have no attempt and never depend on the last chat turn.
+          final rows=await txn.query('messages', columns:['content'],
+              where:"id=? AND role='user'",whereArgs:[attemptFence.userMessageId],limit:1);
+          final text=rows.firstOrNull?['content'] as String? ?? '';
+          if (text.trim().isEmpty || (operation=='resume'
+              ? CedarConversationTarget.excluded(text,targetId,state.sessions[targetId]?.displayName ?? '')
+              : CedarConversationTarget.pauseVetoed(text))) {
+            return const LocalEffectAdmission(LocalEffectAdmissionState.blocked);
+          }
+        }
         final remembered = await BrainWorkFence.value(txn, switchPausedGameSettingKey);
         if (operation == 'switch_on') {
           if (await BrainWorkFence.value(txn, 'cedar_toy_enabled') == '0' ||
@@ -2903,8 +2912,9 @@ ${CedarSaveSlotPolicy.promptGuidance(session.guide, session.lastOutcome)}
 
   static List<String> catalogMentionedGameIds(
     String userText,
-    String catalog,
-  ) {
+    String catalog, {
+    bool includeExcluded=false,
+  }) {
     if (!RegExp(r'(玩|来|进|加入|开|创建|存档|房间|一局|棋|游戏)')
             .hasMatch(userText) ||
         catalog.trim().isEmpty) return const <String>[];
@@ -2918,7 +2928,7 @@ ${CedarSaveSlotPolicy.promptGuidance(session.guide, session.lastOutcome)}
           _mentionsCatalogTitle(userText, entry.description) ||
           CedarCatalogParser.displayAliases(id)
               .any((alias) => userText.contains(alias))) {
-        matches.add(id);
+        if (includeExcluded || !CedarConversationTarget.excluded(userText,id,title)) matches.add(id);
       }
     }
     return matches.toSet().toList(growable: false);
@@ -2930,7 +2940,7 @@ ${CedarSaveSlotPolicy.promptGuidance(session.guide, session.lastOutcome)}
   }
 
   static bool catalogMentionsGame(String userText, String catalog) =>
-      catalogMentionedGameIds(userText, catalog).isNotEmpty;
+      catalogMentionedGameIds(userText, catalog,includeExcluded:true).isNotEmpty;
 
   static bool _mentionsCatalogTitle(String userText, String title) {
     if (title.isEmpty) return false;

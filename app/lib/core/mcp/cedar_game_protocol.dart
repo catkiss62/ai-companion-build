@@ -91,13 +91,72 @@ abstract final class CedarActionFeedback {
 /// A transport acknowledgement or an empty JSON wrapper is not a snapshot.
 /// Actual state fields may contain empty lists (an empty inventory is evidence).
 abstract final class CedarStateSnapshotPolicy {
-  static const _identity = {'room_id', 'slot', 'slot_id', 'save_slot', 'save_id',
-    'session_id', 'world_id', 'game', 'game_id'};
-  static const _metadata = {'ok', 'success', 'accepted', 'ack', 'received', 'action_accepted', 'iserror',
-    'request_id', 'trace_id', 'status_code', 'code', 'error', 'errors', 'message', 'status'};
+  static const targetKeys = ['room_id', 'slot', 'slot_id', 'save_slot', 'save_id',
+    'session_id', 'world_id', 'slotId', 'saveSlot'];
+  static const _identityGroups = [
+    ['slot', 'slot_id', 'save_slot', 'slotId', 'saveSlot', 'slotid', 'saveslot'],
+    ['room_id'], ['save_id'], ['session_id'],
+    ['world_id'], ['game', 'game_id'],
+  ];
+  // Only the interrupted-write path needs positive evidence. New transport
+  // fields (turn_hint, prompt variants, polling flags, etc.) are not proof.
+  static const _facts = {
+    'inventory', 'items', 'bag', 'stock', 'resources', 'balance', 'coins', 'cash', 'funds',
+    'money', 'gold', 'score', 'scores', 'points', 'hp', 'health', 'energy', 'level', 'stage',
+    'board', 'pieces', 'grid', 'map', 'position', 'location', 'scene', 'current_location',
+    'players', 'hand', 'cards', 'deck', 'moves', 'move_history', 'winner', 'game_over',
+    'guests', 'customers', 'orders', 'drinks', 'crops', 'plots', 'clues', 'progress',
+    '背包', '道具', '库存', '资金', '余额', '金币', '得分', '生命值', '体力', '关卡',
+    '棋盘', '棋子', '位置', '场景', '玩家', '手牌', '客人', '线索', '进度',
+  };
   static bool _ack(String value) => RegExp(
     r'^(?:ok|success|successful|accepted|ack|done|成功|收到|已收到|已受理|请求已接收)[\s.!。！]*$',
     caseSensitive: false).hasMatch(value.trim());
+
+  // Requests must carry the interrupted target. A reply may omit the echoed
+  // identifiers, but every identifier it does echo must agree, including aliases.
+  static bool matchesTarget(Map expected, Map actual, {bool reply = false}) {
+    for (final group in _identityGroups) {
+      Set<String> values(Map source) => {
+        for (final key in group)
+          if (source.containsKey(key)) source[key]?.toString().trim() ?? '',
+      };
+      final wanted = values(expected)..remove('');
+      final received = values(actual);
+      if (wanted.length > 1 || received.length > 1) return false;
+      if (wanted.isEmpty || (reply && received.isEmpty)) continue;
+      if (!received.contains(wanted.single)) return false;
+    }
+    return true;
+  }
+
+  static final _instruction = RegExp(
+    r'^[【\[]?(?:系统提示|提示|操作提示|说明|请|轮到|等待|下一步|'
+    r'hint\b|prompt\b|notice\b|please\b|your turn\b|next_actor\b)',
+    caseSensitive: false);
+  static final _stateText = RegExp(
+    r'真实(?:状态|结果)|(?:当前|所在)(?:位置|地点|场景|局面)|你(?:正)?(?:位于|身处)|'
+    r'(?:背包|库存|资金|余额|金币|得分|生命值|体力|关卡|棋盘|位置|场景|手牌|客人|线索|进度)\s*[:：=\d]|'
+    r'\b(?:inventory|balance|coins|score|health|hp|board|position|location|players|hand)\s*[:=]',
+    caseSensitive: false);
+  static final _unconfirmed = RegExp(
+    r'未知|暂不可用|(?:无法|尚未|没有|未能)(?:获取|确认|读取|判断|返回|取得)|'
+    r'(?:读取|请求|查询)失败|\b(?:unknown|unavailable|pending)\b',
+    caseSensitive: false);
+
+  static bool _hasStateText(String value) => value.split('\n').any((line) {
+    final text = line.trim();
+    return _stateText.hasMatch(text) && !_instruction.hasMatch(text) && !_unconfirmed.hasMatch(text) &&
+        !CedarActionFeedback.noProgress(text);
+  });
+
+  static bool _hasFact(Object? value) {
+    if (value is String) {
+      final text = value.trim();
+      return text.isNotEmpty && !_ack(text) && !_instruction.hasMatch(text) && !_unconfirmed.hasMatch(text);
+    }
+    return value is num || value is bool || value is List || value is Map;
+  }
 
   static bool accepts(McpToolOutcome outcome, Map<String, Object?> target) {
     if (CedarPlatformActionPolicy.normalizeOutcome(outcome).isError) return false;
@@ -112,21 +171,11 @@ abstract final class CedarStateSnapshotPolicy {
     for (final value in nodes) {
       if (value is Map) {
         final normalized = {for (final e in value.entries) e.key.toString().toLowerCase(): e.value};
-        for (final group in const [
-          ['slot', 'slot_id', 'save_slot'], ['room_id'], ['save_id'], ['session_id'], ['world_id'], ['game','game_id']]) {
-          final expected = group.where(target.containsKey).map((key) => target[key].toString()).toSet();
-          if (expected.isNotEmpty && group.any((key) => normalized.containsKey(key) &&
-              !expected.contains(normalized[key].toString()))) return false;
+        if (!matchesTarget(target, normalized, reply: true)) return false;
+        if (normalized.entries.any((e) => _facts.contains(e.key) && _hasFact(e.value))) {
+          evidence = true;
         }
-        for (final entry in normalized.entries) {
-          if (_identity.contains(entry.key) || _metadata.contains(entry.key) ||
-              CedarPayloadEnvelope.wrappers.contains(entry.key)) continue;
-          if (entry.value != null && (entry.value is! String ||
-              ((entry.value as String).trim().isNotEmpty && !_ack(entry.value as String)))) evidence = true;
-        }
-      } else if (value is String) {
-        if (value.trim().isNotEmpty && !_ack(value)) evidence = true;
-      } else if (value is num) {
+      } else if (value is String && _hasStateText(value)) {
         evidence = true;
       }
     }
@@ -231,7 +280,7 @@ class CedarPlatformActionPolicy {
 
   static bool isPlatformAction(String action) => actions.contains(action);
 
-  static bool isReadOnly(String action) => const <String>{
+  static bool isReadOnly(String action) => isResultSnapshot(action) || const <String>{
         'state',
         'status',
         'observe',
@@ -269,7 +318,7 @@ class CedarPlatformActionPolicy {
     return pieces.every((part) {
       final verb=RegExp(r'^([a-z_?]+)(?:\s|$)').firstMatch(part)?.group(1);
       // A bare '?' can be intentional narrative input, not a help query.
-      return const {'status','state','observe','look','inventory','help',
+      return (verb != null && isResultSnapshot(verb)) || const {'status','state','observe','look','inventory','help',
         'view','viewer','archive','drinks','recipe','guests','ledger','memory','reviews'}.contains(verb);
     });
   }

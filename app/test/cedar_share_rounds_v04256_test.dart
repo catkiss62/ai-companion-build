@@ -63,10 +63,12 @@ void main() {
         await db.setSetting(CedarToyActivityStore.viewingPaceSettingKey, old);
         expect((await store.currentViewingPace()).shareRounds, 5);
       }
+      const oldHeartbeat = 'cedar_toy_viewer_heartbeat_at_v1';
+      await db.setSetting(oldHeartbeat, '1234');
       await store.setViewingPace(CedarViewingPace.spectate);
-      await store.endViewing();
-      await store.beginViewing();
-      expect((await store.currentViewingPace()).shareRounds, 10);
+      final reopened = CedarToyActivityStore(db);
+      expect((await reopened.currentViewingPace()).shareRounds, 10);
+      expect(await db.getSetting(oldHeartbeat), '1234');
       for (final pace in CedarViewingPace.values) {
         expect(pace.soloStepGap, const Duration(minutes: 2));
         expect(pace.isWatching, false);

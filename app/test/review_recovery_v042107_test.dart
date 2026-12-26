@@ -24,7 +24,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 McpToolOutcome snapshot({bool error = false}) => McpToolOutcome(content: const [],
   isError: error, structuredContent: {'ok': !error, 'status': 'playing',
-    'your_turn': true, 'next_actor': 'companion'});
+    'your_turn': true, 'next_actor': 'companion', 'inventory': []});
 
 class FakeCedar extends CedarToyClient {
   FakeCedar() : super(token: 'ctai_v1_test');
@@ -38,7 +38,8 @@ class FakeCedar extends CedarToyClient {
     if (failNext) { failNext = false; throw const McpHttpException('network_or_timeout'); }
     if (rooms != null) return McpToolOutcome(content: const [], isError: false,
       structuredContent: action == 'rooms' ? rooms : {'ok': true, 'status': 'playing',
-        'room_id': 'ROOM', 'your_turn': false, 'next_actor': 'wait', 'next_call': {
+        'room_id': 'ROOM', 'board': ['X', '.', '.'],
+        'your_turn': false, 'next_actor': 'wait', 'next_call': {
           'game': game, 'action': 'state', 'params': {'room_id': 'ROOM', 'wait': true}}});
     return snapshot();
   }

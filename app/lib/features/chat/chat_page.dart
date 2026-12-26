@@ -53,7 +53,6 @@ import '../../core/models/chat_segment.dart';
 import '../../core/database/app_database.dart';
 import '../../core/diagnostics/attachment_pipeline_telemetry.dart';
 import '../../core/models/message_attachment.dart';
-import '../../core/mcp/cedar_toy_activity.dart';
 import '../../core/platform/android_bridge.dart';
 import '../../core/platform/notification_reply_inbox.dart';
 import '../../core/personality/playful_form_state.dart';
@@ -402,10 +401,6 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     _sharedVideoTask.receiptWriter.addListener(_videoCardChanged);
     _sharedVideoTask.archiveRevision.addListener(_refreshVideoHistory);
     unawaited(_sharedVideoTask.initialize().then((_) async {if(mounted) await _refreshVideoHistory();}));
-    // A newly constructed chat surface has no open Cedar activity window.
-    // Clear a fast/spectate flag left behind by process death before the user
-    // explicitly opens the window again.
-    unawaited(CedarToyActivityStore(AppDatabase.instance).endViewing());
     WidgetsBinding.instance.addObserver(this);
     inputFocus.addListener(_onComposerFocusChanged);
     controller.addListener(_onChanged);

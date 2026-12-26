@@ -33,11 +33,11 @@ void main() {
         .setMockMethodCallHandler(channel, null);
   });
 
-  Future<void> start({int minutes = 30, String turn = 'first', DateTime? at,
+  Future<void> start({int minutes = 30, String turn = 'first', DateTime? at, String game = 'white_room',
       AppDatabase? database}) async {
     final target = database ?? db;
     final session = await CedarToyActivityStore(target).recordGuide(
-        gameId: 'white_room', guide: '单人游戏。start 开始；explore 探索。');
+        gameId: game, guide: game == 'soup' ? 'ask host questions' : '单人游戏。start 开始；explore 探索。');
     final tasks = CedarTimedPlayTaskStore(target);
     final staged = await stageCedarTask(target, turnId: turn, assistantId: 'reply-$turn',
         session: session, minutes: minutes, now: at ?? base);
@@ -81,6 +81,42 @@ void main() {
     expect((await tasks.active())!['usedMs'], 150000);
     expect((await store.load())!.events.length, before.events.length);
     expect(await tasks.pendingReports(), isEmpty);
+  });
+
+  test('keeping a puzzle survives the full wait and restart without spending a one-minute task', () async {
+    final at = DateTime.now();
+    await start(minutes: 1, game: 'soup', at: at);
+    final store = CedarToyActivityStore(db);
+    final tasks = CedarTimedPlayTaskStore(db);
+    final periods = CedarPlaySessionStore(db);
+    final session = (await store.load())!;
+    final execution = await store.beginExecution(gameId: 'soup', action: '规划');
+    expect(await store.savePuzzleChoice(session, executionId: execution,
+        text: '排除位置，下次问时间', ask: false), true);
+    await store.finishExecution(executionId: execution);
+    final kept = (await store.load())!;
+    final due = kept.nextActionAt!;
+    expect(due.difference(kept.updatedAt), const Duration(minutes: 30));
+    expect(kept.needsContinuation, true);
+    expect(kept.keepingPuzzleUntilLater(due), false);
+    expect(kept.copyWith(waitingReason: '').keepingPuzzleUntilLater(at), false);
+    final before = (await periods.load())!.usedMs;
+    // Simulate a lost post-action clock update. Ordinary polling alone
+    // must identify the hold, including after the runtime epoch changes.
+    for (var seconds = 30; seconds < 1800; seconds += 30) {
+      if (seconds == 90) epoch = 'restarted-during-keep';
+      await tasks.reconcile(kept.updatedAt.add(Duration(seconds: seconds)));
+    }
+    final waiting = (await periods.load())!;
+    expect(waiting.paused, true);
+    expect(waiting.usedMs, before);
+    expect((await store.load())!.events.length, session.events.length);
+    expect(await tasks.pendingReports(), isEmpty);
+    await tasks.reconcile(due);
+    expect((await periods.load())!.paused, false);
+    await tasks.reconcile(due.add(const Duration(seconds: 20)));
+    expect((await periods.load())!.usedMs, before + 20000);
+    expect((await tasks.active())!['progressCount'], 0);
   });
 
   test('crash or package update resumes only saved budget and excludes offline time', () async {

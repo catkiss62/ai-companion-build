@@ -54,19 +54,16 @@ class _CedarToyActivityWindowState extends State<CedarToyActivityWindow> {
   @override
   void dispose() {
     _refreshTimer?.cancel();
-    unawaited(store.endViewing());
     super.dispose();
   }
 
   Future<void> _beginViewing() async {
     await AppDatabase.instance
         .setSetting('cedar_room_last_final_provider_notice', '');
-    await store.beginViewing();
     await _refresh();
   }
 
   Future<void> _refresh() async {
-    await store.touchViewer();
     final state = await store.loadState();
     final pace = await store.currentViewingPace();
     final recentSessions = state.sessions.values.toList()
@@ -96,7 +93,6 @@ class _CedarToyActivityWindowState extends State<CedarToyActivityWindow> {
   }
 
   void _close() {
-    unawaited(store.endViewing());
     widget.onClose();
   }
 

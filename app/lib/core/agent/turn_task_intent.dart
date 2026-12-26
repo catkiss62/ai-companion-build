@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../ai/jev_decision_gateway.dart';
+import '../mcp/cedar_conversation_target.dart';
 import '../mcp/cedar_timed_play_task.dart';
 import '../mcp/cedar_game_protocol.dart';
 import '../mcp/cedar_toy_activity.dart';
@@ -128,6 +129,7 @@ class TurnTaskQuestionSet {
       'task_duration':duration,'task_creative':'none'});
     final unresolved = <String>{
       ...previous.unresolvedFields.where((k)=>!k.startsWith('task_game') && k!='task_duration'),
+      ...result.unresolvedFields.where((k)=>k.startsWith('task_game')),
       if(action!='none' && !games.containsKey(target)) 'task_game_target',
       if(const {'play','resume'}.contains(action) && durations.isNotEmpty &&
           !durations.containsKey(duration) && duration!='none') 'task_duration',
@@ -191,13 +193,8 @@ class TurnTaskQuestionSet {
     final candidates = {...works.where(named), ...cards, ...works};
     for (final work in candidates.take(8)) { workTargets['w${index++}'] = work; }
     index = 0;
-    for (final match in RegExp(
-      r'半(?:个)?小时|\d{1,3}\s*(?:分钟|minutes?|mins?)|[一二两三四五六七八九十]{1,3}分钟|half an hour',
-      caseSensitive: false).allMatches(userText)) {
-      final text = match.group(0)!;
-      if (CedarTimedPlayTaskStore.durationMinutes(text, userText) != null && !durations.containsValue(text)) {
-        durations['d${index++}'] = text;
-      }
+    for (final text in CedarTimedPlayTaskStore.durationCandidates(userText).toSet()) {
+      durations['d${index++}'] = text;
     }
   }
   final String userText;
@@ -222,14 +219,14 @@ class TurnTaskQuestionSet {
       'none for discussion or optional free-time permission. '
       'A present invitation such as 你现在想不想玩、要不要去玩半小时 can authorize play, '
       'even when expressed as a question; distinguish it from a hypothetical future permission. '
-      'Pause/resume must refer to a real game target.',
+      'Pause/resume must refer to a real game target. Capability questions and revoked controls are none.',
       {'none': 'No present action', 'play': 'Enter or advance an actual game now',
        'pause': 'Pause the named/current game now', 'pause_and_release': 'Pause it and allow switching to other games now',
        'resume': 'Resume the specified paused game now',
        'report': 'Asks for the real pending game result or timed-task progress now; no new play action'}, optional: true),
     if (games.isNotEmpty) 'task_game_target': JevChoiceQuestion(
       'Resolve the game actually targeted by this user request. Use current references only when unambiguous; '
-      'never select the active game if the user names a different one. none for no matching or ambiguous target.',
+      'never select the active game if a different one is named, or an excluded game for play. none for no matching or ambiguous target.',
       {'none': 'No unique existing target', for (final e in games.entries) e.key: '${e.value.title} (${e.value.id}; ${CedarCatalogParser.displayAliases(e.value.id).join('/' )})'}, optional: true),
     if (durations.isNotEmpty) 'task_duration': JevChoiceQuestion(
       'Which literal duration is requested for the companion to actually keep playing now? '
@@ -260,6 +257,14 @@ class TurnTaskQuestionSet {
       key == 'task_duration' && const {'play','resume'}.contains(answers['task_game']) ||
       key == 'task_work_target' && const {'commission','stop'}.contains(answers['task_creative']);
     final unresolved = details.entries.where((e)=>e.value.ambiguous && relevant(e.key)).map((e)=>e.key).toSet();
+    if (const {'pause','pause_and_release'}.contains(answers['task_game']) &&
+        CedarConversationTarget.pauseVetoed(userText)) {
+      unresolved.add('task_game');
+    }
+    if (game!=null && const {'play','resume'}.contains(answers['task_game']) &&
+        CedarConversationTarget.excluded(userText,game.id,game.title)) {
+      unresolved.add('task_game_target');
+    }
     if (answers['task_creative'] == 'commission') {
       final target = answers['task_work_target'];
       final support = details['task_work_target']?.probabilities[target];

@@ -625,6 +625,9 @@ class DurableGenerationRunner {
       var cedarSession = cedarState.activeSession;
       var cedarCatalog = await cedarActivityStore.loadCatalog();
       var cedarPlayProtocol = await cedarActivityStore.loadPlayProtocol();
+      Set<String> excludedGames() => !cedarConfigured ? const {} : CedarConversationTarget.exclusions(
+          user.content, cedarCatalog, {for(final s in cedarState.sessions.values) s.gameId:s.displayName});
+      var excludedCedarGames = excludedGames();
       // A quoted island relay can mention games, answers or switches. Keep
       // the complete utterance out of Cedar detection and retained advice.
       var explicitCedarGameId = islandDirect ? '' : CedarToyActivityStore.catalogMentionedGameId(
@@ -698,10 +701,16 @@ class DurableGenerationRunner {
           if(cached!=null) { results.add(cached); continue; }
           final priorMutation = mutationStarted;
           if (!readOnly) mutationStarted = true;
+          // Also cover initial and repair plans that do not pass through the
+          // ordinary native tool loop. Only this specific call is blocked.
+          final excluded = excludedCedarGames.contains(call.arguments['game']) &&
+              (const {'cedar_toy.play','cedar_toy.get_guide','cedar_toy.start_timed_play'}.contains(call.toolId) ||
+               call.toolId=='cedar_toy.manage_activity' && call.arguments['operation']=='resume');
           final actual=await agentToolRunner.runPlan(AgentToolPlan(calls:[call]),
             onActivity:emitToolActivity,cancellationToken:effectiveCancellation,eventScopeId:job.id,
             pendingMediaOwner:pendingMediaOwner,userMessageId:user.id,assistantMessageId:job.assistantMessageId,
-            latestUserText:user.content,requireExplicitRoomTarget:true,deferredToolIds:deferredToolIds,
+            latestUserText:user.content,requireExplicitRoomTarget:true,
+            deferredToolIds:excluded ? {...deferredToolIds,call.toolId} : deferredToolIds,
             deepThinking:job.deepThinking,callIndexOffset: agentToolCalls,maxCalls:1,
             promptWebSources: webPrompt?.publicWebSources ?? const [],
             privateIslandExecutor:privateIslandExecutor);
@@ -774,6 +783,7 @@ class DurableGenerationRunner {
         cedarSession = cedarState.activeSession;
         cedarCatalog = await cedarActivityStore.loadCatalog();
         cedarPlayProtocol = await cedarActivityStore.loadPlayProtocol();
+        excludedCedarGames = excludedGames();
       }
 
       final inspecting = localPlan?.calls.any((c) => c.reasonTag == 'explicit_system_command') ?? false;
@@ -874,8 +884,8 @@ class DurableGenerationRunner {
             isCancelled: () => effectiveCancellation.isCancelled)) return const GenerationRunResult(status: 'suspended');
       }
       final cedarContextOnly = cedarContextAvailable && !cedarDirectRequest && !cedarSessionActive;
-      final cedarPromptSession = cedarSession;
-      final cedarConversationGameId = cedarSkillActive
+      final cedarPromptSession = excludedCedarGames.contains(cedarSession?.gameId) ? null : cedarSession;
+      final cedarCandidateGameId = cedarSkillActive
           ? taskIntent.gameId.isNotEmpty ? taskIntent.gameId : CedarConversationTarget.recentGameId(
               latestUserText: user.content,
               now: user.createdAt,
@@ -883,6 +893,7 @@ class DurableGenerationRunner {
               catalog: cedarCatalog,
             )
           : '';
+      final cedarConversationGameId = excludedCedarGames.contains(cedarCandidateGameId) ? '' : cedarCandidateGameId;
       final deliveryCandidates = <CedarDeliveryClaim>[
         if (cedarSkillActive && cedarPromptSession?.hasPendingTerminalDelivery == true)
           CedarToyActivityStore.terminalClaim(cedarPromptSession!),
@@ -1038,6 +1049,8 @@ class DurableGenerationRunner {
             'role': 'system',
             'content': <String>[
               CedarToyArcadeSkill.prompt,
+              if (excludedCedarGames.isNotEmpty)
+                '本轮用户明确排除的游戏为 ${excludedCedarGames.join("、")}，不得作为游玩目标。',
               '用户本轮若明确要求现在独自游玩指定时长，读取指定游戏目录/完整指南后调用cedar_toy_start_timed_play登记任务；不要用单步play或提醒替代。只有真实登记Outcome允许承诺后台任务。笼统许可、讨论、否定或将来计划不登记。',
               if (cedarConversationGameId.isNotEmpty)
                 '【本轮对话目标线索】最近用户消息明确提到的目录游戏 ID：$cedarConversationGameId。'
@@ -2120,6 +2133,7 @@ $finalGenerationReminder
         // bounded chance to repair a stale-game tool call before it reaches MCP.
         if (CedarConversationTarget.conflictsWithPlan(
           targetGameId: cedarConversationGameId,
+          excludedGameIds: excludedCedarGames,
           calls: nativePlan.calls.map((call) => (
                 toolId: call.toolId,
                 gameId: call.arguments['game'] ?? '',
@@ -2133,7 +2147,7 @@ $finalGenerationReminder
               <String, Object?>{
                 'role': 'system',
                 'content': '执行前核对：刚才提出的 Cedar 工具调用指向旧游戏，'
-                    '与最近用户明确提到的 $cedarConversationGameId 不一致。'
+                    '${cedarConversationGameId.isEmpty ? "属于本轮明确排除的游戏。" : "与最近用户明确提到的 $cedarConversationGameId 不一致。"}'
                     '请重读用户最近的对话，确认本轮真正目标；若是新游戏，'
                     '先调用该游戏 get_guide，再按指南行动。'
                     '保留旧存档，不得仅因为它仍是 active session 就继续旧游戏。',
@@ -2275,6 +2289,7 @@ $finalGenerationReminder
           cedarSession = cedarState.activeSession;
           cedarCatalog = await cedarActivityStore.loadCatalog();
           cedarPlayProtocol = await cedarActivityStore.loadPlayProtocol();
+          excludedCedarGames = excludedGames();
           explicitCedarGameId = CedarToyActivityStore.catalogMentionedGameId(
             user.content,
             cedarCatalog,

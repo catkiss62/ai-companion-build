@@ -10,6 +10,9 @@ class CedarPuzzleState {
     this.serverTurn = '',
   });
   static const knownGames = {'puzzle_box', 'memoria', 'soup'};
+  // Already persisted by older sessions. Only this local choice suspends
+  // billing while retaining an automatic continuation deadline.
+  static const keepReason = '留题再想';
   static const preferences = {'auto', 'solo', 'co_play', 'puzzle'};
   final String preference, questionId, note, goal, serverTurn;
   final int steps;
@@ -478,7 +481,7 @@ extension CedarPuzzleControls on CedarToyActivityStore {
       final next = session.copyWith(
         phase: ask ? CedarActivityPhase.waitingUser : CedarActivityPhase.active,
         nextActor: ask ? 'user' : 'companion',
-        waitingReason: ask ? '等待你的提示' : '留题再想',
+        waitingReason: ask ? '等待你的提示' : CedarPuzzleState.keepReason,
         nextActionAt: ask ? null : now.add(const Duration(minutes: 30)),
         clearNextActionAt: ask,
         puzzle: CedarPuzzleState(

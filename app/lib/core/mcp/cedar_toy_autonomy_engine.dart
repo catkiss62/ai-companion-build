@@ -1617,14 +1617,14 @@ class CedarToyAutonomyEngine {
             // The durable task owns completion. A lost clock or temporary
             // server wait is not permission to turn it into a local Stop.
             if (saved != null) await playPeriods.save(saved.tick(finishedAt,
-                pause: after == null || !after.needsContinuation));
+                pause: after == null || !after.needsContinuation || after.keepingPuzzleUntilLater(finishedAt)));
           } else if (after == null || !after.needsContinuation || saved == null ||
               !saved.validAt(finishedAt, after.gameId)) {
             if (saved != null) await playPeriods.save(saved.tick(finishedAt));
             await playPeriods.end(after?.phase == CedarActivityPhase.completed
                 ? 'game_finished' : 'finished_or_budget_complete', expectedClockId: period?.clockId);
           } else {
-            await playPeriods.save(saved.tick(finishedAt));
+            await playPeriods.save(saved.tick(finishedAt, pause: after.keepingPuzzleUntilLater(finishedAt)));
             // recordPlay already scheduled the ordinary two-minute step gap
             // or a longer server-authorized wait. A sustained play budget
             // grants continued play, not a faster continuation clock.

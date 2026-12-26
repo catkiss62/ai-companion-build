@@ -26,7 +26,8 @@ require(
     "leisure('every5', '5轮回复', 5)",
     "fast('every1', '1轮回复', 1)",
     "spectate('every10', '10轮回复', 10)",
-    'viewerHeartbeatTtl',
+    'bool get isWatching => false',
+    'db.setSetting(viewingPaceSettingKey, pace.key)',
     'currentViewingPace',
     'pendingDirectShares',
     'phase: outcome.isError ? existing.phase : phase',
@@ -51,12 +52,22 @@ require(
 )
 require(
     'lib/features/chat/cedar_toy_activity_window.dart',
-    'store.beginViewing()',
-    'store.endViewing()',
+    'store.currentViewingPace()',
+    'store.setViewingPace(pace)',
     'CedarViewingPace.spectate',
     "reason: 'cedar_viewing_pace_${pace.key}'",
     '两次过程分享最少间隔',
 )
+# R19: sharing cadence persists independently of window lifetime. Retain
+# the refresh, but never reinstate the obsolete viewer heartbeat writes.
+for source in ('lib/core/mcp/cedar_toy_activity.dart',
+               'lib/features/chat/cedar_toy_activity_window.dart',
+               'lib/features/chat/chat_page.dart'):
+    for obsolete in ('cedar_toy_viewer_heartbeat_at_v1', '.touchViewer(',
+                     '.beginViewing(', '.endViewing('):
+        assert obsolete not in read(source), f'{source}: obsolete viewer write {obsolete}'
+require('lib/features/chat/cedar_toy_activity_window.dart',
+        'Timer.periodic(', 'store.loadState()', '_refreshTimer?.cancel()')
 require(
     'lib/core/desire/proactive_engine.dart',
     'deliverPendingCedarShareIfAny',
