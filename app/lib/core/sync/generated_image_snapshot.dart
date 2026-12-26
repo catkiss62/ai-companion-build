@@ -1,0 +1,355 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+
+import '../creative/creative_illustration.dart';
+import '../database/cedar_media_schema.dart';
+import '../illustration/illustration_job.dart';
+import '../models/room_background_config.dart';
+import '../storage/generated_image_library.dart';
+import '../storage/media_blob_storage.dart';
+import 'snapshot_space_guard.dart';
+
+/// The ZIP always contains a complete, hash-addressed media graph. A light
+/// backup uses actual small images, never missing files or fake SHA-256s.
+/// Only the in-memory export and isolated import tree are rewritten.
+class GeneratedImageSnapshot {
+  GeneratedImageSnapshot(this.library, this.storage, this.space);
+  final GeneratedImageLibrary library;
+  final MediaBlobStorage storage;
+  final SnapshotSpaceGuard space;
+
+  static const indexKey = 'generated_image_originals_v1';
+  static const marker = 'generated_preview_v1:';
+  static const _extensions = {
+    'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp',
+  };
+  static final _sha = RegExp(r'^[0-9a-f]{64}$');
+  static const _limit = 64 * 1024 * 1024;
+  static Iterable<Map> _rows(Map tables, String table) =>
+      (tables[table] as List? ?? const []).whereType<Map>();
+
+  static int previewCount(Map tables) {
+    final missing = {
+      for (final r in _rows(tables, 'settings'))
+        if (r['key'].toString().startsWith(marker))
+          r['key'].toString().substring(marker.length),
+    };
+    if (missing.isEmpty) return 0;
+    return _rows(tables, 'media_blobs').where((b) => missing.contains(b['id'])).length;
+  }
+
+  // If any owner requires the exact bytes, keep the entire blob in the ZIP.
+  // Never decide from an editable album category, a caption, or the filename.
+  static Set<String> _eligible(Map tables) {
+    final selected = <String>{}, protected = <String>{};
+    final blobs = {for (final row in _rows(tables, 'media_blobs')) row['id']: row};
+    bool matches(Map row, String id) {
+      final blob = blobs[id];
+      return blob != null &&
+          row['original_path'] == 'media/${blob['original_path']}' &&
+          row['thumbnail_path'] == 'media/${blob['thumbnail_path']}';
+    }
+    for (final a in _rows(tables, 'companion_album_candidates')) {
+      if (a['lifecycle_state'] != 'saved' && a['lifecycle_state'] != 'soft_deleted') continue;
+      final id = a['blob_id'];
+      if (id is! String || id.isEmpty) continue;
+      if (matches(a, id) && a['source_kind'] == 'generated_illustration' &&
+          a['lifecycle_state'] == 'saved' && a['nsfw'] != 1) {
+        selected.add(id);
+      } else {
+        protected.add(id);
+      }
+    }
+    for (final a in _rows(tables, 'message_attachments')) {
+      final id = a['blob_id'];
+      if (id is! String || id.isEmpty) continue;
+      if (!matches(a, id)) {
+        protected.add(id);
+      } else if (const {'assistant_illustration:chat', 'assistant_illustration:proactive'}.contains(a['source'])) {
+        selected.add(id);
+      } else if (a['source'] != 'assistant_illustration:album') {
+        protected.add(id);
+      }
+    }
+    for (final r in _rows(tables, CedarMediaSchema.table)) {
+      protected.add(r['blob_id'].toString());
+    }
+    for (final r in _rows(tables, 'settings')) {
+      final key = r['key'].toString();
+      final id = r['value'].toString();
+      if (key.startsWith(IllustrationJob.diaryMediaPrefix)) selected.add(id);
+      if (key == RoomBackgroundConfig.blobKey || key.startsWith('room_art_media:') ||
+          key.startsWith(CreativeIllustration.ownerPrefix)) protected.add(id);
+      if (key.startsWith(marker)) protected.add(key.substring(marker.length));
+    }
+    return selected..removeAll(protected);
+  }
+
+  static Future<({File file, int width, int height, String id})?> _preview(
+    File source, Directory out, String id,
+  ) async {
+    // Original bytes must still match the owner. An external copy does not
+    // excuse a corrupt local file when making a new backup.
+    if (await MediaBlobStorage.contentSha256(source) != id) {
+      throw const FormatException('生图原件校验失败，已停止备份。');
+    }
+    final buffer = await ui.ImmutableBuffer.fromFilePath(source.path);
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    ui.Image? image;
+    try {
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final w = descriptor.width, h = descriptor.height;
+      if (w <= 0 || h <= 0 || w * h > 64000000 || w <= 256 && h <= 256) return null;
+      codec = w >= h
+          ? await descriptor.instantiateCodec(targetWidth: 256)
+          : await descriptor.instantiateCodec(targetHeight: 256);
+      image = (await codec.getNextFrame()).image;
+      final png = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (png == null || png.lengthInBytes >= buffer.length) return null;
+      final data = png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
+      final hash = sha256.convert(data).toString();
+      final file = File(p.join(out.path, '$id.png'));
+      await file.writeAsBytes(data, flush: true);
+      return (file: file, width: image.width, height: image.height, id: hash);
+    } on FileSystemException {
+      rethrow;
+    } on Exception {
+      // If this platform cannot decode or rescale the image, keep the
+      // verified original and its existing preview in the normal file set.
+      return null;
+    } finally {
+      image?.dispose();
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer.dispose();
+    }
+  }
+
+  Future<Map<String, File>> compact(Map<String, dynamic> backup, Directory work) async {
+    final tables = backup['tables'] as Map;
+    final eligible = _eligible(tables);
+    if (eligible.isEmpty) return {};
+    final blobs = _rows(tables, 'media_blobs');
+    final occupied = {for (final b in blobs) b['id']};
+    // Re-export after a restore may produce exactly this blob's own
+    // thumbnail. Only a different owner or an original is a collision.
+    final owners = <String, String>{};
+    void own(Object? digest, Object? id) {
+      if (digest is! String || digest.isEmpty) return;
+      final owner = id is String ? id : '';
+      owners.update(digest, (prior) => prior == owner ? owner : '', ifAbsent: () => owner);
+    }
+    for (final b in blobs) {
+      own(b['thumbnail_sha256'], b['id']);
+    }
+    for (final a in _rows(tables, 'companion_album_candidates')) {
+      own(a['content_sha256'], a['blob_id']);
+    }
+    final replacements = <String, Map<String, Object?>>{};
+    final index = <String, Map<String, Object?>>{};
+    final files = <String, File>{};
+    final temp = await Directory(p.join(work.path, 'previews')).create();
+    for (final b in blobs) {
+      final id = b['id'], mime = b['mime_type'];
+      final size = b['byte_size'];
+      if (id is! String || !_sha.hasMatch(id) || !eligible.contains(id) ||
+          id != b['original_sha256'] || !_extensions.containsKey(mime) ||
+          b['original_path'] != 'originals/$id.${_extensions[mime]}' ||
+          size is! int || size <= 0 || size > _limit ||
+          !_validSize(b['width'], b['height'])) continue;
+      // A stale registry, missing authorization or changed copy simply keeps
+      // the full original. Never trust a previous verification timestamp.
+      try {
+        if (!await library.verifyCopy(id)) continue;
+      } catch (_) {
+        continue;
+      }
+      final source = await storage.fileFor(b['original_path'] as String);
+      if (await source.length() != size) continue;
+      // Light export must not conceal a missing or mismatched shared preview
+      // that normal validation would have rejected.
+      final oldThumb = b['thumbnail_path'];
+      if (oldThumb != b['original_path']) {
+        if (oldThumb != 'thumbnails/${b['thumbnail_sha256']}.png') continue;
+        final file = await storage.fileFor(oldThumb as String);
+        if (!await file.exists() ||
+            await MediaBlobStorage.contentSha256(file) != b['thumbnail_sha256']) continue;
+      } else if (b['thumbnail_sha256'] != id) {
+        continue;
+      }
+      final thumb = await _preview(source, temp, id);
+      if (thumb == null || (owners[thumb.id] ?? id) != id || !occupied.add(thumb.id)) continue;
+      final path = 'originals/${thumb.id}.png';
+      final bytes = await thumb.file.length();
+      files[path] = thumb.file;
+      index[thumb.id] = {
+        'sha256': id, 'mime': mime, 'bytes': size,
+        'width': b['width'], 'height': b['height'],
+      };
+      replacements[id] = {
+        'id': thumb.id, 'original_sha256': thumb.id, 'original_path': path,
+        'thumbnail_sha256': thumb.id, 'thumbnail_path': path,
+        'thumbnail_byte_size': 0, 'mime_type': 'image/png', 'byte_size': bytes,
+        'width': thumb.width, 'height': thumb.height,
+      };
+    }
+    if (index.isNotEmpty) {
+      backup[indexKey] = index;
+      _replace(tables, replacements);
+    }
+    return files;
+  }
+
+  static bool _validSize(Object? w, Object? h) =>
+      w is int && h is int && w > 0 && h > 0 && w <= 64000000 &&
+      h <= 64000000 && w * h <= 64000000;
+
+  // Only these references can be changed. Retain unrelated rows and avoid
+  // mutating sqflite's immutable query results or the live database.
+  static void _replace(Map tables, Map<String, Map<String, Object?>> changes) {
+    if (changes.isEmpty) return;
+    void rewrite(String table, Map Function(Map) update) {
+      tables[table] = [for (final row in (tables[table] as List)) update(row as Map)];
+    }
+    rewrite('media_blobs', (r) {
+      final b = changes[r['id']];
+      return b == null ? r : {...Map<String, Object?>.from(r), ...b};
+    });
+    for (final table in ['message_attachments', 'companion_album_candidates']) {
+      final album = table == 'companion_album_candidates';
+      rewrite(table, (r) {
+        final b = changes[r['blob_id']];
+        if (b == null || album && r['lifecycle_state'] != 'saved') return r;
+        return {
+          ...Map<String, Object?>.from(r),
+          'blob_id': b['id'], 'width': b['width'], 'height': b['height'],
+          'original_path': 'media/${b['original_path']}',
+          'thumbnail_path': 'media/${b['thumbnail_path']}',
+          if (album) ...{
+            'original_content_sha256': b['id'], 'content_sha256': b['thumbnail_sha256'],
+            'original_mime_type': b['mime_type'], 'original_byte_size': b['byte_size'],
+          } else ...{'mime_type': b['mime_type'], 'byte_size': b['byte_size']},
+        };
+      });
+    }
+    rewrite('settings', (r) {
+      final key = r['key'].toString();
+      if (key.startsWith(IllustrationJob.diaryMediaPrefix)) {
+        final b = changes[r['value']];
+        if (b != null) return {...Map<String, Object?>.from(r), 'value': b['id']};
+      } else if (key.startsWith(IllustrationJob.keyPrefix)) {
+        final job = IllustrationJob.decode(r['value']?.toString());
+        final b = changes[job?['blob_id']];
+        if (job != null && b != null) {
+          return {...Map<String, Object?>.from(r), 'value': jsonEncode({...job, 'blob_id': b['id']})};
+        }
+      }
+      return r;
+    });
+  }
+
+  /// Validate the entire index before looking up any local data. The archive
+  /// cannot supply a filesystem path, document URI or requested destination.
+  static Map<String, Map> validate(Map backup) {
+    final raw = backup[indexKey];
+    if (raw is! Map || raw.isEmpty) throw const FormatException('轻量备份未提供图片索引');
+    final tables = backup['tables'] as Map;
+    final blobs = {for (final row in _rows(tables, 'media_blobs')) row['id']: row};
+    final eligible = _eligible(tables);
+    final occupied = <Object?>{
+      ...blobs.keys,
+      for (final row in blobs.values) row['thumbnail_sha256'],
+      for (final row in _rows(tables, 'companion_album_candidates')) row['content_sha256'],
+    };
+    final index = <String, Map>{};
+    for (final e in raw.entries) {
+      final preview = e.key, item = e.value;
+      final b = blobs[preview];
+      if (preview is! String || !_sha.hasMatch(preview) || !eligible.contains(preview) ||
+          b == null || b['original_path'] != 'originals/$preview.png' ||
+          b['thumbnail_path'] != b['original_path'] || b['mime_type'] != 'image/png' ||
+          !_validSize(b['width'], b['height']) ||
+          (b['width'] as int) > 256 || (b['height'] as int) > 256 ||
+          item is! Map || item.length != 5 || item['sha256'] is! String ||
+          !_sha.hasMatch(item['sha256'] as String) || !occupied.add(item['sha256']) ||
+          !_extensions.containsKey(item['mime']) || item['bytes'] is! int ||
+          (item['bytes'] as int) <= 0 || (item['bytes'] as int) > _limit ||
+          !_validSize(item['width'], item['height'])) {
+        throw const FormatException('轻量备份的生图引用无效');
+      }
+      index[preview] = item;
+    }
+    return index;
+  }
+
+  // Resolve to a file owned by the *staging* directory. Never edit live
+  // blobs or the user's public library, even when the user cancels later.
+  Future<int> expand({
+    required Map backup,
+    required Map<String, Map> index,
+    required Directory media,
+    required Map<String, String> hashes,
+    required int maxExtraBytes,
+  }) async {
+    final tables = backup['tables'] as Map;
+    final replacements = <String, Map<String, Object?>>{};
+    final missing = <Map<String, Object?>>[];
+    var extra = 0;
+    for (final entry in index.entries) {
+      final preview = entry.key, info = entry.value;
+      final sha = info['sha256'] as String;
+      final path = 'originals/$sha.${_extensions[info['mime']]}';
+      final original = File(p.join(media.path, path));
+      final small = 'originals/$preview.png';
+      final thumb = 'thumbnails/$preview.png';
+      if (hashes.containsKey(path) || hashes.containsKey(thumb) ||
+          hashes[small] != preview || await original.exists()) {
+        throw const FormatException('轻量备份的生图文件冲突');
+      }
+      final size = info['bytes'] as int;
+      if (extra + size > maxExtraBytes) throw const FormatException('本机生图总量超过恢复上限');
+      await space.requireRoom('恢复生图', size * 2, files: 2);
+      // An intact private original wins on same-device rollback even if the
+      // public copy was moved. Never overwrite it with a smaller preview.
+      final local = await storage.fileFor(path);
+      if (await FileSystemEntity.type(local.path, followLinks: false) == FileSystemEntityType.file &&
+          await local.length() == size && await MediaBlobStorage.contentSha256(local) == sha) {
+        await local.copy(original.path);
+      } else {
+        await library.copyOriginal(sha, original);
+      }
+      if (!await original.exists() || await original.length() != size ||
+          await MediaBlobStorage.contentSha256(original) != sha) {
+        if (await original.exists()) await original.delete();
+        missing.add({'key': '$marker$preview', 'value': sha});
+        continue;
+      }
+      // Retain the small preview for rendering; account for the extra original
+      // in the swap's free-space preflight just like a normal complete backup.
+      final file = File(p.join(media.path, small));
+      final target = File(p.join(media.path, thumb));
+      await target.parent.create(recursive: true);
+      await file.rename(target.path);
+      hashes.remove(small);
+      hashes[thumb] = preview;
+      hashes[path] = sha;
+      replacements[preview] = {
+        'id': sha, 'original_sha256': sha, 'original_path': path,
+        'thumbnail_path': thumb, 'thumbnail_sha256': preview,
+        'thumbnail_byte_size': await target.length(),
+        'width': info['width'], 'height': info['height'],
+        'byte_size': size, 'mime_type': info['mime'],
+      };
+      extra += size;
+    }
+    _replace(tables, replacements);
+    if (missing.isNotEmpty) {
+      tables['settings'] = [...tables['settings'] as List, ...missing];
+    }
+    return extra;
+  }
+}

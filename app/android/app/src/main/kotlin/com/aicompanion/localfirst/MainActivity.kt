@@ -20,6 +20,7 @@ class MainActivity : FlutterActivity() {
     private var roomDepthMotion: RoomDepthMotionBridge? = null
     private var caicaiLive2DBridge: CaicaiLive2DBridge? = null
     private var singingPlayback: SingingPlayback? = null
+    private var generatedImages: GeneratedImageLibraryBridge? = null
     private var songBackup: SongBackupBridge? = null
     private var nativeFateWheelChannel: MethodChannel? = null
     private var pendingFateWheelResult: MethodChannel.Result? = null
@@ -92,6 +93,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         singingPlayback = SingingPlayback(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        generatedImages = GeneratedImageLibraryBridge(applicationContext, flutterEngine.dartExecutor.binaryMessenger, this)
         songBackup = SongBackupBridge(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         ChatMemoryExam.bind(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai_companion/task_navigation")
@@ -252,6 +254,8 @@ class MainActivity : FlutterActivity() {
         lensHost = null
         singingPlayback?.dispose()
         singingPlayback = null
+        generatedImages?.dispose()
+        generatedImages = null
         songBackup?.dispose()
         songBackup = null
         wordSliceHost?.dispose()
@@ -310,6 +314,7 @@ class MainActivity : FlutterActivity() {
             pendingMemoryGalaxyResult = null
             return
         }
+        if (generatedImages?.onActivityResult(requestCode, resultCode, data) == true) return
         if (sharedVideoHost?.onPickerResult(requestCode, resultCode, data) == true) return
         if (singingHost?.handleResult(requestCode, resultCode, data) == true) return
         if (caicaiLive2DBridge?.onActivityResult(requestCode, resultCode, data) == true) return

@@ -19,6 +19,10 @@ import 'r03_space_cases.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+import 'package:ai_companion_localfirst/core/storage/generated_image_library.dart';
+import 'package:ai_companion_localfirst/core/sync/generated_image_snapshot.dart';
 
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
@@ -155,6 +159,44 @@ class _ExportBarrier extends PortableCompanionStorage {
     captured.complete();
     await release.future.timeout(_barrierTimeout);
     return super.exportTo(directory, snapshot);
+  }
+}
+
+class _LocalImages extends GeneratedImageLibrary {
+  _LocalImages(AppDatabase db) : super(db);
+  bool verified = true;
+  List<int>? bytes;
+  int reads = 0;
+
+  @override
+  Future<bool> verifyCopy(String sha) async => verified;
+
+  @override
+  Future<bool> copyOriginal(String sha, File output) async {
+    reads++;
+    final data = bytes;
+    if (data == null) return false;
+    await output.writeAsBytes(data);
+    return true;
+  }
+}
+
+Future<Uint8List> _stripedPicture() async {
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(recorder);
+  final paint = ui.Paint();
+  for (var y = 0; y < 512; y++) {
+    paint.color = ui.Color(0xff000000 | ((y * 679117) & 0xffffff));
+    canvas.drawRect(ui.Rect.fromLTWH(0, y.toDouble(), 512, 1), paint);
+  }
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(512, 512);
+  try {
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    return data!.buffer.asUint8List();
+  } finally {
+    image.dispose();
+    picture.dispose();
   }
 }
 
@@ -375,6 +417,123 @@ void main() {
     expect(shared.findFile(old.originalPath), isNotNull);
     expect(shared.findFile(next.originalPath), isNotNull);
   });
+  Future<(_LocalImages, MessageAttachment)> generated({bool mixed = false}) async {
+    await db.setSetting('transfer_lock', '0');
+    final images = _LocalImages(db);
+    service = SnapshotService(db, portableStorage: portable, imageLibrary: images);
+    final storage = service.attachmentStorage;
+    final bytes = await _stripedPicture();
+    images.bytes = bytes;
+    final draft = await storage.prepareImageBytes(
+      bytes: bytes,
+      source: 'assistant_illustration:chat', mimeType: 'image/png',
+    );
+    final ref = await storage.commitDraft(draft, messageId: 'g');
+    await db.insertMessageWithAttachments(
+      ChatMessage(id: 'g', role: 'assistant', content: '保留文字', createdAt: DateTime.now()), [ref],
+    );
+    await db.setSetting('illustration_diary_media:d', ref.blobId);
+    final blob = (await db.mediaBlobById(ref.blobId))!;
+    await (await db.database).insert('companion_album_candidates', {
+      'id': 'album-g', 'source_kind': 'generated_illustration', 'source_id': 'g',
+      'category': 'generated', 'lifecycle_state': 'saved', 'blob_id': blob.id,
+      'content_sha256': blob.thumbnailSha256, 'thumbnail_path': ref.thumbnailPath,
+      'original_path': ref.originalPath, 'original_content_sha256': blob.id,
+      'original_mime_type': blob.mimeType, 'original_byte_size': blob.byteSize,
+      'original_status': 'stored', 'width': blob.width, 'height': blob.height,
+      'created_at': 1, 'updated_at': 1,
+    });
+    if (mixed) {
+      final other = await storage.referenceSharedImage(
+        await storage.fileFor(ref.originalPath), messageId: 'u', source: 'file', database: db,
+      );
+      await db.insertMessageWithAttachments(
+        ChatMessage(id: 'u', role: 'user', content: '另一个引用', createdAt: DateTime.now()), [other],
+      );
+    }
+    await db.setSetting('transfer_lock', '1');
+    return (images, ref);
+  }
+
+  test('R16.7 complete default and unverified originals remain portable', () async {
+    final (images, ref) = await generated();
+    final complete = await service.exportBackupBundle();
+    expect(complete.metadata.protocolVersion, 7);
+    expect((await decode(complete.filePath)).findFile(ref.originalPath), isNotNull);
+    images.verified = false;
+    final fallback = await service.exportBackupBundle(lightweight: true);
+    expect(fallback.metadata.externalImageCount, 0);
+    expect((await decode(fallback.filePath)).findFile(ref.originalPath), isNotNull);
+    expect(images.reads, 0);
+  });
+
+  test('R16.7 another owner keeps the original and its references', () async {
+    final (_, ref) = await generated(mixed: true);
+    final archive = await service.exportBackupBundle(lightweight: true);
+    expect(archive.metadata.externalImageCount, 0);
+    expect((await decode(archive.filePath)).findFile(ref.originalPath), isNotNull);
+  });
+
+  test('R16.7 staged original is verified and re-export stays small', () async {
+    final (images, ref) = await generated();
+    final bundle = await service.exportBackupBundle(lightweight: true);
+    expect(bundle.metadata.protocolVersion, 8);
+    expect(bundle.metadata.externalImageCount, 1);
+    final zip = await decode(bundle.filePath);
+    expect(zip.findFile(ref.originalPath), isNull);
+    final state = object(zip, 'state.json');
+    expect((state[GeneratedImageSnapshot.indexKey] as Map).length, 1);
+    final file = await service.attachmentStorage.fileFor(ref.originalPath);
+    expect(await file.readAsBytes(), images.bytes);
+    expect((await db.allMessageAttachments()).single.blobId, ref.blobId);
+    final cancel = await service.restoreBackupBundle(bundle.filePath,
+        confirmRestore: (metadata) async => false);
+    expect(cancel, isNull);
+    expect(images.reads, 0);
+    expect(await file.readAsBytes(), images.bytes);
+    await file.delete();
+    final result = await service.restoreBackupBundle(bundle.filePath);
+    expect(result!.metadata.previewOnlyCount, 0);
+    expect(images.reads, 1);
+    expect(await file.readAsBytes(), images.bytes);
+    expect((await db.allMessageAttachments()).single.blobId, ref.blobId);
+    expect(await db.getSetting('illustration_diary_media:d'), ref.blobId);
+    final album = (await db.companionAlbumItems()).single;
+    expect(album.blobId, ref.blobId);
+    expect(album.originalPath, ref.originalPath);
+    expect(album.originalContentSha256, ref.blobId);
+    expect(album.thumbnailPath, (await db.allMessageAttachments()).single.thumbnailPath);
+    await db.setSetting('transfer_lock', '1');
+    final next = await service.exportBackupBundle(lightweight: true);
+    expect(next.metadata.externalImageCount, 1);
+  });
+
+  test('R16.7 mismatched public bytes leave a verified preview, never a broken message', () async {
+    final (images, ref) = await generated();
+    final bundle = await service.exportBackupBundle(lightweight: true);
+    final state = object(await decode(bundle.filePath), 'state.json');
+    final index = state[GeneratedImageSnapshot.indexKey] as Map;
+    final preview = index.keys.single;
+    (index[preview] as Map)['sha256'] = '../other';
+    expect(() => GeneratedImageSnapshot.validate(state), throwsFormatException);
+    await (await service.attachmentStorage.fileFor(ref.originalPath)).delete();
+    images.bytes = List.filled(images.bytes!.length, 0);
+    final result = await service.restoreBackupBundle(bundle.filePath,
+        confirmRestore: (metadata) async => metadata.previewOnlyCount == 1);
+    expect(result?.imported, isTrue);
+    final restored = (await db.allMessageAttachments()).single;
+    expect(restored.blobId, preview);
+    expect(await db.getSetting('generated_preview_v1:$preview'), ref.blobId);
+    expect(await db.getSetting('illustration_diary_media:d'), preview);
+    final album = (await db.companionAlbumItems()).single;
+    expect(album.blobId, preview);
+    expect(album.originalPath, restored.originalPath);
+    expect(album.originalContentSha256, preview);
+    final previewFile = await service.attachmentStorage.fileFor(restored.originalPath);
+    expect(sha256.convert(await previewFile.readAsBytes()).toString(), preview);
+    expect((await db.messageById('g'))?.content, '保留文字');
+  });
+
   test('island ZIP restores repeated chat-only photos from one original', () async {
     await db.setSetting('transfer_lock', '0');
     final storage = service.attachmentStorage;

@@ -16,6 +16,8 @@ import '../../core/phone/simulated_phone_repository.dart';
 import '../../core/models/companion_album.dart';
 import '../../core/platform/android_bridge.dart';
 import '../../core/storage/companion_album_storage.dart';
+import '../../core/storage/generated_image_library.dart';
+import 'album_delete_dialog.dart';
 import 'collection_cover.dart';
 
 const bg = Color(0xFF15131E);
@@ -1540,27 +1542,49 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
   }
 
   Future<void> deleteNow() async {
-    final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('删除这张收藏？'),
-            content: const Text('这会立即删除本地相册中的原图和缩略图；不会删除原聊天消息。'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('删除'),
-              ),
-            ],
-          ),
-        ) ??
-        false;
-    if (!confirmed) return;
-    await widget.repository.deleteAlbumItem(widget.item.id);
-    if (mounted) Navigator.pop(context);
+    if (busy) return;
+    setState(() => busy = true);
+    final item = widget.item;
+    final repository = widget.repository;
+    final library = GeneratedImageLibrary(repository.db);
+    try {
+      var managedCopy = false;
+      if (item.sourceKind == 'generated_illustration' && item.blobId.isNotEmpty) {
+        try {
+          managedCopy = await library.hasCopy(item.blobId);
+        } catch (_) {
+          // An unavailable library cannot block removal of an album entry.
+        }
+      }
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final choice = await showDialog<AlbumDeleteChoice>(
+        context: context,
+        builder: (_) => AlbumDeleteDialog(managedCopy: managedCopy),
+      );
+      if (choice == null || !mounted) return;
+      await repository.deleteAlbumItem(item.id);
+      String? note;
+      if (managedCopy && choice == AlbumDeleteChoice.albumAndLibrary) {
+        try {
+          note = await library.deleteIfUnreferenced(item.blobId);
+        } catch (_) {
+          note = '已删除收藏，图片库副本的删除结果未能确认。';
+        }
+      }
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (note != null && note.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(note)));
+      }
+      Navigator.pop(context);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('未能完成删除，请刷新相册后核对。')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   @override

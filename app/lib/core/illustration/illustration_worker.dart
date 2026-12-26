@@ -12,6 +12,7 @@ import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../storage/message_attachment_storage.dart';
 import '../storage/secure_config.dart';
+import '../storage/generated_image_library.dart';
 import '../storage/shared_media_lock.dart';
 import 'illustration_client.dart';
 import 'illustration_job.dart';
@@ -246,12 +247,14 @@ class IllustrationWorker {
         mimeType: type,
       );
       try {
+        late final String savedSha;
         committed = await SharedMediaLock.run(() async {
           if (!await current()) return false;
           final attachment = await storage.commitDraft(
             draft,
             messageId: ownerId,
           );
+          savedSha = attachment.blobId;
           final terminal = <String, Object?>{
             'state': 'completed',
             'source': source.name,
@@ -278,7 +281,10 @@ class IllustrationWorker {
             fence: fence,
           );
         }, db: db);
-        if (committed) await _discardFile(stage);
+        if (committed) {
+          GeneratedImageLibrary.published(db, savedSha, fence);
+          await _discardFile(stage);
+        }
       } finally {
         await storage.discardDraft(draft);
       }

@@ -14,6 +14,7 @@ import '../database/brain_work_fence.dart';
 import '../diagnostics/model_usage_telemetry.dart';
 import '../storage/secure_config.dart';
 import '../storage/message_attachment_storage.dart';
+import '../storage/generated_image_library.dart';
 import '../storage/shared_media_lock.dart';
 import '../illustration/illustration_client.dart';
 import '../illustration/illustration_planner.dart';
@@ -696,6 +697,9 @@ class CreativeWorker {
           // File effects, tool receipt and cursor are one transaction. Replaying
           // after a process exit cannot append the same chunk twice.
           await checkpoint(patch, extra: extra, albumImage: albumImage);
+          if (albumImage != null) {
+            GeneratedImageLibrary.published(db, albumImage.blobId, fence);
+          }
           if (published || failures >= maxFailures) {
             await store.collectUnusedSources();
             return;

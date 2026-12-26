@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/database/app_database.dart';
 import '../../core/platform/android_bridge.dart';
+import '../../core/storage/generated_image_library.dart';
 import '../../core/storage/portable_companion_storage.dart';
 import '../singing/singing_service.dart';
 import '../../core/sync/snapshot_cache_janitor.dart';
@@ -17,6 +18,7 @@ import '../../core/sync/snapshot_service.dart';
 import '../../core/sync/device_takeover.dart';
 import '../../core/sync/snapshot_restore_coordinator.dart';
 import '../../core/phone/calendar_reminder_store.dart';
+import 'generated_library_page.dart';
 
 enum _LogKind { info, success, failure }
 
@@ -530,19 +532,36 @@ class _TransferPageState extends State<TransferPage> {
     }
   }
 
+  String _imageRestoreSummary(SnapshotMetadata metadata) {
+    final total = metadata.externalImageCount;
+    final missing = metadata.previewOnlyCount;
+    if (missing == 0) {
+      return total > 0 ? '轻量备份中的 $total 张生图都已找到原图。' : '';
+    }
+    return [
+      if (total > 0) '轻量备份有 $total 张生图需要从本机找回原图。',
+      '本次恢复仍有 $missing 张图只有预览，可能包括旧备份中已缺原图的记录。',
+    ].join();
+  }
+
   Future<bool> _confirmBackupRestore(SnapshotMetadata metadata) async {
     if (!mounted) return false;
     final local = await db.transferStateIdentity();
     final sameInstallation = metadata.sourceDeviceId == local.deviceId;
+    if (!mounted) return false;
+    final images = _imageRestoreSummary(metadata);
     return await showDialog<bool>(
           context: context,
           barrierDismissible: false,
           builder: (context) => AlertDialog(
+            scrollable: true,
             title: const Text('恢复这份备份？'),
             content: Text(
               '继续会用备份里的聊天、记忆、联网记录、浏览器和私人相册完整替换本机当前关系数据。'
               '\n\n${sameInstallation ? '这是本机创建的备份；恢复成功后本机仍是当前主设备，可以继续正常使用。' : '这份备份来自另一台设备；恢复后本机先保持待机，确认原设备已停用后才能手动接管。'}'
               '\n\n当前本机数据不会与备份自动合并。'
+              '${images.isEmpty ? '' : '\n\n$images'}'
+              '${metadata.previewOnlyCount == 0 ? '' : ' 如有原图片库，建议先取消，打开「图片库与轻量备份」，重新授权原目录后再恢复。'}'
               '${metadata.missingMediaWarning.isEmpty ? '' : '\n\n${metadata.missingMediaWarning}'}',
             ),
             actions: [
@@ -560,7 +579,22 @@ class _TransferPageState extends State<TransferPage> {
         false;
   }
 
-  Future<void> _backupExport() async {
+  Future<void> _openLibrary() async {
+    if (busy || _ordinaryUnavailable) return;
+    final saveLightweight = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => GeneratedLibraryPage(library: GeneratedImageLibrary(db)),
+      ),
+    );
+    if (saveLightweight == true && mounted && !busy) {
+      await _saveBackup(lightweight: true);
+    }
+  }
+
+  Future<void> _backupExport() => _saveBackup(lightweight: false);
+
+  Future<void> _saveBackup({required bool lightweight}) async {
+    if (busy) return;
     setState(() => busy = true);
     _progress('准备备份');
     SnapshotBundle? bundle;
@@ -580,7 +614,7 @@ class _TransferPageState extends State<TransferPage> {
       }
       _progress('生成备份文件');
       _append('正在整理聊天、记忆与媒体并生成备份文件…');
-      bundle = await snapshots.exportBackupBundle();
+      bundle = await snapshots.exportBackupBundle(lightweight: lightweight);
       if (!bundle.metadata.isBackup) {
         throw const FormatException('新备份没有通过内部完整性检查。');
       }
@@ -595,9 +629,12 @@ class _TransferPageState extends State<TransferPage> {
       _append('备份已经生成，正在打开系统保存位置…');
       final now = DateTime.now().toUtc();
       final stamp = now.toIso8601String().replaceAll(':', '-').split('.').first;
+      final external = bundle.metadata.externalImageCount;
       final saved = await android.savePlainBackup(
         sourcePath: bundle.filePath,
-        suggestedName: 'AI_Companion_Backup_$stamp.aibackup',
+        suggestedName: external > 0
+            ? 'AI_Companion_Backup_Light_$stamp.aibackup'
+            : 'AI_Companion_Backup_$stamp.aibackup',
       );
       if (saved == null || saved['saved'] != true) {
         _append('已取消保存备份，本机仍可继续使用。');
@@ -607,12 +644,19 @@ class _TransferPageState extends State<TransferPage> {
         throw const FormatException('保存后的备份文件没有通过自动核对。');
       }
       final bytes = (saved['bytes'] as num?)?.toInt() ?? 0;
+      final description = external > 0
+          ? '有 $external 张生图仅含预览，请保留对应图片库并使用支持轻量备份的版本恢复。'
+          : lightweight
+              ? '本次没有可省略的生图原件，已按普通备份保存。'
+              : '以后恢复时直接选择这个 .aibackup 文件即可，本机仍可继续正常使用。';
       _append(
         '备份文件已保存，文件格式与传输校验通过（'
-        '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB）。'
-        '以后恢复时直接选择这个 .aibackup 文件即可；本机仍可继续正常使用。',
+        '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB）。$description',
         kind: _LogKind.success,
       );
+      if (bundle.metadata.previewOnlyCount > 0) {
+        _append('另有 ${bundle.metadata.previewOnlyCount} 张图原本就只有预览，备份中也没有对应原件。');
+      }
       if (bundle.metadata.missingMediaWarning.isNotEmpty) _append(bundle.metadata.missingMediaWarning);
     } on BackupSongInProgress catch (e) {
       _append(e.toString());
@@ -732,6 +776,8 @@ class _TransferPageState extends State<TransferPage> {
         return;
       }
       if (result.metadata.missingMediaWarning.isNotEmpty) _append(result.metadata.missingMediaWarning);
+      final imageStatus = _imageRestoreSummary(result.metadata);
+      if (imageStatus.isNotEmpty) _append(imageStatus);
       if (result.completionWarning.isNotEmpty) _append(result.completionWarning);
       if (result.requiresManualTakeover) {
         try { await android.suspendOverlayForStandby(); } catch (_) {}
@@ -803,9 +849,20 @@ class _TransferPageState extends State<TransferPage> {
         const SizedBox(height: 22),
         const Divider(),
         const SizedBox(height: 10),
-        Text('备份', style: Theme.of(context).textTheme.titleMedium),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text('备份', style: Theme.of(context).textTheme.titleMedium),
+            TextButton.icon(
+              onPressed: busy || _ordinaryUnavailable ? null : _openLibrary,
+              icon: const Icon(Icons.photo_library_outlined, size: 18),
+              label: const Text('图片库与轻量备份'),
+            ),
+          ],
+        ),
         const SizedBox(height: 4),
-        const Text('备份会自动校验，含私人记录、应用活动和通知去重摘要。歌曲仅保存记录。换机前请先在「唱歌记录 → 歌曲云端备份」补传录音，再保存备份，或另存 WAV。'),
+        const Text('备份会自动校验。默认含可用的生图原图、私人记录、应用活动和通知去重摘要。歌曲仅保存记录。换机前请先在「唱歌记录 → 歌曲云端备份」补传录音，再保存备份，或另存 WAV。'),
         const SizedBox(height: 10),
         Row(
           children: [

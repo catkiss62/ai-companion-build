@@ -21,6 +21,7 @@ import 'qq_private_main.dart' as qq_private_runtime;
 import 'core/database/app_database.dart';
 import 'core/mcp/cedar_game_arrangements.dart';
 import 'core/phone/calendar_reminder_store.dart';
+import 'core/storage/generated_image_library.dart';
 import 'core/storage/portable_companion_storage.dart';
 import 'core/sync/snapshot_restore_coordinator.dart';
 import 'integrations/qq_private/qq_options.dart';
@@ -163,6 +164,7 @@ class _StartupRecoveryRootState extends State<_StartupRecoveryRoot> with Widgets
         _running = false;
       });
       unawaited(_reviewOldWishes());
+      GeneratedImageLibrary.resume(AppDatabase.instance);
     } on TimeoutException catch (error) {
       _failCurrent('初始化超时：${error.message ?? '某个启动步骤没有在限定时间内完成'}');
     } catch (error, stackTrace) {

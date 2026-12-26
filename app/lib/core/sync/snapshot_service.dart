@@ -25,6 +25,8 @@ import 'transfer_identity.dart';
 import 'snapshot_restore_coordinator.dart';
 import 'snapshot_archive_limits.dart';
 import 'snapshot_space_guard.dart';
+import 'generated_image_snapshot.dart';
+import '../storage/generated_image_library.dart';
 
 enum SnapshotArchiveKind {
   takeover('takeover'),
@@ -67,6 +69,8 @@ class SnapshotMetadata {
     this.legacy = false,
     this.missingAttachmentFiles = 0,
     this.missingAlbumFiles = 0,
+    this.externalImageCount = 0,
+    this.previewOnlyCount = 0,
   });
 
   final String snapshotId;
@@ -83,6 +87,8 @@ class SnapshotMetadata {
   final bool legacy;
   final int missingAttachmentFiles;
   final int missingAlbumFiles;
+  final int externalImageCount;
+  final int previewOnlyCount;
   int get missingLegacyMediaFiles => missingAttachmentFiles + missingAlbumFiles;
   String get missingMediaWarning => missingLegacyMediaFiles == 0 ? '' :
       '备份源中已有 $missingLegacyMediaFiles 个旧图片文件缺失（聊天附件 $missingAttachmentFiles，相册 $missingAlbumFiles；原图与缩略图分别计数），这份备份无法恢复这些文件；其余数据已保留。';
@@ -197,12 +203,14 @@ class SnapshotService {
     MessageAttachmentStorage? attachmentStorage,
     CompanionAlbumStorage? albumStorage,
     MediaBlobStorage? blobStorage,
+    GeneratedImageLibrary? imageLibrary,
     PortableCompanionStorage? portableStorage,
     SnapshotArchiveLimits archiveLimits = const SnapshotArchiveLimits(),
     this.spaceGuard = const SnapshotSpaceGuard(),
   }) : attachmentStorage = attachmentStorage ?? MessageAttachmentStorage(db: db),
        albumStorage = albumStorage ?? CompanionAlbumStorage(db: db),
        blobStorage = blobStorage ?? MediaBlobStorage(db: db),
+       _imageLibrary = imageLibrary ?? GeneratedImageLibrary(db),
        portableStorage = portableStorage ?? PortableCompanionStorage(stickers:StickerPackStorage(db:db)),
        _archiveLimits = archiveLimits;
 
@@ -210,6 +218,8 @@ class SnapshotService {
   final MessageAttachmentStorage attachmentStorage;
   final CompanionAlbumStorage albumStorage;
   final MediaBlobStorage blobStorage;
+  final GeneratedImageLibrary _imageLibrary;
+  GeneratedImageSnapshot get _images => GeneratedImageSnapshot(_imageLibrary, blobStorage, spaceGuard);
   final PortableCompanionStorage portableStorage;
   final SnapshotArchiveLimits _archiveLimits;
   final SnapshotSpaceGuard spaceGuard;
@@ -221,16 +231,18 @@ class SnapshotService {
   Future<SnapshotBundle> exportBundle() =>
       _exportBundle(SnapshotArchiveKind.takeover);
 
-  Future<SnapshotBundle> exportBackupBundle() =>
-      _exportBundle(SnapshotArchiveKind.backup);
+  Future<SnapshotBundle> exportBackupBundle({bool lightweight = false}) =>
+      _exportBundle(SnapshotArchiveKind.backup, lightweight: lightweight);
 
   // Lock order is media -> restore lease (restore only). Keep DB owners and
   // their bytes stable until all files are copied, including a running optimizer.
-  Future<SnapshotBundle> _exportBundle(SnapshotArchiveKind archiveKind) async {
+  Future<SnapshotBundle> _exportBundle(
+    SnapshotArchiveKind archiveKind, {bool lightweight = false}
+  ) async {
     final pending = _PendingExport();
     try {
       return await SharedMediaLock.run(
-        () => _exportBundleLocked(archiveKind, pending), db: db,
+        () => _exportBundleLocked(archiveKind, pending, lightweight), db: db,
       );
     } catch (_) {
       // Native finish and lease release can fail even after ZIP creation.
@@ -247,7 +259,7 @@ class SnapshotService {
   }
 
   Future<SnapshotBundle> _exportBundleLocked(
-    SnapshotArchiveKind archiveKind, _PendingExport pending,
+    SnapshotArchiveKind archiveKind, _PendingExport pending, bool lightweight,
   ) async {
     // Counts are derived from live owner rows. Rebuild before freezing/export
     // so protocol 6 never serializes stale ownership metadata.
@@ -304,6 +316,13 @@ class SnapshotService {
           nativeSnapshot,
         );
         exported['portable_state'] = portable.state;
+        final previews = lightweight && !isTakeover
+            ? await _images.compact(exported, work)
+            : const <String, File>{};
+        // Old readers must reject a light archive rather than silently
+        // restoring previews as if they were the original artwork.
+        final protocol = previews.isEmpty ? 7 : 8;
+        if (previews.isNotEmpty) GeneratedImageSnapshot.validate(exported);
         final jsonBytes = utf8.encode(jsonEncode(exported));
         _archiveLimits.validateStateBytes(jsonBytes.length);
         final digest = sha256.convert(jsonBytes).toString();
@@ -337,7 +356,13 @@ class SnapshotService {
       final mediaRoot = await blobStorage.rootDirectory;
       final attachmentInfo = await SnapshotSpaceGuard.inventory(paths, attachmentRoot);
       final albumInfo = await SnapshotSpaceGuard.inventory(albumPaths, albumRoot);
-      final mediaInfo = await SnapshotSpaceGuard.inventory(mediaPaths, mediaRoot);
+      final mediaInfo = await SnapshotSpaceGuard.inventory(
+        mediaPaths.difference(previews.keys.toSet()), mediaRoot,
+      );
+      var expectedMediaBytes = mediaInfo.bytes;
+      for (final file in previews.values) {
+        expectedMediaBytes += await file.length();
+      }
       if (mediaInfo.missing.isNotEmpty) {
         throw StateError('共享媒体文件不完整，已拒绝生成可能破图的状态包。');
       }
@@ -349,7 +374,7 @@ class SnapshotService {
       final missingMediaFiles = <String>[];
       final manifest = {
         'format': 'ai-companion-snapshot-zip',
-        'protocol_version': 7,
+        'protocol_version': protocol,
         'archive_kind': archiveKind.key,
         'schema_version': AppDatabase.schemaVersion,
         'snapshot_id': snapshotId,
@@ -368,7 +393,7 @@ class SnapshotService {
         'album_bytes': albumInfo.bytes,
         'media_files': mediaFiles,
         'missing_media_files': missingMediaFiles,
-        'media_bytes': mediaInfo.bytes,
+        'media_bytes': expectedMediaBytes,
         'portable_files': portable.hashes,
         'portable_bytes': portable.bytes,
         'encryption': archiveKind.manifestEncryption,
@@ -383,7 +408,7 @@ class SnapshotService {
         mediaPaths,
       ]);
       final estimatedBundledBytes =
-          attachmentInfo.bytes + albumInfo.bytes + mediaInfo.bytes + portable.bytes;
+          attachmentInfo.bytes + albumInfo.bytes + expectedMediaBytes + portable.bytes;
       final estimatedEntries = 2 + paths.length - missingAttachmentFiles.length +
           albumPaths.length - missingAlbumFiles.length + mediaPaths.length + portable.hashes.length;
       final expanded = jsonBytes.length + estimatedManifestBytes + estimatedBundledBytes;
@@ -432,7 +457,7 @@ class SnapshotService {
       var mediaBytes = 0;
       for (final rawPath in mediaPaths) {
         final relative = MediaBlobStorage.requireSafeRelativePath(rawPath);
-        final source = File(p.join(mediaRoot.path, relative));
+        final source = previews[relative] ?? File(p.join(mediaRoot.path, relative));
         final target = File(
           p.joinAll([mediaExportDirectory.path, ...relative.split('/')]),
         );
@@ -443,7 +468,7 @@ class SnapshotService {
             (await sha256.bind(target.openRead()).first).toString();
       }
       if (attachmentBytes != attachmentInfo.bytes || albumBytes != albumInfo.bytes ||
-          mediaBytes != mediaInfo.bytes) {
+          mediaBytes != expectedMediaBytes) {
         throw StateError('图片文件在备份期间发生变化，请重新保存。');
       }
       _requireCompleteMediaDeclaration(paths, attachmentFiles.keys, missingAttachmentFiles);
@@ -532,7 +557,9 @@ class SnapshotService {
           stateBytes: jsonBytes.length,
           schemaVersion: AppDatabase.schemaVersion,
           createdAt: now,
-            protocolVersion: 7,
+          protocolVersion: protocol,
+          externalImageCount: previews.length,
+          previewOnlyCount: GeneratedImageSnapshot.previewCount(tables),
           archiveKind: archiveKind,
           missingAttachmentFiles: missingAttachmentFiles.length,
           missingAlbumFiles: missingAlbumFiles.length,
@@ -617,7 +644,9 @@ class SnapshotService {
     LocalResourceReview? reviewLocalFiles,
   }) async {
     final validationWatch = Stopwatch()..start();
-    final validated = await _readValidatedBundle(zipPath, allowLegacy: false);
+    final validated = await _readValidatedBundle(
+      zipPath, allowLegacy: false, resolveGeneratedImages: true,
+    );
     final validationMs = validationWatch.elapsedMilliseconds;
     try {
       if (!validated.metadata.isBackup) {
@@ -984,6 +1013,7 @@ class SnapshotService {
   Future<_ValidatedSnapshot> _readValidatedBundle(
     String zipPath, {
     required bool allowLegacy,
+    bool resolveGeneratedImages = false,
   }) async {
     final source = File(zipPath);
     if (!await source.exists()) {
@@ -1144,12 +1174,16 @@ class SnapshotService {
       }
 
       final protocolVersion = (manifest['protocol_version'] as num?)?.toInt() ?? 1;
-      if (protocolVersion < 1 || protocolVersion > 7) {
+      if (protocolVersion < 1 || protocolVersion > 8) {
         throw FormatException('状态包协议版本不受支持：$protocolVersion');
       }
       final archiveKind = protocolVersion >= 5
           ? SnapshotArchiveKind.parse(manifest['archive_kind']?.toString() ?? '')
           : SnapshotArchiveKind.takeover;
+      if ((protocolVersion == 8) != backup.containsKey(GeneratedImageSnapshot.indexKey) ||
+          protocolVersion == 8 && archiveKind != SnapshotArchiveKind.backup) {
+        throw const FormatException('轻量图片索引与备份类型不一致');
+      }
       if (protocolVersion >= 7) {
         await PortableCompanionStorage.validatePayload(
           root: Directory(p.join(target.path, 'portable')),
@@ -1230,6 +1264,23 @@ class SnapshotService {
         }
         final createdAt = DateTime.tryParse(manifest['created_at'] as String? ?? '')?.toUtc();
         if (createdAt == null) throw const FormatException('状态包创建时间无效');
+        var extraBytes = 0, external = 0;
+        if (protocolVersion == 8) {
+          final index = GeneratedImageSnapshot.validate(backup);
+          external = index.length;
+          if (resolveGeneratedImages) {
+            final hashes = Map<String, String>.from(manifest['media_files'] as Map);
+            extraBytes = await _images.expand(
+              backup: backup, index: index, media: Directory(p.join(target.path, 'media')),
+              hashes: hashes,
+              maxExtraBytes: _archiveLimits.maxBundledFileBytes -
+                  (attachmentSize + albumSize + mediaSize + portableSize),
+            );
+            _validateMediaReferences(backup, hashes);
+            _requireCompleteMediaDeclaration(_expectedMediaPaths(backup), hashes.keys, const []);
+            backup.remove(GeneratedImageSnapshot.indexKey);
+          }
+        }
         retainTarget = true;
         return _ValidatedSnapshot(
           SnapshotMetadata(
@@ -1244,14 +1295,16 @@ class SnapshotService {
             createdAt: createdAt,
             protocolVersion: protocolVersion,
             archiveKind: archiveKind,
+            externalImageCount: external,
+            previewOnlyCount: GeneratedImageSnapshot.previewCount(backup['tables'] as Map),
             missingAttachmentFiles: (manifest['missing_attachment_files'] as List? ?? const []).toSet().length,
             missingAlbumFiles: (manifest['missing_album_files'] as List? ?? const []).toSet().length,
           ),
           backup,
           target,
-          stagedBytes: attachmentSize + albumSize + mediaSize,
+          stagedBytes: attachmentSize + albumSize + mediaSize + extraBytes,
           portableBytes: portableSize,
-          entries: seen.length,
+          entries: seen.length + external,
         );
       }
 

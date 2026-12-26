@@ -9,6 +9,7 @@ import '../../core/illustration/illustration_planner.dart';
 import '../../core/illustration/illustration_prompt.dart';
 import '../../core/storage/secure_config.dart';
 import '../../core/storage/message_attachment_storage.dart';
+import '../../core/storage/generated_image_library.dart';
 import '../../core/storage/shared_media_lock.dart';
 import 'qq_reply_tasks.dart';
 import 'qq_store.dart';
@@ -233,7 +234,7 @@ class QqIllustrationService {
     final draft = await storage.prepareImageBytes(bytes: image.bytes,
       source: 'assistant_illustration:qq', mimeType: image.mimeType);
     try {
-      await SharedMediaLock.run(() async {
+      final sha = await SharedMediaLock.run(() async {
         if (!await current()) throw const BrainWorkInvalidated();
         final attachment = await storage.commitDraft(draft, messageId: 'qq:${batch.id}');
         final saved = await store.db.saveQqIllustration(operationId: batch.id,
@@ -243,8 +244,9 @@ class QqIllustrationService {
           await storage.deleteAttachmentFiles(attachment);
           throw const BrainWorkInvalidated();
         }
+        return attachment.blobId;
       }, db: store.db);
-
+      GeneratedImageLibrary.published(store.db, sha, batch.fence);
     } finally {
       await storage.discardDraft(draft);
     }
