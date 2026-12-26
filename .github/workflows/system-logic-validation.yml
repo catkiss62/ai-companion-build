@@ -18,7 +18,7 @@ concurrency:
 jobs:
   flutter:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,6 +38,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R18 work reminders, calendar follow-up, creative evidence and delivery
+        working-directory: app
+        run: >-
+          flutter test --no-pub --timeout 120s --reporter expanded
+          test/r18_*_test.dart test/work_host_v042243_test.dart
+          test/calendar_reminder_page_test.dart test/creative_facts_test.dart
       - name: R17 source permissions, distinct reads, web pages, work reports and QQ participation
         working-directory: app
         run: >-
@@ -515,7 +521,6 @@ jobs:
           test/playback_owner_v042104_test.dart
           test/personality_learning_phase1_test.dart
           test/memory_json_budget_retry_test.dart
-          test/creative_facts_test.dart
           test/deep_reflection_test.dart
           test/memory_grounding_policy_test.dart
           test/wish_review_v04286_test.dart

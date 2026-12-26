@@ -12,15 +12,12 @@ import android.os.Build
 import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
-import java.time.DateTimeException
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.ZoneId
 
 /** Local calendar alarm mirror. No model, chat, or private event text in logs. */
 object CalendarReminderAlarm {
     private const val PREFS = "calendar_reminders_v1"
     private const val ENTRIES = "entries"
+    private const val SCHEDULED_EXACT = "scheduled_exact"
     private const val STOPS = "pending_stops"
     private const val CHANNEL = "companion_calendar_alarm_v1"
     private const val ACTION_FIRE = "com.aicompanion.localfirst.calendar.FIRE"
@@ -98,7 +95,9 @@ object CalendarReminderAlarm {
         val fresh = JSONArray()
         for (item in raw.take(500)) {
             val id = item["id"]?.toString().orEmpty()
-            val title = item["title"]?.toString().orEmpty().trim().take(80)
+            // This is the durable identity checked by Dart. The UI's 80
+            // graphemes can be much longer than 80 UTF-16 code units.
+            val title = item["title"]?.toString().orEmpty().trim()
             if (id.isBlank() || title.isBlank()) continue
             val entry = JSONObject().apply {
                 put("id", id)
@@ -117,9 +116,16 @@ object CalendarReminderAlarm {
             }
             fresh.put(entry)
         }
-        val previousRevision = prefs(context).getString("revision", "").orEmpty()
-        if (fresh.toString() == old.toString() && previousRevision == revision &&
-            prefs(context).getBoolean("scheduled", false)) return true
+        val mirror = prefs(context)
+        val previousRevision = mirror.getString("revision", "").orEmpty()
+        val exact = canScheduleExact(context)
+        if (fresh.toString() == old.toString() && previousRevision == revision) {
+            // Android sends no revocation broadcast. Recheck on every sync,
+            // including after process restart and the first upgrade from v1.
+            if (mirror.getBoolean("scheduled", false) && mirror.contains(SCHEDULED_EXACT) &&
+                mirror.getBoolean(SCHEDULED_EXACT, false) == exact) return true
+            return scheduleAll(context, fresh, exact)
+        }
         val replacedState = previousRevision.isNotEmpty() && previousRevision != revision
         val validIds = (0 until fresh.length()).mapNotNull(fresh::optJSONObject).associateBy { it.optString("id") }
         CalendarReminderRuntime.reconcile(context, replacedState) { event ->
@@ -137,12 +143,7 @@ object CalendarReminderAlarm {
             val id = old.optJSONObject(index)?.optString("id").orEmpty()
             if (id.isNotEmpty()) cancelFire(context, id)
         }
-        var success = true
-        for (index in 0 until fresh.length()) {
-            val entry = fresh.optJSONObject(index) ?: continue
-            if (entry.has("hour") && !schedule(context, entry)) success = false
-        }
-        prefs(context).edit().putBoolean("scheduled", success).commit()
+        val success = scheduleAll(context, fresh, exact)
         changed(context)
         return success
     }
@@ -174,13 +175,20 @@ object CalendarReminderAlarm {
             .cancel(intent(context, id, ACTION_FIRE))
     }
 
-    private fun schedule(context: Context, entry: JSONObject, after: Long = System.currentTimeMillis()): Boolean {
+    private fun schedule(context: Context, entry: JSONObject, after: Long = System.currentTimeMillis(),
+                         exact: Boolean = canScheduleExact(context)): Boolean {
         val due = dueAt(entry, after) ?: return true
         val manager = context.getSystemService(AlarmManager::class.java)
         val operation = intent(context, entry.optString("id"), ACTION_FIRE, due)
         return runCatching {
-            if (canScheduleExact(context)) {
-                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, operation)
+            if (exact) {
+                try {
+                    manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, operation)
+                } catch (_: SecurityException) {
+                    // Keep a best-effort alarm, but never cache a failed exact pass.
+                    manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, operation)
+                    return@runCatching false
+                }
             } else {
                 manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, operation)
             }
@@ -188,11 +196,20 @@ object CalendarReminderAlarm {
         }.getOrDefault(false)
     }
 
-    fun restore(context: Context) {
-        val all = entries(context)
+    private fun scheduleAll(context: Context, all: JSONArray, exact: Boolean): Boolean {
+        var success = true
         for (index in 0 until all.length()) {
-            all.optJSONObject(index)?.let { if (it.has("hour")) schedule(context, it) }
+            val entry = all.optJSONObject(index) ?: continue
+            if (entry.has("hour") && !schedule(context, entry, exact = exact)) success = false
         }
+        val result = prefs(context).edit().putBoolean("scheduled", success)
+        if (success) result.putBoolean(SCHEDULED_EXACT, exact) else result.remove(SCHEDULED_EXACT)
+        return result.commit() && success
+    }
+
+    @Synchronized
+    fun restore(context: Context) {
+        scheduleAll(context, entries(context), canScheduleExact(context))
     }
 
     fun recoverInterruptedRing(context: Context) {
@@ -209,7 +226,9 @@ object CalendarReminderAlarm {
         val now=System.currentTimeMillis()
         if(due <= 0 || due > now+60_000L || now-due > 12L*60*60*1000) return
         // Repetition belongs to the system, independently of acknowledgement or AI.
-        if(rule(entry).repeat != "once") schedule(context,entry,due+1000L)
+        if (rule(entry).repeat != "once" && !schedule(context, entry, due + 1000L)) {
+            prefs(context).edit().putBoolean("scheduled", false).commit()
+        }
         if(!CalendarReminderRuntime.start(context,id,due,entry.optString("title"),now,schedule=entry.toString())) return
         val manager=context.getSystemService(AlarmManager::class.java)
         val timeout=intent(context,id,ACTION_TIMEOUT,due)

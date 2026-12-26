@@ -138,9 +138,9 @@ class CalendarReminderStore {
   final AndroidBridge android;
 
   Future<List<CalendarReminder>> load() async =>
-      _decode(await db.getSetting(settingKey));
+      decode(await db.getSetting(settingKey));
 
-  static List<CalendarReminder> _decode(String? raw) {
+  static List<CalendarReminder> decode(String? raw) {
     try {
       final decoded = jsonDecode(raw ?? '[]');
       if (decoded is! List) return const [];
@@ -191,7 +191,7 @@ class CalendarReminderStore {
       // Never pair a delayed page load from the old database with a new
       // revision. Standby clears Android only, retaining the calendar in SQL.
       final entries = active
-          ? _decode(await SqliteSettingsReader.read(txn, settingKey))
+          ? decode(await SqliteSettingsReader.read(txn, settingKey))
           : const <CalendarReminder>[];
       final revision = "${state['state_lineage_id'] ?? ''}:$epoch";
       // Enqueue before releasing the SQLite snapshot. Do not hold the DB

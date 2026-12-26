@@ -1326,6 +1326,9 @@ jobs:
         run: |
           flutter test --timeout 90s --reporter expanded test/qq_group_recall_v580_test.dart test/qq_public_web_relevance_v580_test.dart
 
+      - name: R18 work, creative and reminder handoff tests
+        working-directory: app
+        run: flutter test --no-pub --timeout 120s --reporter expanded test/r18_*_test.dart
       - name: Companion wish, dream, video, creativity and proactive illustration regression
         working-directory: app
         run: >-
@@ -1403,6 +1406,7 @@ jobs:
             --tests 'com.aicompanion.localfirst.VideoStoryboardTest' \
             --tests 'com.aicompanion.localfirst.SharedVideoSubtitlesTest' \
             --tests 'com.aicompanion.localfirst.BackupRestoreTraceTest' \
+            --tests 'com.aicompanion.localfirst.CalendarReminderAlarmTest' \
             --tests 'com.aicompanion.localfirst.CalendarReminderScheduleTest' \
             --tests 'com.aicompanion.localfirst.RoomTiltFilterTest' \
             --tests 'com.aicompanion.localfirst.SpeechPlaybackTimelineTest' \

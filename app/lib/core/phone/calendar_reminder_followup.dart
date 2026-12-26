@@ -1,28 +1,57 @@
-import '../diagnostics/third_channel_diagnostics.dart';
-import '../ai/first_channel_model.dart';
-import '../emotion/emotion_contract.dart';
-import '../emotion/emotion_classifier_service.dart';
+import 'dart:convert';
+
+import 'package:sqflite/sqflite.dart';
+
 import '../ai/chat_api_provider.dart';
 import '../ai/deepseek_client.dart';
 import '../ai/final_reply_failure_policy.dart';
+import '../ai/final_reply_route.dart';
+import '../ai/first_channel_model.dart';
 import '../ai/model_profile.dart';
 import '../ai/prompt_builder.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
+import '../database/sqlite_settings_reader.dart';
 import '../diagnostics/model_usage_telemetry.dart';
+import '../diagnostics/third_channel_diagnostics.dart';
+import '../emotion/emotion_contract.dart';
+import '../emotion/emotion_classifier_service.dart';
 import '../models/chat_message.dart';
 import '../models/chat_segment.dart';
 import '../platform/android_bridge.dart';
 import '../storage/secure_config.dart';
-import '../ai/final_reply_route.dart';
+import 'calendar_reminder_state.dart';
 import 'calendar_reminder_store.dart';
 import 'reminder_timeliness.dart';
 
-import 'calendar_reminder_state.dart';
-import 'dart:convert';
-
 typedef CalendarReminderGenerator = Future<({String text, String model})?> Function(
     List<Map<String, Object?>> messages, Future<bool> Function() current, String occurrence);
+
+/// Keep the original identity and lease, but bind the reminder body only to
+/// its own schedule. This check also runs inside the SQLite message commit.
+class _ReminderDeliveryFence extends BrainWorkFence {
+  _ReminderDeliveryFence(BrainWorkFence base, CalendarReminder target)
+      : _id = target.id,
+        _expected = jsonEncode(target.toJson()),
+        super(identity: base.identity, leaseKey: base.leaseKey,
+            leaseToken: base.leaseToken, expectedSettings: base.expectedSettings);
+
+  final String _id;
+  final String _expected;
+  String? _validated;
+
+  @override
+  Future<bool> matches(DatabaseExecutor db) async {
+    if (!await super.matches(db)) return false;
+    final raw = await SqliteSettingsReader.read(db, CalendarReminderStore.settingKey);
+    if (raw == null) return false;
+    if (raw == _validated) return true;
+    final target = CalendarReminderStore.decode(raw).where((e) => e.id == _id).firstOrNull;
+    if (target == null || jsonEncode(target.toJson()) != _expected) return false;
+    _validated = raw;
+    return true;
+  }
+}
 
 /// A started occurrence owns at most one generated reminder. Confirmation and
 /// timeout are durable facts; they never create another conversation turn.
@@ -46,9 +75,44 @@ class CalendarReminderFollowup {
   final CalendarReminderGenerator? generator;
   final DeepSeekClient Function(Future<bool> Function() abort)? clientFactory;
 
+  bool _sawPending = false;
+
+  /// After a delivery pass, wake for the earliest remaining body. Native alarm
+  /// scheduling and the ordinary proactive heartbeat keep their own clocks.
+  Future<Duration?> nextRetryDelay() async {
+    if (!_sawPending || !await db.brainWorkAllowed()) return null;
+    final sql = await db.database;
+    final state = await CalendarReminderStateStore.read(sql, android: android);
+    final at = now();
+    final records = state.records;
+    if (!records.any((event) => event.eligible(at))) return null;
+    final attempts = await _attempts(state.data['revision']?.toString() ?? '');
+    Duration? earliest;
+    for (final event in records.where((e) => e.eligible(at))) {
+      final previous = attempts[event.occurrence] as Map?;
+      if (previous?['settled'] == true || (previous?['count'] as int? ?? 0) >= 3 ||
+          records.any((e) => e.id == event.id && e.startedAt > event.startedAt) ||
+          await CalendarReminderStateStore.userSpokeSince(sql, event.startedAt) ||
+          await db.messageById('calendar-reminder:${event.occurrence}') != null) {
+        continue;
+      }
+      final due = previous?['next_at'] as int? ?? 0;
+      final remaining = due - at.millisecondsSinceEpoch;
+      // Another engine may hold the lease, or a user turn may be in flight.
+      // Do not spin on an overdue or as-yet unclaimed body.
+      final wait = remaining > 0
+          ? Duration(milliseconds: remaining)
+          : const Duration(seconds: 30);
+      if (earliest == null || wait < earliest) earliest = wait;
+    }
+    return earliest;
+  }
+
   Future<void> deliverOne() async {
     final sql = await db.database;
     final initial = await CalendarReminderStateStore.read(sql, android: android);
+    _sawPending = initial.records.any((e) => e.delivery == 'pending');
+    if (!_sawPending) return;
     final revision = initial.data['revision']?.toString() ?? '';
     final attempts = await _attempts(revision);
     CalendarReminderOccurrence? event;
@@ -69,10 +133,10 @@ class CalendarReminderFollowup {
     if (!await db.tryAcquireLocalLease('calendar_reminder_followup_lease_until',
         holdFor: const Duration(minutes: 3))) return;
     try {
-      final fence = await db.captureBrainWorkFence(leaseKey: 'calendar_reminder_followup_lease_until',
-          settingKeys: const ['calendar_reminders_v1']);
-      if (fence == null) return;
+      final base = await db.captureBrainWorkFence(leaseKey: 'calendar_reminder_followup_lease_until');
+      if (base == null || await CalendarReminderStateStore.revision(sql) != revision) return;
       final occurrence = event.occurrence;
+      final reminderId = event.id;
       final startedAt = event.startedAt;
       final title = event.title;
       final messageId = 'calendar-reminder:$occurrence';
@@ -80,6 +144,14 @@ class CalendarReminderFollowup {
         await android.markCalendarReminderDelivery(occurrence,'delivered',revision: revision);
         return;
       }
+      final reminders = await CalendarReminderStore(db,android: android).load();
+      final target = reminders.where((item) => item.id == reminderId).firstOrNull;
+      if (target == null || target.title.trim() != title ||
+          target.occurrenceTime(occurrence) == null) {
+        await android.markCalendarReminderDelivery(occurrence,'cancelled',revision: revision);
+        return;
+      }
+      final fence = _ReminderDeliveryFence(base, target);
       Future<bool> current() async {
         if (!await db.brainWorkFenceCurrent(fence)) return false;
         if (await CalendarReminderStateStore.userSpokeSince(sql,startedAt)) {
@@ -87,14 +159,12 @@ class CalendarReminderFollowup {
           return false;
         }
         final state = await CalendarReminderStateStore.read(sql,android: android);
-        return state.find(occurrence)?.eligible(now()) == true &&
-            !state.records.any((e) => e.id == event!.id && e.startedAt > startedAt);
+        final live = state.find(occurrence);
+        return state.data['revision'] == revision && live != null &&
+            live.startedAt == startedAt && live.title == title && live.eligible(now()) &&
+            !state.records.any((e) => e.id == reminderId && e.startedAt > startedAt);
       }
       if (!await current()) return;
-      final reminders = await CalendarReminderStore(db,android: android).load();
-      if (!reminders.any((e) => e.title == title && e.occurrenceTime(occurrence) != null)) {
-        await android.markCalendarReminderDelivery(occurrence,'cancelled',revision: revision);return;
-      }
       // Recheck after taking the lease. Other engines may have used an attempt.
       final history = await _attempts(revision);
       final previous = history[occurrence] as Map?;

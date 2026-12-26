@@ -19,7 +19,7 @@ class CalendarReminderOccurrence {
   int get stoppedAt => number('stoppedAt');
   bool get unconfirmed => data['retired'] != true && const ['ringing', 'timed_out', 'interrupted'].contains(status);
   bool eligible(DateTime now) => occurrence.isNotEmpty && delivery == 'pending' &&
-      status != 'cancelled' && startedAt > 0 &&
+      data['retired'] != true && status != 'cancelled' && startedAt > 0 &&
       now.millisecondsSinceEpoch >= startedAt &&
       now.millisecondsSinceEpoch - startedAt < const Duration(hours: 12).inMilliseconds;
 }

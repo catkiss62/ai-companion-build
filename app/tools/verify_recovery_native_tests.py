@@ -4,6 +4,12 @@ import xml.etree.ElementTree as ET
 
 
 REQUIRED = {
+    'CalendarReminderAlarmTest': {
+        'grantAndRevokeRearmUnchangedMirror',
+        'permissionBroadcastRearmsWithoutRestartingRing',
+        'longTitleSurvivesMirrorAndRuntime',
+    },
+    'CalendarReminderScheduleTest': {'localTimeSurvivesAutumnOffsetChange'},
     'BackupRestoreTraceTest': {'leaseDiagnosticsKeepOnlyLatestValidEventPerKindAndClearIndependently'},
     'OverlayServiceRecoveryTest': {
         'openingOrFailedHistoryCannotConsumeAnUnreadMessage',

@@ -26,6 +26,8 @@ android {
     ndkVersion = "27.2.12479018"
 
     compileOptions {
+        // The calendar mirror also runs on Android 7. Keep java.time's zone rules.
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -126,6 +128,7 @@ flutter {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("androidx.browser:browser:1.8.0")
     implementation(project(":fishbowl-runtime"))
     androidTestImplementation("androidx.test:runner:1.6.2")

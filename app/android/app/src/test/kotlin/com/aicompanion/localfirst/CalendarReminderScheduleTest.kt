@@ -34,4 +34,13 @@ class CalendarReminderScheduleTest {
         val expected=ZonedDateTime.of(2026,3,8,9,0,0,0,ny).toInstant().toEpochMilli()
         assertEquals(expected,daily.next(before,ny))
     }
+    @Test fun localTimeSurvivesAutumnOffsetChange() {
+        val ny = ZoneId.of("America/New_York")
+        val daily = CalendarReminderSchedule(2026, 10, 31, 9, 0, "daily")
+        val first = ZonedDateTime.of(2026, 10, 31, 9, 0, 0, 0, ny).toInstant().toEpochMilli()
+        val second = first + 25 * 60 * 60 * 1000L
+        assertEquals(second, daily.next(first, ny))
+        assertTrue(daily.matches(second, ny))
+        assertFalse(daily.matches(first + 24 * 60 * 60 * 1000L, ny))
+    }
 }

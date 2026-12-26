@@ -69,8 +69,9 @@ class RecoveryOrchestrator {
     } catch (_) {
       // A failed dialogue archive stays queued without blocking other work.
     }
+    final reminders = CalendarReminderFollowup(db);
     try {
-      await CalendarReminderFollowup(db).deliverOne();
+      await reminders.deliverOne();
     } on GenerationSuspendedByRuntimeGateException {
       rethrow;
     } catch (error) {
@@ -372,6 +373,11 @@ class RecoveryOrchestrator {
 
       if (playPeriod?.taskId.isNotEmpty == true && !playPeriod!.paused) {
         nextDelay = _smallestDelay(nextDelay, CedarPlaySession.checkpointGap);
+      }
+      try {
+        nextDelay = _smallestDelay(nextDelay, await reminders.nextRetryDelay());
+      } catch (_) {
+        // An unavailable reminder mirror must not delay unrelated recovery.
       }
       nextDelay = _boundedDelay(nextDelay);
       await _markCompleted(
