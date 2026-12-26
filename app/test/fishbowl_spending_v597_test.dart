@@ -113,8 +113,10 @@ void main() {
       final profile = await f.store.profile('me', at: f.now);
       expect(IslandStore.mediaDiagnostics(profile)['photo'],
           {'limit': 4, 'used': count, 'left': 4 - count});
+      expect(profile['photoPlan']['done'], 0);
     }
     await checkSlots(2);
+    expect((await f.store.profile('me', at: f.now))['photoPlan']['undated'], 1);
     await IslandStore.initSpendV9(db);
     await checkSlots(2);
     await db.update('island_media_requests', {
@@ -149,6 +151,10 @@ void main() {
     expect(jsonEncode(stats), isNot(contains('private_')));
     final guide = IslandWallet.creationGuide(p, photoGuide: true);
     expect(guide, contains('普通照片0/1次、艺术照片2/2次、定制绘画2/2次'));
+    expect(guide, contains('本周还剩1天（含今天）'));
+    expect(guide, contains('今天普通照片已用1次'));
+    expect(guide, contains('1单待核实'));
+    expect(guide, contains('合理分配剩余次数'));
     expect(guide, contains('合影留念'));
     expect(guide, contains('店铺预设'));
     expect(guide, contains('自己构思'));
@@ -157,8 +163,92 @@ void main() {
     expect((await f.service.diagnostics())['mediaQuotas'], stats);
     f.now = f.now.add(const Duration(seconds: 1));
     final next = await f.store.profile('me', at: f.now);
+    expect(next['photoPlan'], {'daysLeft': 7, 'done': 0});
     expect(IslandStore.mediaDiagnostics(next)['photo'], {
       'limit': 1, 'used': 0, 'left': 1,
     });
+  });
+
+  test('one ordinary order with four pictures counts once until refunded', () async {
+    final f = IslandFixture();
+    await f.open();
+    Future<Map<String, dynamic>> profile() => f.store.profile('me', at: f.now);
+    final epoch = (await profile())['epoch'] as int;
+    expect(
+      await f.service.dshReserve(
+        'me',
+        epoch,
+        'studio',
+        const IslandVerdict(payload: {}, write: true, media: ['photo']),
+        path: 'photo',
+        ref: 'photo_ref',
+        autonomous: true,
+      ),
+      isNull,
+    );
+    expect((await profile())['photoPlan'], {
+      'daysLeft': 7, 'done': 0, 'pending': 1,
+    });
+    Future<void> settle(String state) => f.service.dshSettle(
+      'me',
+      epoch,
+      'studio',
+      outcome: 'confirmed',
+      receipt: {
+        'ok': true,
+        'ref': 'photo_ref',
+        'order_id': 'photo_1',
+        'state': state,
+        if (state == 'done') 'pictures': ['a', 'b', 'c', 'd'],
+      },
+    );
+    await settle('making');
+    final waiting = IslandWallet.creationGuide(await profile(), photoGuide: false);
+    expect(waiting, contains('今天普通照片已用0次'));
+    expect(waiting, contains('另有1单制作中'));
+    await settle('done');
+    await settle('done');
+    final done = await profile();
+    expect(done['photoPlan'], {'daysLeft': 7, 'done': 1});
+    expect(done['mediaLeft']['photo'], 4);
+    await settle('refunded');
+    final refunded = await profile();
+    expect(refunded['photoPlan'], {'daysLeft': 7, 'done': 0});
+    expect(refunded['mediaLeft']['photo'], 5);
+  });
+
+  test('Beijing order day excludes drafts, old deliveries and other fish', () async {
+    final f = IslandFixture();
+    await f.open();
+    final db = await f.store.db;
+    f.now = DateTime.utc(2026, 12, 14, 16);
+    final at = f.now.millisecondsSinceEpoch;
+    for (final (fish, ref, category, phase, time) in <(String, String, String, String, int?)>[
+      ('me', 'yesterday', 'photo', 'done', at - 1),
+      ('me', 'today', 'photo', 'done', at),
+      ('me', 'draft', 'photo', 'reserved', at),
+      ('me', 'cancelled', 'photo', 'cancelled', at),
+      ('me', 'old', 'photo', 'done', null),
+      ('me', 'art', 'art', 'done', at),
+      ('me', 'paint', 'paint', 'done', at),
+      ('other', 'today', 'photo', 'done', at),
+    ]) {
+      await db.insert('island_media_requests', {
+        'fish': fish,
+        'ref': ref,
+        'category': category,
+        'phase': phase,
+        'week': islandWeek(f.now),
+        if (time != null) 'reserved_until': time + 60000,
+      });
+    }
+    final p = await f.store.profile('me', at: f.now);
+    expect(p['mediaLeft']['photo'], 1);
+    expect(p['photoPlan'], {'daysLeft': 6, 'done': 1, 'undated': 1});
+    final guide = IslandWallet.creationGuide(p, photoGuide: false);
+    expect(guide, contains('本周另有1单普通照片下单时间不明'));
+    expect(guide, isNot(contains('yesterday')));
+    final light = await f.store.profile('me', withBudget: false);
+    expect(light.containsKey('photoPlan'), isFalse);
   });
 }

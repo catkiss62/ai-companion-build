@@ -884,6 +884,7 @@ class IslandStore {
     DateTime now,
     String quotas, {
     Map<String, int>? used,
+    Map<String, int>? photoPlan,
   }) async {
     final left = {
       ...islandQuotas,
@@ -897,6 +898,14 @@ class IslandStore {
           "AND phase IN ('reserved','sending','unknown','making','done')",
       whereArgs: [fish, islandWeek(now)],
     );
+    const offset = Duration(hours: 8);
+    late final local = now.toUtc().add(offset);
+    late final midnight = DateTime.utc(local.year, local.month, local.day)
+        .subtract(offset)
+        .millisecondsSinceEpoch;
+    if (photoPlan != null) {
+      photoPlan['daysLeft'] = DateTime.sunday - local.weekday + 1;
+    }
     for (final row in requests) {
       final until = row['reserved_until'];
       if (row['phase'] == 'reserved' &&
@@ -909,6 +918,24 @@ class IslandStore {
       if (kind is! String || !islandQuotas.containsKey(kind)) continue;
       if (used != null) used[kind] = (used[kind] ?? 0) + 1;
       if (left[kind]! > 0) left[kind] = left[kind]! - 1;
+
+      // A reservation occupies a slot but is not a dispatched order. For
+      // sent requests dshReserve stores the order time plus one minute, as
+      // in album recovery. Never date an old order by its delivery or photos.
+      if (photoPlan == null || kind != 'photo' || row['phase'] == 'reserved') {
+        continue;
+      }
+      final at = until is int ? until - 60000 : null;
+      if (at == null || at <= 0 || at > now.millisecondsSinceEpoch) {
+        photoPlan['undated'] = (photoPlan['undated'] ?? 0) + 1;
+      } else if (at >= midnight) {
+        final stage = switch (row['phase']) {
+          'done' => 'done',
+          'making' => 'making',
+          _ => 'pending',
+        };
+        photoPlan[stage] = (photoPlan[stage] ?? 0) + 1;
+      }
     }
     return left;
   }
@@ -945,6 +972,7 @@ class IslandStore {
     final row = rows.first;
     final now = at ?? DateTime.now();
     final used = {for (final key in islandQuotas.keys) key: 0};
+    final photoPlan = {'done': 0};
     return {
       ...jsonDecode(row['status'] as String) as Map<String, dynamic>,
       if (withBudget) ...{
@@ -955,8 +983,10 @@ class IslandStore {
           now,
           row['quotas'] as String,
           used: used,
+          photoPlan: photoPlan,
         ),
         'mediaUsed': used,
+        'photoPlan': photoPlan,
       },
       'synced': row['synced'],
       'enabled': row['enabled'] == 1,

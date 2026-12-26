@@ -190,7 +190,7 @@ extension IslandAlbumRecovery on IslandService {
       final rows = await txn.query(
         'island_album_inbox',
         where:
-            "fish=? AND oid!='' AND album!='' AND identity_hash NOT LIKE 'restore:%' AND art_retry_at>=0 AND at>=?",
+            "fish=? AND rid='event:media:'||oid AND oid!='' AND album!='' AND identity_hash NOT LIKE 'restore:%' AND art_retry_at>=0 AND at>=?",
         whereArgs: [fish, clock().millisecondsSinceEpoch - 7 * 86400000],
       );
       for (final parent in rows) {

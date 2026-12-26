@@ -27,7 +27,10 @@ class IslandChatPhoto {
 typedef IslandPhotoOriginal = ({
   String fish,
   String albumId,
+  String identity,
   String description,
+  // Empty when the verified source cannot distinguish plain and art prints.
+  String category,
   List<int> bytes,
   Future<bool> Function() current,
 });
@@ -39,6 +42,7 @@ extension IslandChatReadback on IslandPhotoLibrary {
     ({
       String albumId,
       String identity,
+      String originalHash,
       Future<List<int>> Function() read,
       Future<bool> Function() current,
     })
@@ -128,7 +132,7 @@ extension IslandChatReadback on IslandPhotoLibrary {
       throw const IslandError('没有找到完整可读的岛照原图。', code: 'photo_selection');
     }
 
-    return (albumId: album, identity: identity, read: read, current: current);
+    return (albumId: album, identity: identity, originalHash: photo.blobId, read: read, current: current);
   }
 }
 

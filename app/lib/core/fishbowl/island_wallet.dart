@@ -100,6 +100,25 @@ abstract final class IslandWallet {
     ].join();
   }
 
+  static String _photoPlan(Object? plan) {
+    if (plan is! Map) return '';
+    final days = plan['daysLeft'];
+    final done = plan['done'];
+    if (days is! int || days < 1 || days > 7 || done is! int || done < 0) {
+      return '';
+    }
+    final making = plan['making'];
+    final pending = plan['pending'];
+    final undated = plan['undated'];
+    return [
+      '按北京时间，本周还剩$days天（含今天）。今天普通照片已用$done次（按已完成订单计）',
+      if (making is int && making > 0) '，另有$making单制作中',
+      if (pending is int && pending > 0) '，$pending单待核实',
+      '。',
+      if (undated is int && undated > 0) '本周另有$undated单普通照片下单时间不明，仅计入周占用。',
+    ].join();
+  }
+
   /// The only counters advertised as independent of the daily reference
   /// are visual orders. Other media remain under ordinary spending guidance.
   static String creationGuide(Map profile, {required bool photoGuide}) {
@@ -119,6 +138,7 @@ abstract final class IslandWallet {
     return [
       if (remaining.isNotEmpty)
         '本周单独下单剩余${remaining.join('、')}，北京时间周一零点重置。'
+        '${_photoPlan(profile['photoPlan'])}'
         '这三类仍实际付费，不必为了日常参考金额放弃。根据自己的兴趣和本周剩余天数，合理分配剩余次数。',
       if (photoGuide)
         '普通照片通常接近原本形象，适合合影留念。艺术照片重在体验不同画风。'

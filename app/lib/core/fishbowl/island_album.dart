@@ -140,6 +140,100 @@ final class IslandOnlineAlbum {
   final Future<bool> Function() current;
 }
 
+// Only use the selected authenticated item and an exact completed order.
+// Titles, names and a missing style do not identify an ordinary photo.
+Future<String> _selectedPhotoCategory(
+  DatabaseExecutor db,
+  String fish,
+  Map item,
+) async {
+  if (!_galleryLive(item, fish) || isGalleryRetail(item)) return '';
+  if (item['kind'] == 'paint') return 'paint';
+  if (item['kind'] != 'photo') return '';
+  final style = switch (item['style']) {
+    'plain' => 'photo',
+    'art' => 'art',
+    _ => '',
+  };
+  final order = item['order_id'];
+  final payer = item['paid_by'];
+  if (!_mediaId(order) ||
+      payer != null && (payer is! Map || payer['fish_id'] != fish)) {
+    return style;
+  }
+  final rows = await db.query(
+    'island_media_requests',
+    columns: ['category'],
+    where: "fish=? AND oid=? AND phase='done'",
+    whereArgs: [fish, order],
+  );
+  final category = rows.singleOrNull?['category'] as String?;
+  if (category == null) return style;
+  if (category != 'photo' && category != 'art') return '';
+  return style.isEmpty || style == category ? category : '';
+}
+
+// Null means that ownership must be rechecked against the album. An empty
+// category is still a valid chat original, with no provable order type.
+Future<String?> _sharedPhotoCategory(
+  DatabaseExecutor db,
+  String fish,
+  String identity,
+  String album,
+) async {
+  final known = await db.rawQuery("""
+    SELECT i.rid,i.oid,i.commission!='' AS painting,m.category
+    FROM island_album_inbox i LEFT JOIN island_media_requests m
+      ON m.fish=i.fish AND m.oid=i.oid AND m.oid!='' AND m.phase='done'
+    WHERE i.fish=? AND i.identity_hash=? AND i.album=?
+  """, [fish, identity, album]);
+  if (known.isEmpty) return null;
+  final categories = <String>{};
+  final parts = <String>{};
+  for (final row in known) {
+    final rid = row['rid'] as String;
+    final oid = row['oid'] as String;
+    if (oid.isEmpty && rid.startsWith('part:')) {
+      parts.add(rid);
+      continue;
+    }
+    if (!_mediaId(oid)) continue;
+    final category = row['category'] as String?;
+    if (row['painting'] == 1 || category == 'paint' && rid != 'asked:$identity') {
+      // A preceding generic receipt can own the same commission manifest.
+      final roots = ['event:paint_commission:$oid', 'event:media:$oid'];
+      if (!roots.any((root) =>
+          rid == root || rid == '${_imagePartPrefix(fish, root)}$identity')) {
+        continue;
+      }
+      categories.add('paint');
+    } else if (rid != 'event:media:$oid' && rid != 'asked:$identity') {
+      continue;
+    }
+    if (category != null && const {'photo', 'art', 'paint'}.contains(category)) {
+      categories.add(category);
+    }
+  }
+  if (parts.isNotEmpty) {
+    // Extra prints have a blank oid. Verify the complete child key against
+    // its parent, even when several orders used the same subject or title.
+    final parents = await db.rawQuery("""
+      SELECT i.rid,m.category FROM island_album_inbox i
+      JOIN island_media_requests m ON m.fish=i.fish AND m.oid=i.oid
+      WHERE i.fish=? AND i.rid='event:media:'||m.oid AND m.phase='done'
+        AND m.category IN ('photo','art','paint')
+    """, [fish]);
+    for (final parent in parents) {
+      final prefix = _imagePartPrefix(fish, parent['rid'] as String);
+      if (parts.contains('$prefix$identity')) {
+        categories.add(parent['category'] as String);
+      }
+    }
+  }
+  final category = categories.singleOrNull ?? '';
+  return category == 'paint' && IslandPhotoLibrary.remote(album) ? '' : category;
+}
+
 extension IslandAlbum on IslandService {
   Future<IslandOnlineAlbum> browseIslandAlbum(String nonce) async {
     final b = await _require(nonce, enabled: true);
@@ -344,6 +438,7 @@ extension IslandAlbum on IslandService {
     late final String identity;
     late final String albumId;
     late final String description;
+    late final String category;
     late final Future<List<int>> Function() load;
     Future<bool> Function()? shared;
     if (fromChat) {
@@ -364,20 +459,16 @@ extension IslandAlbum on IslandService {
           !await shared() ||
           await _imageVetoed(await store.db, fish, identity))
         throw stopped;
-      final known = await (await store.db).query(
-        'island_album_inbox',
-        columns: ['rid'],
-        where: 'fish=? AND identity_hash=? AND album=?',
-        whereArgs: [fish, identity, photo.albumId],
-        limit: 1,
-      );
-      if (known.isEmpty &&
-          !(await album()).any(
-            (item) =>
-                IslandPhotoLibrary.key(fish, item['item_id'] as String) ==
-                identity,
-          )) {
-        throw const IslandError('当前鱼缸岛账号下无法核实这张照片。');
+      final db = await store.db;
+      final known = await _sharedPhotoCategory(db, fish, identity, albumId);
+      if (known != null) {
+        category = known;
+      } else {
+        final matches = (await album()).where((row) =>
+            IslandPhotoLibrary.key(fish, row['item_id'] as String) == identity);
+        if (matches.isEmpty) throw const IslandError('当前鱼缸岛账号下无法核实这张照片。');
+        final item = matches.singleOrNull;
+        category = item == null ? '' : await _selectedPhotoCategory(db, fish, item);
       }
     } else {
       final item = IslandPhotoLibrary.selectForVision(
@@ -396,6 +487,7 @@ extension IslandAlbum on IslandService {
       identity = IslandPhotoLibrary.key(fish, id);
       albumId = '${IslandPhotoLibrary.remotePrefix}$identity';
       description = IslandPhotoLibrary.caption(item);
+      category = await _selectedPhotoCategory(await store.db, fish, item);
       load = () => _readIslandFile(fish, id);
     }
     Future<bool> current() async {
@@ -423,7 +515,9 @@ extension IslandAlbum on IslandService {
     return (
       fish: fish,
       albumId: albumId,
+      identity: identity,
       description: description,
+      category: category,
       bytes: bytes,
       current: current,
     );
@@ -751,10 +845,10 @@ extension IslandAlbum on IslandService {
     );
     if (row.isEmpty) return;
     final firstTask = row.single;
-    final rid = firstTask['rid'] as String;
-    final partPrefix = rid.startsWith('part:')
-        ? rid.substring(0, rid.lastIndexOf(':') + 1)
-        : _imagePartPrefix(fish, rid);
+    final firstRid = firstTask['rid'] as String;
+    final partPrefix = firstRid.startsWith('part:')
+        ? firstRid.substring(0, firstRid.lastIndexOf(':') + 1)
+        : _imagePartPrefix(fish, firstRid);
     final basket = <Map<String, Object?>>[firstTask];
     // Several prints from one order use one album read, but never share a
     // deletion decision, repair identity, attempt count or file ownership.
@@ -763,12 +857,13 @@ extension IslandAlbum on IslandService {
       where:
           "fish=? AND rid GLOB ? AND rid!=? AND album='' AND attempts<6 AND retry_at<=? "
           "AND (identity_hash NOT LIKE 'restore:%' OR identity_hash LIKE ?)",
-      whereArgs: [fish, '$partPrefix*', rid, now, '$scope%'],
+      whereArgs: [fish, '$partPrefix*', firstRid, now, '$scope%'],
       limit: _islandArtFrames - 1,
     );
     basket.addAll(siblings);
     for (var n = 0; n < basket.length; n++) {
       final task = basket[n];
+      final rid = task['rid'] as String;
       final tries = task['attempts'] as int;
       var hash = task['identity_hash'] as String;
       final repair = hash.startsWith(scope);
@@ -895,7 +990,7 @@ extension IslandAlbum on IslandService {
                 current: current,
               );
         if (!await current()) return;
-        await db.transaction((txn) async {
+        final indexed = await db.transaction((txn) async {
           final changed = await txn.update(
             'island_album_inbox',
             {
@@ -909,11 +1004,15 @@ extension IslandAlbum on IslandService {
                 "fish=? AND rid=? AND album='' AND identity_hash=? AND attempts=?",
             whereArgs: [fish, task['rid'], hash, tries + 1],
           );
-          if (changed == 1 && !repair && oid.isNotEmpty && !rid.startsWith('part:')) {
-            await _photoShop(txn, fish, oid, first);
-            ready?[lead] = first;
+          if (changed != 1) return false;
+          if (!repair) {
+            if (rid.startsWith('part:')) {
+              await _registerReviewPart(txn, fish, rid, oid, lead, album);
+            } else if (oid.isNotEmpty) {
+              await _photoShop(txn, fish, oid, first);
+            }
           }
-          if (changed != 1 || !rid.startsWith('event:media:')) return;
+          if (!rid.startsWith('event:media:')) return true;
           // A friend's order often supplies the peer only in /album. Merge
           // the authenticated lead once, atomically with its ready state.
           final peer = first['kind'] == 'photo' && first['order_id'] == oid
@@ -929,7 +1028,10 @@ extension IslandAlbum on IslandService {
           """,
             [peer, peer, peer, visit, visit, visit, fish, rid, oid],
           );
+          return true;
         });
+        // Hand off each authenticated print only after its inbox commit.
+        if (indexed && !repair) ready?[lead] = first;
       } catch (e) {
         if (e is IslandError &&
             e.code == 'LOCAL_PHOTO_UNAVAILABLE' &&

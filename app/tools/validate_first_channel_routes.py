@@ -10,6 +10,7 @@ def read(path):
 # New callers of the public methods inherit routing. New direct HTTP paths,
 # fixed-author calls or explicit third-channel calls need an ownership review.
 fixed = {'core/model_dialogue/model_dialogue_gateway.dart',
+         'core/ai/routed_vision_client.dart',
          'core/immersive/immersive_room_controller.dart',
          'features/settings/settings_category_pages.dart',
          'core/creative/creative_model_binding.dart',
@@ -43,7 +44,8 @@ for path in lib.rglob('*.dart'):
 assert seen == third, seen
 for name, markers in {
     'core/ai/deepseek_client.dart': ('session.stream<DeepSeekDelta>', 'session.request<', 'FirstChannelFailure.checkFrame'),
-    'core/ai/routed_vision_client.dart': ('FirstChannelSession().request', 'first: false'),
+    'core/ai/routed_vision_client.dart': ('FirstChannelSession().request', 'first: false',
+                                          'preferOfficialFlash', 'FirstChannelRole.direct'),
     'core/model_dialogue/model_dialogue_gateway.dart': ('FirstChannelRole.direct',),
     'core/immersive/immersive_room_controller.dart': ('FirstChannelRole.work','FirstChannelRole.first','FirstChannelRole.direct'),
     'features/settings/settings_category_pages.dart': ('FirstChannelRole.planTest','FirstChannelRole.direct'),

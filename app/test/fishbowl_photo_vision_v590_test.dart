@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/routed_vision_client.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/diagnostics/daily_spend.dart';
@@ -50,6 +51,7 @@ void main() {
 
   Future<String> read({
     String fish = 'private-identity', List<int>? bytes, bool automatic = false,
+    String category = '',
     void Function()? onPending, Future<bool> Function()? current,
   }) =>
       IslandPhotoVision(
@@ -60,7 +62,10 @@ void main() {
           calls.add(request);
           return answer();
         }),
-      ).read(fish: fish, bytes: bytes ?? png, automatic: automatic, current: current ?? () async => bound);
+      ).read(
+        fish: fish, bytes: bytes ?? png, automatic: automatic,
+        category: category, current: current ?? () async => bound,
+      );
 
   setUp(() async {
     db = await AppDatabase.createForTesting(databaseFactoryFfi);
@@ -130,6 +135,92 @@ void main() {
       expect(calls, hasLength(3));
     },
   );
+
+  test('ordinary photo uses official Flash once despite Pro, Qwen and a live plan', () async {
+    FlutterSecureStorage.setMockInitialValues({
+      'deepseek_api_key': 'test-first-key',
+      'qwen_vision_api_key': 'test-other-key',
+      'minimax_first_plan_v1': const FirstChannelPlan(
+        enabled: true, apiKey: 'test-plan-key', model: 'plan-vision',
+      ).encode(),
+    });
+    await db.setSetting('deepseek_model', 'deepseek-v4-pro');
+    expect(await read(category: 'photo', automatic: true), '预览中是蓝色的屋顶。');
+    expect(await read(), '预览中是蓝色的屋顶。');
+    final request = calls.single;
+    expect(request.url.scheme, 'https');
+    expect(request.url.host, 'api.deepseek.com');
+    expect(request.headers['Authorization'], 'Bearer test-first-key');
+    final body = jsonDecode(request.body);
+    expect(body['model'], 'deepseek-v4-flash');
+    expect(body['thinking'], {'type': 'disabled'});
+    expect(request.body, isNot(contains('private-identity')));
+    final prompt = body['messages'][1]['content'].last['text'] as String;
+    for (final cue in ['手持物', '前景', '丶浅浅', '藏蓝', '青色', '黑颈环', '银色水滴吊坠',
+        '形状可能变化', '不按左右', '不用拍照前后的事件推断']) {
+      expect(prompt, contains(cue));
+    }
+    expect(prompt.indexOf('手持物'), lessThan(prompt.indexOf('丶浅浅')));
+    expect(await db.getSetting('deepseek_model'), 'deepseek-v4-pro');
+    final ledger = await (await db.database).query(
+      'settings', where: 'key GLOB ?', whereArgs: ['${DailySpend.prefix}*'],
+    );
+    final receipt = jsonDecode(ledger.single['value'] as String);
+    expect(receipt['known'], true);
+    expect(receipt['lane'], IslandUsage.photoVisionLane);
+    final routes = await IslandPhotoVision.diagnostics(island, 'private-identity');
+    expect(routes.map((e) => e['outcome']), unorderedEquals(['deepseek', 'cached']));
+  });
+
+  test('art and commissions keep the configured Qwen model and separate credentials', () async {
+    FlutterSecureStorage.setMockInitialValues({
+      'deepseek_api_key': 'test-first-key',
+      'qwen_vision_api_key': 'test-other-key',
+      'qwen_vision_model': 'test-art-model',
+    });
+    for (final category in ['art', 'paint']) {
+      expect(await read(category: category, fish: category, automatic: true), '预览中是蓝色的屋顶。');
+      expect(calls.last.headers['Authorization'], 'Bearer test-other-key');
+      expect(jsonDecode(calls.last.body)['model'], 'test-art-model');
+    }
+    expect(calls, hasLength(2));
+    expect(await (await db.database).query(
+      'settings', where: 'key GLOB ?', whereArgs: ['${DailySpend.prefix}*'],
+    ), isEmpty);
+  });
+
+  test('ordinary photos without an official pair only use enabled Qwen', () async {
+    for (final endpoint in [
+      '', 'http://api.deepseek.com/chat/completions', 'https://relay.invalid/chat/completions',
+    ]) {
+      FlutterSecureStorage.setMockInitialValues({
+        if (endpoint.isNotEmpty) 'deepseek_api_key': 'test-relay-key',
+        if (endpoint.isNotEmpty) 'deepseek_chat_endpoint': endpoint,
+        'qwen_vision_api_key': 'test-other-key',
+      });
+      expect(await read(category: 'photo', fish: 'fish-${calls.length}'), '预览中是蓝色的屋顶。');
+      expect(calls.last.headers['Authorization'], 'Bearer test-other-key');
+      expect(calls.last.url.host, isNot('api.deepseek.com'));
+    }
+    expect(calls, hasLength(3));
+    await db.setSetting(RoutedVisionClient.qwenEnabledKey, '0');
+    expect(await read(category: 'photo'), '');
+    expect(calls, hasLength(3));
+    await db.setSetting(RoutedVisionClient.qwenEnabledKey, '1');
+    answer = () async => http.Response('unavailable', 503);
+    expect(await read(category: 'photo'), '');
+    expect(calls, hasLength(4));
+    expect(calls.last.headers['Authorization'], 'Bearer test-other-key');
+  });
+
+  test('failed official Flash does not trigger another charge or a cached observation', () async {
+    answer = () async => http.Response('unavailable', 503);
+    expect(await read(category: 'photo'), '');
+    expect(calls.single.url.host, 'api.deepseek.com');
+    expect(await island.query('island_photo_vision_v1'), isEmpty);
+    final routes = await IslandPhotoVision.diagnostics(island, 'private-identity');
+    expect(routes.single['outcome'], 'failed');
+  });
 
   test('Qwen failure uses first channel and records only that receipt', () async {
     answer = () async => calls.length == 1

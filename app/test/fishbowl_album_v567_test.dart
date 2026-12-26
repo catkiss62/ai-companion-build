@@ -73,6 +73,7 @@ void main() {
   late List<Map> items, events;
   late List<String> files;
   late List<String> thumbs;
+  late int albumReads;
   late List<int> body;
   late bool stale;
   late bool rich;
@@ -102,6 +103,17 @@ void main() {
     'ts': now.millisecondsSinceEpoch / 1000,
     'data': data,
   };
+  Future<void> completedOrder(String oid, String category) async {
+    await local.insert('island_media_requests', {
+      'fish': 'f1',
+      'ref': 'med_$oid',
+      'category': category,
+      'oid': oid,
+      'phase': 'done',
+      'week': 'test',
+    });
+  }
+
   setUp(() async {
     root = await Directory.systemTemp.createTemp('island-album-');
     old = PathProviderPlatform.instance;
@@ -127,6 +139,7 @@ void main() {
     items = [entry];
     files = [];
     thumbs = [];
+    albumReads = 0;
     body = await _photoBytes();
     stale = false;
     rich = false;
@@ -138,6 +151,7 @@ void main() {
       client: IslandClient(
         open: () => MockClient((req) async {
           final action = req.url.pathSegments.last;
+          if (action == 'album') albumReads++;
           if (action == 'file' || action == 'thumb') {
             (action == 'file' ? files : thumbs).add(req.url.pathSegments[3]);
             expect(req.url.host, 'fishbowltown.com');
@@ -667,6 +681,9 @@ void main() {
       final original = await read();
       expect(original.fish, 'f1');
       expect(original.bytes, body);
+      expect(original.category, isEmpty);
+      await completedOrder('sm_9', 'art');
+      expect((await read(id: message.id)).category, 'art');
       expect((await read(id: message.id)).bytes, body);
       expect(await original.current(), isTrue);
       await expectLater(read(id: 'other'), throwsA(isA<IslandError>()));
@@ -685,6 +702,93 @@ void main() {
       await expectLater(read(), throwsA(isA<IslandError>()));
     },
   );
+
+  test('a shared extra print keeps its parent and exact original across inbox expiry', () async {
+    events = [event(1, 'media', photo)];
+    await service.syncEventsOnce();
+    await service.syncIslandPhotos(library: library);
+    expect(await app.tryAcquireProactiveLease(), isTrue);
+    final fence = (await app.captureBrainWorkFence(
+      leaseKey: 'proactive_lease_until',
+    ))!;
+    final message = (await stories.share((await stories.offer(now))!, now, fence))!;
+    await app.releaseProactiveLease();
+    files.clear();
+    Future<IslandPhotoOriginal> read() => service.photoForVision(
+      'n',
+      '',
+      library: library,
+      beforeAt: message.createdAt.add(const Duration(seconds: 1)),
+      messageId: message.id,
+      ownerRequest: '刚才发的那张照片',
+      fromChat: true,
+    );
+
+    // Rebuild the inbox with the already shared item as the second print.
+    await completedOrder('sm_9', 'art');
+    await local.update('island_album_inbox', {
+      'identity_hash': '',
+      'album': '',
+      'attempts': 0,
+      'retry_at': 0,
+    }, where: "fish='f1' AND oid='sm_9'");
+    items = [
+      {...entry, 'item_id': 'al_00000000000000b1', 'style': 'art'},
+      {...entry, 'style': 'art'},
+    ];
+    final before = albumReads;
+    await service.syncIslandPhotos(library: library);
+    final part = (await local.query(
+      'island_album_inbox',
+      where: "rid GLOB 'part:*' AND oid='' AND album!=''",
+    )).single;
+    expect(part['identity_hash'], IslandPhotoLibrary.key('f1', imageId));
+    expect((await read()).category, 'art');
+    expect(albumReads, before + 1);
+
+    await local.delete('island_album_inbox');
+    await local.delete('island_media_requests');
+    items[0] = {...items.first, 'style': 'plain', 'order_id': 'other'};
+    expect((await read()).category, 'art');
+    expect(albumReads, before + 2);
+    items.removeLast();
+    await expectLater(read(), throwsA(isA<IslandError>()));
+    expect(files, isEmpty);
+  });
+
+  test('vision uses the exact item type or completed order, never a shared title', () async {
+    const art = 'al_00000000000000a2';
+    const paint = 'al_00000000000000a3';
+    const unknown = 'al_00000000000000a4';
+    const ordered = 'al_00000000000000a5';
+    await completedOrder('local_art', 'art');
+    items = [
+      {...entry, 'style': 'plain'},
+      {...entry, 'item_id': art, 'order_id': 'other', 'style': 'art'},
+      {...entry, 'item_id': paint, 'order_id': 'picture', 'kind': 'paint'},
+      {...entry, 'item_id': unknown, 'order_id': 'unknown'},
+      {...entry, 'item_id': ordered, 'order_id': 'local_art'},
+    ];
+    Future<String> category(String id) async => (await service.photoForVision(
+      'n',
+      '',
+      library: library,
+      beforeAt: now,
+      ownerRequest: '鱼缸岛 $id 里有什么',
+      fromChat: false,
+    )).category;
+    expect(await category(imageId), 'photo');
+    expect(await category(art), 'art');
+    expect(await category(paint), 'paint');
+    expect(await category(unknown), isEmpty);
+    expect(await category(ordered), 'art');
+    items.last = {...items.last, 'style': 'plain'};
+    expect(await category(ordered), isEmpty);
+    expect(files, [imageId, art, paint, unknown, ordered, ordered]);
+    expect(albumReads, files.length);
+    expect(await local.query('island_album_inbox'), isEmpty);
+    expect(await app.companionAlbumItems(), isEmpty);
+  });
 
   test(
     'requested vision only reads the selected authenticated original',

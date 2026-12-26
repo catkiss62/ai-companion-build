@@ -32,12 +32,14 @@ typedef FirstVisionTargetCheck = Future<bool> Function(FirstChannelTarget target
 class RoutedVisionClient extends QwenVisionClient {
   factory RoutedVisionClient({SecureConfig? secure, AppDatabase? db, bool qq = false, ImageVisionRoute? route,
     FirstVisionReceipt? onFirstReceipt, FirstVisionTargetCheck? firstTargetCurrent, String? usageLane,
+    bool preferOfficialFlash = false,
     Duration requestTimeout = const Duration(seconds: 120),
     Future<DeepSeekModelProfile> Function()? firstModel,
     http.Client Function()? clientFactory,
     Future<bool> Function()? current}) => RoutedVisionClient._(VisionRoutingTransport(
       secure: secure ?? SecureConfig.instance, db: db ?? (qq ? null : AppDatabase.instance),
       qq: qq, route: route, firstModel: firstModel, clientFactory: clientFactory, onFirstReceipt: onFirstReceipt,
+      preferOfficialFlash: preferOfficialFlash,
       firstTargetCurrent: firstTargetCurrent, usageLane: usageLane, current: current, requestTimeout: requestTimeout));
   RoutedVisionClient._(this.routing, {bool chat=false, bool detailed=false,
       List<Uint8List> tiles=const []}) : super(client: routing, requiresApiKey: false,
@@ -76,12 +78,16 @@ class VisionRoutingTransport extends http.BaseClient {
   VisionRoutingTransport({required this.secure, this.db, required this.qq,
     this.firstModel, http.Client Function()? clientFactory, this.current, this.route, this.onFirstReceipt,
     this.firstTargetCurrent, this.usageLane, this.onFirstAttempt,
+    this.preferOfficialFlash = false,
     this.requestTimeout = const Duration(seconds: 120)})
     : clientFactory = clientFactory ?? http.Client.new;
   final SecureConfig secure;
   final AppDatabase? db;
   final bool qq;
   final ImageVisionRoute? route;
+  // Opt-in for a verified ordinary island photo. Chat attachments get their
+  // own transport and never inherit this preference.
+  final bool preferOfficialFlash;
   final Future<DeepSeekModelProfile> Function()? firstModel;
   final FirstVisionReceipt? onFirstReceipt;
   // A local view of each attempt, not a replacement for either ledger.
@@ -98,6 +104,15 @@ class VisionRoutingTransport extends http.BaseClient {
   Future<void> _check() async {
     if (!await _valid()) throw const GenerationSuspendedByRuntimeGateException();
   }
+
+  static bool _officialHttps(String endpoint) {
+    final uri = Uri.tryParse(endpoint);
+    return uri != null && uri.scheme == 'https' && uri.port == 443 &&
+        uri.userInfo.isEmpty && DeepSeekClient.isOfficialEndpoint(endpoint);
+  }
+
+  Future<bool> _qwenEnabled() async => await (db ?? AppDatabase.instance)
+      .getSetting(RoutedVisionClient.qwenEnabledKey) != '0';
 
   @override Future<http.StreamedResponse> send(http.BaseRequest request) async {
     // Qwen, subscription attempts and the official fallback share one
@@ -175,13 +190,15 @@ class VisionRoutingTransport extends http.BaseClient {
         return once(retry);
       }
     }
-    final useQwen = !qq && switch (route) {
+    final first = await secure.readFirstProfile();
+    final ordinaryPhoto = preferOfficialFlash && !qq && route == null && task == 'image';
+    final directFlash = ordinaryPhoto && first.apiKey.trim().isNotEmpty &&
+        _officialHttps(first.endpoint);
+    final useQwen = !qq && !directFlash && switch (route) {
       ImageVisionRoute.first => false,
       ImageVisionRoute.qwen => true,
-      null => await (db ?? AppDatabase.instance)
-              .getSetting(RoutedVisionClient.qwenEnabledKey) != '0',
+      null => await _qwenEnabled(),
     };
-    final first = await secure.readFirstProfile();
     if (useQwen) {
       try {
         final qwen = await secure.readVisionProfile();
@@ -189,29 +206,39 @@ class VisionRoutingTransport extends http.BaseClient {
           // Keep time for the first channel even if Qwen never responds.
           // Qwen-only installations retain their entire original timeout.
           final left = remaining();
-          final budget = first.apiKey.trim().isEmpty ? left :
+          final budget = ordinaryPhoto || first.apiKey.trim().isEmpty ? left :
               Duration(microseconds: left.inMicroseconds * 3 ~/ 5);
           return await submit(apiKey: qwen.apiKey,
-            targetCurrent: () async => qwen == await secure.readVisionProfile(),
+            targetCurrent: () async => qwen == await secure.readVisionProfile() &&
+                (!ordinaryPhoto || await _qwenEnabled()),
             endpoint: qwen.endpoint, model: qwen.model,
             first: false, plan: false, timeout: budget);
         }
       } on GenerationSuspendedByRuntimeGateException { rethrow; }
       on GenerationCancelledByUserException { rethrow; }
-      catch (_) { await checkSource(); }
+      catch (_) {
+        await checkSource();
+        if (ordinaryPhoto) rethrow;
+      }
     }
     await checkSource();
     final key = first.apiKey.trim();
-    if (key.isEmpty) throw const QwenVisionException(0, '未配置可用的图片识别接口');
+    // A missing official pair can use enabled Qwen once. Never move a relay
+    // key to the official host, or retry this photo on a plan or proxy.
+    if (key.isEmpty || ordinaryPhoto && !directFlash) {
+      throw const QwenVisionException(0, '未配置可用的图片识别接口');
+    }
     // Recheck the pair if a slow Qwen request overlapped a settings change.
     if (useQwen && first != await secure.readFirstProfile()) {
       throw const GenerationSuspendedByRuntimeGateException();
     }
     final endpoint = first.endpoint;
-    final model = await (firstModel?.call() ?? FirstChannelModel.read(db ?? AppDatabase.instance));
+    final model = directFlash ? DeepSeekModelProfile.flash
+        : await (firstModel?.call() ?? FirstChannelModel.read(db ?? AppDatabase.instance));
     await checkSource();
     final response = await FirstChannelSession().request<http.StreamedResponse>(
       secure: secure, apiKey: key, endpoint: endpoint, model: model.apiName,
+      role: directFlash ? FirstChannelRole.direct : FirstChannelRole.first,
       current: sourceCurrent, timeout: remaining(),
       usageLane: usageLane ?? (qq ? 'qq_vision' : 'vision'),
       send: (target, budget) async {

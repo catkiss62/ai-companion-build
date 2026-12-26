@@ -1634,6 +1634,18 @@ class DurableGenerationRunner {
       final completedEntryHistory = <Map<String, Object?>>[];
       Future<({String reasoning, String content, List<DeepSeekToolCall> toolCalls, String finishReason})>
           generateFinal(List<Map<String,Object?>> messages) async {
+        // Casual remarks about a single chat photo can reuse its verified
+        // observation. Never include OCR or captions in the planning messages.
+        if (photoCandidate && !newImage && recentPhotoId != null && photoQuestion == null &&
+            !promptBuild.worldBookContext.hasRoleplay && !effectiveCancellation.isCancelled &&
+            photoIntent(view: true)?.fromChat == true) {
+          final prior = await islandService.priorChatPhotoEvidence(
+            library: IslandPhotoLibrary(database: db), messageId: recentPhotoId, beforeAt: user.createdAt,
+          );
+          if (prior.isNotEmpty) {
+            messages = [...messages, {'role': 'system', 'content': prior}];
+          }
+        }
         if (expressingIsland) {
           final session = privateIsland!;
           Future<({String reasoning, String content, List<DeepSeekToolCall> toolCalls, String finishReason})>
@@ -1920,7 +1932,7 @@ $finalGenerationReminder
             final observed = await IslandPhotoVision(db, store: islandService.store,
               onPending: () => pending = true,
             ).read(
-              bytes: source.bytes, fish: source.fish, current: source.current,
+              bytes: source.bytes, fish: source.fish, current: source.current, category: source.category,
             );
             if (!await source.current()) return '';
             if (observed.isEmpty) {
