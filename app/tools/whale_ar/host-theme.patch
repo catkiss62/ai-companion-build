@@ -5,7 +5,7 @@
      private boolean recovering, otherMap;
      private int goodFrames, lastGoodFrame = -1;
 +    private int pendingLab;
-+    private boolean awaitingPicker, awaitingImport, resumed;
++    private boolean awaitingPicker, awaitingImport, resumed, retryingModel;
      private final ActivityResultLauncher<String[]> pickModel = registerForActivityResult(
 -        new ActivityResultContracts.OpenDocument(), uri -> { if(uri!=null) CharacterFile.obtain(this,uri); });
 +        new ActivityResultContracts.OpenDocument(), uri -> {
@@ -159,7 +159,27 @@
      }
  
      private boolean hasCamera() { return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; }
-@@ -299,12 +332,14 @@
+@@ -255,6 +288,19 @@
+                 permission.launch(Manifest.permission.CAMERA);
+             else startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                 Uri.parse("package:" + getPackageName())));
++        } else if (!unavailable && "error".equals(whale.state)) {
++            if (!resumed || isFinishing() || retryingModel || awaitingPicker || CharacterFile.busy) return;
++            if (!CharacterFile.file(this).isFile()) {
++                awaitingPicker = true;
++                pickLocalModel();
++                return;
++            }
++            // A lost WebGL context cannot be repaired by calling load again.
++            // Reuse the camera teardown and saved palm mode of a normal recreation.
++            retryingModel = true;
++            action.setEnabled(false);
++            recreate();
++            return;
+         } else if (palmMode && !unavailable) {
+             if(palm!=null && palm.failed()){whale.clearPose(false);startPalm();}
+             else if(whale.palmSide!=null)whale.choosePalmPoint();
+@@ -299,12 +345,14 @@
  
      @Override protected void onResume() {
          super.onResume();
@@ -174,7 +194,7 @@
          handler.removeCallbacks(refresh);
          if (active) {
              active = false;stopPalm();
-@@ -367,6 +402,7 @@
+@@ -367,6 +415,7 @@
      }
  
      private void updateControls() {
@@ -182,6 +202,31 @@
          whale.startIfAvailable();
          long now = SystemClock.elapsedRealtime();
          if (!palmMode && (lastResult == 0 || now - lastResult > 1200)) {
+@@ -378,18 +427,21 @@
+             label = "相机权限"; message = "允许使用后置相机后即可扫描桌面"; enabled = true;
+         } else if (unavailable) {
+             label = "重试"; message = "相机打开失败，请关闭占用相机的应用后重试"; enabled = true;
++        } else if ("error".equals(whale.state)) {
++            boolean installed = CharacterFile.file(this).isFile();
++            label = installed ? "重新载入" : "导入模型";
++            message = installed ? "角色载入失败，点此重试" : "未找到角色模型，请重新导入";
++            enabled = resumed && !retryingModel && !awaitingPicker && !CharacterFile.busy;
+         } else if (palmMode) {
+             enabled=palm!=null && (palm.failed() || "ready".equals(whale.state) && (whale.palmSide!=null || palm.canPlace()));
+             label=palm!=null && palm.failed()?"重试识别":whale.palmSide!=null?"重新选点":"放置小鲸鱼";
+-            message="error".equals(whale.state)?"角色显示失败，请重新载入":
+-                !"ready".equals(whale.state)?"正在载入小鲸鱼…":
++            message=!"ready".equals(whale.state)?"正在载入小鲸鱼…":
+                 palm==null?"正在启动相机…":palm.status();
+         } else if (!engine.isConnected()) {
+             label = "重连"; message = "正在连接定位引擎"; enabled = active;
+         } else if (!"ready".equals(whale.state)) {
+             label="选择角色"; enabled=true;
+             if(CharacterFile.busy) message="获取小鲸鱼 " + CharacterFile.percent + "%";
+-            else if("error".equals(whale.state)) message="角色显示失败，点此重试";
+             else if(CharacterFile.file(this).isFile()) message="正在载入小鲸鱼…";
+             else message=CharacterFile.failure==null?"首次使用，请下载或导入小鲸鱼 V21":CharacterFile.failure;
+         } else if (placed) {
 --- a/app/src/main/java/dev/littlewhale/ar/CoreLabActivity.java
 +++ b/app/src/main/java/dev/littlewhale/ar/CoreLabActivity.java
 @@ -69,6 +69,7 @@

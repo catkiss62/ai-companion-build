@@ -6,6 +6,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RoomTiltFilterTest {
+    @Test fun stationaryRoomHasOneSampleUntilResetAndSlowMotionAccumulates() {
+        val room = MotionDelivery()
+        assertTrue(room.accept(0f, 0f, 1))
+        repeat(600) { assertFalse(room.accept(0f, 0f, it + 2L)) }
+        assertFalse(room.accept(.00006f, 0f, 603))
+        assertTrue(room.accept(.00012f, 0f, 604))
+        assertFalse(room.accept(Float.NaN, 0f, 605))
+        room.reset()
+        assertTrue(room.accept(.00012f, 0f, 606))
+    }
+
+    @Test fun pendantCanTurnAloneAndThrottlingDoesNotConsumeTheFinalPose() {
+        val room = MotionDelivery()
+        val pendant = MotionDelivery(33_000_000L)
+        assertTrue(room.accept(0f, 0f, 0))
+        assertTrue(pendant.accept(0f, 1f, 0))
+        assertFalse(pendant.accept(1f, 0f, 16_000_000))
+        assertFalse(room.accept(0f, 0f, 33_000_000))
+        assertTrue(pendant.accept(1f, 0f, 33_000_000))
+        assertFalse(pendant.accept(1f, 0f, 66_000_000))
+        pendant.reset()
+        assertTrue(pendant.accept(1f, 0f, 67_000_000))
+    }
+
     private fun yRotation(angle: Float) = floatArrayOf(cos(angle),0f,sin(angle), 0f,1f,0f, -sin(angle),0f,cos(angle))
     private fun xRotation(angle: Float) = floatArrayOf(1f,0f,0f, 0f,cos(angle),-sin(angle), 0f,sin(angle),cos(angle))
 

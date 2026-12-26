@@ -36,7 +36,6 @@ internal class WordSliceHost(private val activity: FlutterActivity, engine: Flut
     private var epoch = 0
     private var pendantX = Double.NaN
     private var pendantY = Double.NaN
-    private var lastMotion = 0L
     private var lastHeartbeat = 0L
     private val density get() = activity.resources.displayMetrics.density
     private val timeout = Runnable { reset() }
@@ -104,11 +103,7 @@ internal class WordSliceHost(private val activity: FlutterActivity, engine: Flut
         evaluate("sliceHost.configure($layout);sliceHost.resume()")
         layer?.visibility = View.VISIBLE
         motion?.setPendantListener { x, y, reset ->
-            val now = android.os.SystemClock.uptimeMillis()
-            if (reset || now-lastMotion >= 33) {
-                lastMotion = now
-                evaluate("sliceHost.motion($x,$y,$reset)")
-            }
+            evaluate("sliceHost.motion($x,$y,$reset)")
         }
     }
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")

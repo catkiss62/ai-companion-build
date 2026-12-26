@@ -4,6 +4,29 @@ import kotlin.math.atan2
 import kotlin.math.exp
 import kotlin.math.sqrt
 
+/** Compare against the last notification, so a gradual tilt still accumulates. */
+internal class MotionDelivery(private val minIntervalNs: Long = 0) {
+    private var sent = false
+    private var lastX = 0f
+    private var lastY = 0f
+    private var lastTime = 0L
+
+    fun reset() { sent = false }
+
+    fun accept(x: Float, y: Float, timestamp: Long): Boolean {
+        if (!x.isFinite() || !y.isFinite()) return false
+        if (sent) {
+            if (timestamp - lastTime < minIntervalNs) return false
+            if (kotlin.math.abs(x - lastX) < .0001f && kotlin.math.abs(y - lastY) < .0001f) return false
+        }
+        lastX = x
+        lastY = y
+        lastTime = timestamp
+        sent = true
+        return true
+    }
+}
+
 /** Relative rotation in screen coordinates: no Euler wrap or upright-phone gimbal jump. */
 internal class RoomTiltFilter {
     private var reference: FloatArray? = null
