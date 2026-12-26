@@ -67,6 +67,27 @@ void main() {
     );
   });
 
+  test('covered chat cannot advance or acknowledge a pending reply', () {
+    expect(
+      GenerationPresentationPolicy.typewriterPlaybackReady(
+        animateRequested: true, generationActive: false, chatVisible: false,
+      ),
+      isFalse,
+    );
+    expect(
+      GenerationPresentationPolicy.markPresentedOnDiscovery(
+        typewriterEnabled: false, chatVisible: false,
+      ),
+      isFalse,
+    );
+    expect(
+      GenerationPresentationPolicy.typewriterPlaybackReady(
+        animateRequested: true, generationActive: false, chatVisible: true,
+      ),
+      isTrue,
+    );
+  });
+
   test('presentation cursor is not consumed before typewriter finishes', () {
     expect(
       GenerationPresentationPolicy.markPresentedOnDiscovery(

@@ -46,6 +46,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R22 visible chat, Live2D motion ownership, touch editor and overlay speech
+        working-directory: app
+        run: >-
+          flutter test --no-pub --timeout 120s --reporter expanded
+          test/r22_reply_presentation_test.dart test/generation_presentation_policy_test.dart test/caicai_stage_editor_test.dart
+          test/deepseek_presentation_owner_v042157_test.dart test/speech_presentation_owner_v042121_test.dart
+          test/overlay_submission_v042133_test.dart test/caicai_live2d_stage_test.dart
+          test/dual_live2d_profiles_v042154_test.dart test/live2d_settings_page_test.dart
       - name: R21.5 ordinary chat order, channel handoff, retries and tool receipts
         working-directory: app
         run: >-

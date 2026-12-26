@@ -197,6 +197,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     _closeComposerTools();
     FocusManager.instance.primaryFocus?.unfocus();
     _wordSlice.hide();
+    unawaited(_caicaiMotion.stop());
     setState(() => _showWork = true);
   }
 
@@ -465,7 +466,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
 
   @override
   void didPushNext() {
-    _routeVisible = false;
+    setState(() => _routeVisible = false);
     final preview = CaicaiLive2DService.editor.value;
     if (preview?['mode'] == 'speechPreview') {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -706,7 +707,9 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       if (message.isUser) {
         discoveredUser = true;
       } else if (message.isAssistant) {
-        _animatedMessageId = _typewriterEnabled ? message.id : null;
+        // Keep a pending presentation even for a static bubble discovered
+        // behind another tab, a route or the work panel.
+        _animatedMessageId = _typewriterEnabled || !_chatVisible ? message.id : null;
         discoveredAssistant = true;
       }
     }
@@ -723,6 +726,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
     if (discoveredAssistant &&
         GenerationPresentationPolicy.markPresentedOnDiscovery(
           typewriterEnabled: _typewriterEnabled,
+          chatVisible: _chatVisible,
         )) {
       unawaited(_markLatestAssistantPresented());
     }
@@ -756,7 +760,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
       unawaited(_caicaiMotion.stop());
     } else if (!discoveredUser) {
       final reply = latestDialogue;
-      bool current() => mounted && _chatVisible &&
+      bool current() => mounted && _chatVisible && _caicaiEnabled && _visualStageEnabled &&
           controller.latestDialogueMessage?.id == reply.id &&
           controller.latestDialogueMessage?.sourceRevision == reply.sourceRevision &&
           controller.latestDialogueMessage?.content == reply.content;
@@ -1783,7 +1787,7 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                             : null,
                       )
                     else
-                      _MessageBubble(
+                      ChatMessageBubble(
                         key: item.message!.isAssistant && ids.contains(item.message!.id)
                             ? _assistantRows.putIfAbsent(item.message!.id, () => GlobalKey())
                             : ValueKey(item.message!.id),
@@ -1805,13 +1809,14 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                         typewriterPlaybackReady:
                             GenerationPresentationPolicy
                                 .typewriterPlaybackReady(
-                          animateRequested: _typewriterEnabled &&
-                              item.message!.id == latestAssistantId &&
+                          animateRequested: item.message!.id == latestAssistantId &&
                               item.message!.id == _animatedMessageId,
+                          chatVisible: _chatVisible,
                           generationActive: controller.generationActive,
                         ),
                         typewriterMs: _typewriterMs,
                         onAnimationProgress: (divider) {
+                          if (!mounted || !_chatVisible) return;
                           if (_animatedMessageId == item.message!.id) {
                             controller.displayTrace.tick(_typewriterMs, divider: divider);
                           }
@@ -1820,15 +1825,16 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
                           }
                         },
                         onAnimationFinished: () {
+                          if (!mounted || !_chatVisible || controller.generationActive) return;
                           if (_animatedMessageId == item.message!.id) {
-                            _animatedMessageId = null;
-                            if (!controller.generationActive) controller.displayTrace.settle();
+                            setState(() => _animatedMessageId = null);
+                            controller.displayTrace.settle();
                             controller.smallFormTextPresented(item.message!.id);
                             unawaited(_markLatestAssistantPresented());
                           }
                         },
                         onEmotionChanged: (emotion) {
-                          if (!mounted ||
+                          if (!mounted || !_chatVisible ||
                               emotion.key == _currentEmotion.key) {
                             return;
                           }
@@ -3464,8 +3470,8 @@ class _InterruptionMarker extends StatelessWidget {
   }
 }
 
-class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({
+class ChatMessageBubble extends StatelessWidget {
+  const ChatMessageBubble({
     super.key,
     required this.acceptedTurn,
     required this.message,
@@ -3583,6 +3589,14 @@ class _MessageBubble extends StatelessWidget {
     final committedAssistantText = message.isAssistant && segments.isNotEmpty
         ? ChatSegmentCodec.displayText(segments)
         : message.contentFor(displayLanguage);
+    // Static projections (including translated replies) have no timer.
+    // Acknowledge only the current row, after its first visible frame.
+    void finishStaticRow() {
+      if (!message.isAssistant || !typewriterPlaybackReady) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted && identical(context.widget, this)) onAnimationFinished();
+      });
+    }
     if (message.isAssistant &&
         displayLanguage == ChatLanguage.chinese &&
         !message.isProactive &&
@@ -3592,6 +3606,7 @@ class _MessageBubble extends StatelessWidget {
         segments,
         emotionKey: message.emotionKey,
       );
+      if (!animateSegments || chunks.isEmpty) finishStaticRow();
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -3608,6 +3623,7 @@ class _MessageBubble extends StatelessWidget {
           if (toolOutcomes.isNotEmpty)
             _ToolActivityHistory(outcomes: toolOutcomes),
           _AssistantSegmentSequence(
+            key: ValueKey((message.id, message.sourceRevision)),
             chunks: chunks,
             animate: animateSegments,
             playbackReady: typewriterPlaybackReady,
@@ -3622,6 +3638,9 @@ class _MessageBubble extends StatelessWidget {
       );
     }
 
+    if (!message.isProactive || !animateSegments || message.content.trim().isEmpty) {
+      finishStaticRow();
+    }
     final body = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -3657,6 +3676,7 @@ class _MessageBubble extends StatelessWidget {
           if (message.isAssistant)
             if (message.isProactive && animateSegments)
               _SingleBubbleTypewriterText(
+                key: ValueKey((message.id, message.sourceRevision, displayLanguage)),
                 text: committedAssistantText,
                 playbackReady: typewriterPlaybackReady,
                 millisecondsPerCharacter: typewriterMs,
@@ -3807,6 +3827,7 @@ class _ToolActivityHistory extends StatelessWidget {
 
 class _SingleBubbleTypewriterText extends StatefulWidget {
   const _SingleBubbleTypewriterText({
+    super.key,
     required this.text,
     required this.playbackReady,
     required this.millisecondsPerCharacter,
@@ -3842,16 +3863,19 @@ class _SingleBubbleTypewriterTextState
   @override
   void didUpdateWidget(covariant _SingleBubbleTypewriterText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!oldWidget.playbackReady && widget.playbackReady && !_started) {
+    if (!widget.playbackReady) {
+      _timer?.cancel();
+      _started = false;
+    } else if (!oldWidget.playbackReady && widget.playbackReady && !_started) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _start());
     }
   }
 
   void _start() {
-    if (!mounted || _started) return;
+    if (!mounted || !widget.playbackReady || _started) return;
     _started = true;
     final length = widget.text.runes.length;
-    if (length == 0) {
+    if (_visibleCharacters >= length) {
       widget.onFinished();
       return;
     }
@@ -3866,7 +3890,9 @@ class _SingleBubbleTypewriterTextState
         widget.onProgress(false);
         if (_visibleCharacters >= length) {
           timer.cancel();
-          widget.onFinished();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && widget.playbackReady) widget.onFinished();
+          });
         }
       },
     );
@@ -3892,6 +3918,7 @@ class _SingleBubbleTypewriterTextState
 
 class _AssistantSegmentSequence extends StatefulWidget {
   const _AssistantSegmentSequence({
+    super.key,
     required this.chunks,
     required this.animate,
     required this.playbackReady,
@@ -3940,17 +3967,18 @@ class _AssistantSegmentSequenceState
       _timer?.cancel();
       _completedChunks = widget.chunks.length;
       _currentCharacters = 0;
-    } else if (widget.animate &&
-        !oldWidget.playbackReady &&
-        widget.playbackReady &&
-        !_started &&
-        widget.chunks.isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _startChunk(0));
+    } else if (widget.animate && !widget.playbackReady) {
+      _timer?.cancel();
+      _started = false;
+    } else if (widget.animate && !oldWidget.playbackReady && widget.playbackReady &&
+        !_started && widget.chunks.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _startChunk(_completedChunks));
     }
   }
 
   void _startChunk(int index) {
-    if (!mounted || index >= widget.chunks.length) {
+    if (!mounted || !widget.animate || !widget.playbackReady) return;
+    if (index >= widget.chunks.length) {
       widget.onFinished();
       return;
     }
@@ -3988,7 +4016,9 @@ class _AssistantSegmentSequenceState
     });
     widget.onProgress(true);
     if (_completedChunks >= widget.chunks.length) {
-      widget.onFinished();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.animate && widget.playbackReady) widget.onFinished();
+      });
       return;
     }
     _timer = Timer(

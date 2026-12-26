@@ -32,6 +32,7 @@ class _Planner extends DeepseekMotionPlanner {
 
 class _Harness {
   final planner = _Planner();
+  bool frozen = false;
   final commands = <(String, Map)>[];
   Map<Object?, Object?> snapshot = {};
   final settings = <String, String>{'tts_reading_scope': 'full_text'};
@@ -41,6 +42,7 @@ class _Harness {
     playbackSnapshot: () async => snapshot,
     command: (method, args) async {
       if (method == 'parameters') return jsonEncode({'AngleY': {'min': -30, 'max': 30}});
+      if (method == 'claimDeepseekMotion' && frozen) return 'frozen';
       if (method == 'claimDeepseekMotion') {
         claims++;if(notReady>0) {notReady--;return false;}
         return {'execution_id': 'stage', 'epoch': ++epoch};
@@ -65,6 +67,13 @@ void main() {
   setUp(() {CaicaiLive2DService.activeProfile='deepseek-avatar';CaicaiLive2DService.revision.value=0;});
   tearDown(() {CaicaiLive2DService.activeProfile='caicai';});
   Future<void> tick() => Future<void>.delayed(const Duration(milliseconds: 20));
+  test('a frozen stage skips planning and readiness retries', () async {
+    final h = _Harness()..frozen = true;
+    addTearDown(h.motion.stop);
+    await h.present().timeout(const Duration(seconds: 1));
+    expect(h.planner.calls, 0);
+    expect(h.commands, isEmpty);
+  });
   test('opening plays during synthesis and speech needs actual matching audio', () async {
     final h = _Harness(); addTearDown(h.motion.stop);
     await h.present();
@@ -137,6 +146,22 @@ void main() {
     h.audio(); h.planner.pending!.complete(h.planner.result);
     await pending; await tick();
     expect(h.commands.length, before);
+  });
+  test('a muted track leaves a delayed opening available without speech cues', () async {
+    final h = _Harness(); addTearDown(h.motion.stop);
+    h.planner.pending = Completer();
+    final pending = h.present();
+    h.audio(audible: false);
+    await tick();
+    h.planner.pending!.complete(h.planner.result);
+    await pending;
+    await tick();
+    expect(h.commands.where((c) => c.$1 == 'deepseekMotionPlan'), hasLength(1));
+    expect(h.cues, isEmpty);
+    h.audio(position: 4);
+    await tick();
+    expect(h.cues.first['cue'], '1:1');
+    expect(h.planner.calls, 1);
   });
   test('late plan attaches at audio position instead of replaying its opening', () async {
     final h = _Harness(); addTearDown(h.motion.stop);

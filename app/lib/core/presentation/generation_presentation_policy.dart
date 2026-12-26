@@ -34,16 +34,18 @@ class GenerationPresentationPolicy {
   static bool typewriterPlaybackReady({
     required bool animateRequested,
     required bool generationActive,
+    bool chatVisible = true,
   }) =>
-      animateRequested && !generationActive;
+      animateRequested && !generationActive && chatVisible;
 
   /// The presentation cursor represents a completed presentation, not merely
-  /// discovery of a durable row. With typewriter disabled, discovery and
-  /// presentation are the same event.
+  /// discovery of a durable row. Only a visible chat with typewriter disabled
+  /// can treat discovery as immediate presentation.
   static bool markPresentedOnDiscovery({
     required bool typewriterEnabled,
+    bool chatVisible = true,
   }) =>
-      !typewriterEnabled;
+      !typewriterEnabled && chatVisible;
 
   /// Controller listeners also carry TTS, language-cache, unread, and other
   /// non-layout state. Those notifications may rebuild the chat, but only a

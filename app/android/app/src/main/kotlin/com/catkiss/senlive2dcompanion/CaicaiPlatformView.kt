@@ -64,6 +64,8 @@ internal class CaicaiPlatformView(
     @Volatile private var modelStarted = false
     @Volatile private var stageVisible = true
     @Volatile private var hostActive = true
+    private var stageFrozen = false
+    private val interactive get() = !disposed && hostActive && stageVisible
     private var keyboardVisible = false
     private var sceneRatio = 0f
     private val viewPrefs = app.getSharedPreferences(Live2DProfiles.stage(profile), Context.MODE_PRIVATE)
@@ -162,6 +164,12 @@ internal class CaicaiPlatformView(
         if (scoped != null && (scoped["execution_id"] != executionId || (scoped["epoch"] as? Number)?.toLong() != motionEpoch)) {
             result.success(false); return
         }
+        if (call.method == "claimDeepseekMotion" || call.method == "claimMotion") {
+            // A user freeze/editor is terminal for this turn. A rig still
+            // loading can instead use the normal readiness retry.
+            if (stageFrozen || editSnapshot != null) return result.success("frozen")
+            if (!interactive) return result.success(false)
+        }
         when (call.method) {
             "claimDeepseekMotion" -> {
                 if(!deepseek || renderStatus!="ready" || !hostActive || !stageVisible) return result.success(false)
@@ -207,7 +215,7 @@ internal class CaicaiPlatformView(
                 if(!deepseek || renderStatus!="ready") return result.success(false)
                 motionEpoch++;speechLease=-1;deepseekSpeechSequence++
                 cancelDeepseekInteractions()
-                companion.setStaticMode(false)
+                setStageFrozen(false)
                 val epoch=motionEpoch;val asset=loadIdentity
                 companion.performDeepseek(org.json.JSONObject(call.arguments as? Map<*,*> ?: emptyMap<Any,Any>()).put("_preview",true).toString(),false) {
                     !disposed && motionEpoch==epoch && loadIdentity==asset && profileGeneration==Live2DProfiles.generation }
@@ -245,7 +253,7 @@ internal class CaicaiPlatformView(
             "previewParameters" -> {
                 if (!deepseek) return result.success(false)
                 motionEpoch++;speechLease=-1;deepseekSpeechSequence++
-                cancelDeepseekInteractions();companion.setStaticMode(false)
+                cancelDeepseekInteractions();setStageFrozen(false)
                 val seq=interactionSequence;val asset=loadIdentity
                 companion.previewDeepseek(org.json.JSONObject(call.arguments as? Map<*, *> ?: emptyMap<Any,Any>()).toString()) {
                     interactionCurrent(asset,seq,true) }
@@ -262,7 +270,7 @@ internal class CaicaiPlatformView(
                     com.aicompanion.localfirst.PlaybackSessionRegistry.motionAudition(lease)==0)
                     return result.success(false)
                 motionEpoch++;speechLease=-1;deepseekSpeechSequence++
-                cancelDeepseekInteractions();companion.setStaticMode(false)
+                cancelDeepseekInteractions();setStageFrozen(false)
                 val sequence=interactionSequence;val asset=loadIdentity
                 companion.previewDeepseekIdle(false) {interactionCurrent(asset,sequence) &&
                     com.aicompanion.localfirst.PlaybackSessionRegistry.current(lease)}
@@ -271,7 +279,7 @@ internal class CaicaiPlatformView(
             "previewDeepseekIdle" -> {
                 if(!deepseek || renderStatus!="ready" || !hostActive || editSnapshot!=null) return result.success(false)
                 motionEpoch++;speechLease=-1;deepseekSpeechSequence++
-                cancelDeepseekInteractions();companion.setStaticMode(false)
+                cancelDeepseekInteractions();setStageFrozen(false)
                 val sequence=interactionSequence;val asset=loadIdentity
                 companion.previewDeepseekIdle(call.arguments==true) {interactionCurrent(asset,sequence,true)}
                 result.success(true)
@@ -335,8 +343,8 @@ internal class CaicaiPlatformView(
                 val visible = call.arguments == true
                 if (stageVisible != visible) {
                     CaicaiDiagnostics.record(app, "stage_visibility", "visible=$visible")
-                    if(!visible && deepseek) {motionEpoch++;cancelDeepseekInteractions();companion.stopConversationPlan()}
                     stageVisible = visible
+                    if (!visible && hostActive) suspendStageInputs()
                     CaicaiStageVisibility.apply(root, visible)
                     if (hostActive) {
                         if (visible) companion.onHostResume() else companion.onHostPause()
@@ -379,16 +387,24 @@ internal class CaicaiPlatformView(
                     a?.get("emotion")?.toString() ?: call.arguments?.toString() ?: "normal")
                 result.success(true)
             }
-            "previewEmotion" -> { companion.setStaticMode(false); companion.setEmotion(call.arguments?.toString() ?: "normal"); result.success(true) }
+            "previewEmotion" -> { setStageFrozen(false); companion.setEmotion(call.arguments?.toString() ?: "normal"); result.success(true) }
             "parameters" -> companion.motionParameters { json -> main.post { result.success(json) } }
             "expression" -> {
                 val name = call.arguments?.toString() ?: ""
-                companion.setStaticMode(false)
+                setStageFrozen(false)
                 if (name in setOf("1白袜", "丝袜带子", "双马尾", "发带")) companion.persistCaicaiExpression(name)
                 else companion.playTimedPreset(name)
                 result.success(true)
             }
-            "static" -> { if(deepseek) {motionEpoch++;cancelDeepseekInteractions()}; companion.clearParameterPlan(); companion.setCompositeTestMotion("live"); companion.setStaticMode(call.arguments == true); result.success(true) }
+            "static" -> {
+                motionEpoch++
+                if (deepseek) cancelDeepseekInteractions()
+                companion.stopConversationPlan()
+                companion.clearParameterPlan()
+                companion.setCompositeTestMotion("live")
+                setStageFrozen(call.arguments == true)
+                result.success(true)
+            }
             "earTwitch" -> { companion.triggerEarTwitch(); result.success(true) }
             "getMotionTuning" -> result.success(mapOf("gain" to motionGain,"speed" to motionSpeed,"pivot" to legPivot))
             "setMotionTuning" -> {
@@ -410,7 +426,7 @@ internal class CaicaiPlatformView(
                 val y=(a?.get("y") as? Number)?.toFloat()
                 val action=(a?.get("action") as? Number)?.toInt()
                 if(x!=null && y!=null && action!=null && x.isFinite() && y.isFinite() && editSnapshot==null
-                    && (!deepseek || hostActive && stageVisible && renderStatus=="ready")) {
+                    && interactive && (!deepseek || renderStatus=="ready")) {
                     if(deepseek && (action==0 || action==2)) lookDeepseek(true,x*2-1,1-y*2)
                     trackHeadStroke(action,x*companion.width,y*companion.height)
                 }
@@ -419,16 +435,24 @@ internal class CaicaiPlatformView(
             "headPat" -> { pat(false,false); result.success(true) }
             "headPatRare" -> { pat(false,true); result.success(true) }
             "headSweep" -> {
-                companion.setStaticMode(false)
+                setStageFrozen(false)
                 companion.setCompositeTestMotion(call.arguments?.toString() ?: "live")
                 result.success(true)
             }
             "beginEdit" -> {
-                if(deepseek) {motionEpoch++;cancelDeepseekInteractions();companion.stopConversationPlan()}
+                motionEpoch++
+                if (deepseek) cancelDeepseekInteractions()
+                companion.stopConversationPlan()
                 companion.clearParameterPlan()
                 editSnapshot = floatArrayOf(stageScale, stageX, stageY, *headBox)
-                companion.setStaticMode(true)
-                result.success(editState())
+                setStageFrozen(true)
+                // Suspending DeepSeek invalidates its previous GL hit transform.
+                // Ask for the new one only after the editor becomes visible.
+                result.success(editState(readHead = !deepseek))
+            }
+            "readHeadBox" -> {
+                if (!interactive || editSnapshot == null || renderStatus != "ready") return result.success(null)
+                result.success(editState()["headRect"])
             }
             "previewStage" -> {
                 val a = call.arguments as? Map<*, *>
@@ -439,13 +463,13 @@ internal class CaicaiPlatformView(
             }
             "previewHeadBox" -> {
                 val a = call.arguments as? List<*>
-                if (a?.size == 4) {
-                    val top = FloatArray(2); val bottom = FloatArray(2)
-                    if (companion.screenToModelNormalized((a[0] as Number).toFloat(), (a[1] as Number).toFloat(), top)
-                        && companion.screenToModelNormalized((a[2] as Number).toFloat(), (a[3] as Number).toFloat(), bottom)) {
-                        headBox = floatArrayOf(top[0],top[1],bottom[0],bottom[1])
-                    }
+                if (editSnapshot == null || !interactive || a?.size != 4) return result.success(false)
+                val top = FloatArray(2); val bottom = FloatArray(2)
+                if (!companion.screenToModelNormalized((a[0] as Number).toFloat(), (a[1] as Number).toFloat(), top)
+                    || !companion.screenToModelNormalized((a[2] as Number).toFloat(), (a[3] as Number).toFloat(), bottom)) {
+                    return result.success(false)
                 }
+                headBox = floatArrayOf(top[0],top[1],bottom[0],bottom[1])
                 result.success(editState())
             }
             "finishEdit" -> {
@@ -455,7 +479,7 @@ internal class CaicaiPlatformView(
                 editSnapshot=null; applyStage(call.arguments == true)
                 if (call.arguments == true) viewPrefs.edit().putFloat("headLeft",headBox[0]).putFloat("headTop",headBox[1])
                     .putFloat("headRight",headBox[2]).putFloat("headBottom",headBox[3]).apply()
-                companion.setStaticMode(false); result.success(true)
+                setStageFrozen(false); result.success(true)
             }
             "adjustStage" -> { stageAdjustment = call.arguments == true; result.success(true) }
             "resetPresets" -> { if(deepseek) {motionEpoch++;companion.stopConversationPlan();companion.previewDeepseek("{}")} ; companion.clearParameterPlan(); companion.setSmallForm(smallForm); result.success(true) }
@@ -487,13 +511,31 @@ internal class CaicaiPlatformView(
             companion.requestRender()
         }
     }
-    fun hostPause() {
+    private fun setStageFrozen(enabled: Boolean) {
+        stageFrozen = enabled
+        companion.setStaticMode(enabled)
+    }
+
+    private fun suspendStageInputs() {
         motionEpoch++
+        speechLease = -1
+        strokeDistance = 0f
+        patCandidate = false
+        patTriggered = false
+        if (deepseek) cancelDeepseekInteractions() else companion.setLookTarget(false, 0f, 0f)
+        companion.stopConversationPlan()
+        // Drop any open mouth before pausing. While hidden, the PCM ticker
+        // keeps tracking playback but cannot keep filling the GL queue.
+        companion.setSpeechPlayback(false)
+        companion.setSpeechAmplitude(0f)
+    }
+
+    fun hostPause() {
         if (!hostActive) return
         CaicaiDiagnostics.record(app, "host_pause")
         hostActive = false
         if (!disposed) {
-            if(deepseek) {cancelDeepseekInteractions();companion.stopConversationPlan()}
+            suspendStageInputs()
             companion.clearParameterPlan()
             if (stageVisible) companion.onHostPause()
         }
@@ -562,6 +604,7 @@ internal class CaicaiPlatformView(
     }
 
     private fun handleStageTouch(view: View, event: MotionEvent): Boolean {
+        if (!interactive) return false
         if (!stageAdjustment) {
             // Flutter forwards the exposed stage's pointer stream. Native delivery can be
             // delayed by the platform-view gesture arena; do not process it a second time.
@@ -589,12 +632,12 @@ internal class CaicaiPlatformView(
         return true
     }
 
-    private fun editState(): Map<String, Any> {
+    private fun editState(readHead: Boolean = true): Map<String, Any?> {
         val a=FloatArray(2); val b=FloatArray(2)
-        val valid=companion.screenToModelNormalized(0f,0f,a) && companion.screenToModelNormalized(1f,1f,b)
+        val valid=readHead && companion.screenToModelNormalized(0f,0f,a) && companion.screenToModelNormalized(1f,1f,b)
         val rect=if(valid && b[0]!=a[0] && b[1]!=a[1]) listOf(
             (headBox[0]-a[0])/(b[0]-a[0]), (headBox[1]-a[1])/(b[1]-a[1]),
-            (headBox[2]-a[0])/(b[0]-a[0]), (headBox[3]-a[1])/(b[1]-a[1])) else listOf(.3f,.1f,.7f,.4f)
+            (headBox[2]-a[0])/(b[0]-a[0]), (headBox[3]-a[1])/(b[1]-a[1])) else null
         return mapOf("scale" to stageScale,"x" to stageX,"y" to stageY,"headRect" to rect)
     }
     private fun trackHeadStroke(action:Int,x:Float,y:Float) {
@@ -630,12 +673,12 @@ internal class CaicaiPlatformView(
             if(!interactionCurrent(loadIdentity,interactionSequence,preview)) return
             motionEpoch++;speechLease=-1;deepseekSpeechSequence++
             val seq=++interactionSequence;val asset=loadIdentity
-            companion.setStaticMode(false)
+            setStageFrozen(false)
             companion.beginDeepseekPat(held,rare) {interactionCurrent(asset,seq,preview)}
             CaicaiDiagnostics.record(app,"deepseek_head_pat_started","held=$held rare=$rare")
             return
         }
-        companion.setStaticMode(false)
+        setStageFrozen(false)
         companion.triggerEarTwitch()
         companion.beginCaicaiPat(held,rare)
         CaicaiDiagnostics.record(app,"head_pat_started","held=$held rare=$rare")
@@ -654,6 +697,7 @@ internal class CaicaiPlatformView(
     }
     private val pointerWindowOrigin = IntArray(2)
     fun observeWindowTouch(x:Float,y:Float,width:Int,height:Int) {
+        if (!interactive || editSnapshot != null) return
         val point = if (deepseek) {
             companion.getLocationInWindow(pointerWindowOrigin)
             Live2DTouchCoordinates.stage(x,y,pointerWindowOrigin[0],pointerWindowOrigin[1],companion.width,companion.height)
@@ -661,7 +705,7 @@ internal class CaicaiPlatformView(
         if (point != null) observeTouch(point[0],point[1])
     }
     fun observeTouch(x: Float, y: Float) {
-        if (!disposed && editSnapshot == null) {
+        if (interactive && editSnapshot == null) {
             if(deepseek) lookDeepseek(true,x,y) else companion.setLookTarget(true,x,y)
         }
     }
@@ -701,10 +745,10 @@ internal class CaicaiPlatformView(
         CaicaiDiagnostics.record(app, "stage_preferences_restored", "execution_id=$executionId changed=$changed")
     }
 
-    fun speechPlayback(playing: Boolean, audition: Int = 0) { if (!disposed) companion.setSpeechPlayback(playing, audition) }
-    fun speechAmplitude(value: Float) { if (!disposed) companion.setSpeechAmplitude(value) }
+    fun speechPlayback(playing: Boolean, audition: Int = 0) { if (interactive) companion.setSpeechPlayback(playing, audition) }
+    fun speechAmplitude(value: Float) { if (interactive) companion.setSpeechAmplitude(value) }
     fun speechMouth(value: Float, width: Float, opening: Float) {
-        if (!disposed) companion.setSpeechMouth(value, width, opening)
+        if (interactive) companion.setSpeechMouth(value, width, opening)
     }
 
     override fun onStatus(status: String) {

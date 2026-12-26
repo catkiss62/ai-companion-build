@@ -56,6 +56,7 @@ class DeepseekChatMotion {
           _canContinue?.call() == false || CaicaiLive2DService.activeProfile != 'deepseek-avatar' ||
           _modelRevision != CaicaiLive2DService.revision.value) return null;
       final owner = await _command('claimDeepseekMotion', null);
+      if (owner == 'frozen') return null;
       if (owner is Map) return owner;
       if (i < 59) await Future<void>.delayed(const Duration(milliseconds: 250));
     }
@@ -176,7 +177,7 @@ class DeepseekChatMotion {
       _fingerprint = spoken.isEmpty ? '' : SpokenTextIndex.fingerprint(spoken);
       if (spoken.isNotEmpty) _timer = Timer.periodic(pollInterval,
           (_) => unawaited(_poll(token, owner)));
-      final raw = await _command('parameters', null);
+      final raw = await _command('parameters', {'_motion_owner': owner});
       if (!_current(token, owner)) return;
       if (raw is! String) { _timer?.cancel(); _timer = null; return; }
       _parameters = (jsonDecode(raw) as Map).cast<String, dynamic>();
@@ -222,14 +223,14 @@ class DeepseekChatMotion {
       if (ours && lease != _observedLease) {
         _observedLease = lease; _lastHead = -1; _spokenEmotion = _baseEmotion;
       }
-      if (ours && state['phase'] == 'playing' &&
-          state['spoken_fingerprint'] == _fingerprint) _audioSeen = true;
       final head = (state['playhead'] as num?)?.toInt() ?? -1;
       if (head != _lastHead) { _lastHead = head; _lastAdvance = _clock.elapsedMilliseconds; }
       final playing = ours && state['phase'] == 'playing' && state['playing'] == true &&
           state['audible'] == true && state['spoken_language'] == 'zh' &&
           state['spoken_fingerprint'] == _fingerprint &&
           _clock.elapsedMilliseconds - _lastAdvance < 650;
+      // A silent audio track must not suppress a late visual opening.
+      if (playing) _audioSeen = true;
       final position = state['spoken_position'];
       if (!playing || position is! num || _speech.isEmpty) {
         await _releaseSpeech(owner);
