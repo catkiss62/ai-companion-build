@@ -48,28 +48,72 @@ abstract final class CreativeOccasion {
       final key = _key(day);
       return festivalDates[key]?.contains(occasion) == true ? key : null;
     }
-    // Check only quotes already verified against direct chat, never a web
-    // page, the generated brief or a model-supplied timestamp.
     for (final item in chatEvidence) {
-      if (occasion != '约定' && !item.quote.contains(occasion)) continue;
-      for (final m in _date.allMatches(item.quote)) {
-        if ((m[1] == null || int.parse(m[1]!) == day.year) &&
-            int.parse(m[2]!) == day.month &&
-            int.parse(m[3]!) == day.day) {
-          return _key(day);
-        }
-      }
       final at = DateTime.fromMillisecondsSinceEpoch(item.at);
-      for (final (offset, word) in ['今天', '明天', '后天'].indexed) {
-        if (item.quote.contains(word) &&
-            day == DateTime(at.year, at.month, at.day + offset))
-          return _key(day);
+      for (final clause in quotedClauses(item.quote, item.quote)) {
+        for (final m in _date.allMatches(clause)) {
+          final before = clause.substring(0, m.start).trim();
+          final after = clause.substring(m.end).trim();
+          if (!_belongsToPartner(occasion, before, after)) continue;
+          final relative = m[4];
+          if (relative != null) {
+            final offset = ['今天', '明天', '后天'].indexOf(relative);
+            if (day == DateTime(at.year, at.month, at.day + offset)) {
+              return _key(day);
+            }
+          } else if ((m[1] == null || int.parse(m[1]!) == day.year) &&
+              int.parse(m[2]!) == day.month &&
+              int.parse(m[3]!) == day.day) {
+            return _key(day);
+          }
+        }
       }
     }
     return null;
   }
 
-  static final _date = RegExp(
-    r'(?<!\d)(?:(\d{4})[年./-])?(\d{1,2})[月./-](\d{1,2})(?!\d)',
+  // Never let a model excerpt remove a denial, a speaker or a question mark.
+  // Uncertain dates only lose the optional scheduling metadata.
+  static Iterable<String> quotedClauses(String text, String quote) sync* {
+    if (_withdrawn.hasMatch(text)) return;
+    var reported = false;
+    for (final part in text.split(_separator)) {
+      final clause = part.trim();
+      if (!reported && clause.isNotEmpty && quote.contains(clause) &&
+          !_uncertain.hasMatch(clause)) yield clause;
+      reported = _reported.hasMatch(clause);
+    }
+  }
+
+  static final _separator = RegExp(r'[，,。！!；;\n]');
+  static final _uncertain = RegExp(
+    r'[?？“”「」『』"]|假如|假设|如果|例如|比如|可能是|也许|好像是|'
+    r'不是|并非|不在|取消|作废|说错|记错|弄错|改期|不算|吗|是不是',
   );
+  static final _reported = RegExp(r'(?:说|写|问|告诉我|假设|如果|比如)[：:]?$');
+  static final _withdrawn = RegExp(
+    r'别送|不要送|不用送|(?:日子|日期|生日|约定).{0,5}(?:记错|弄错|说错|取消|作废)|'
+    r'(?:^|[，,。；;])(?:我)?(?:说错了|记错了|弄错了|改期了|取消了|算了|不对|不算数)',
+  );
+  static final _date = RegExp(
+    r'(?<!\d)(?:(\d{4})[年./-])?(\d{1,2})[月./-](\d{1,2})(?!\d)[日号]?|'
+    r'(?<!大)(今天|明天|后天)',
+  );
+  static const _birthday = r'我(?:自己)?的?生日';
+  static const _anniversary = r'(?:我们(?:俩|两个)?|咱们|咱俩|我和你|你和我)的?(?:相识|恋爱|结婚|在一起)?(?:周年)?纪念日';
+  static final _owners = {
+    '生日': RegExp('^$_birthday(?:就|定)?(?:是|在|是定在|[：:])?\$'),
+    '纪念日': RegExp('^$_anniversary(?:就|定)?(?:是|在|[：:])?\$'),
+    '约定': RegExp(r'^(?:那就|我们(?:俩)?|咱们|咱俩|我和你|你和我)?(?:就)?(?:约好|约定|说好|约在)(?:了)?(?:在|是)?$'),
+  };
+  static final _subjects = {
+    '生日': RegExp('^(?:(?:就)?是$_birthday|我过生日|我生日)'),
+    '纪念日': RegExp('^(?:就)?是$_anniversary'),
+    '约定': RegExp(r'^(?:是)?(?:我们|咱俩|咱们|你和我|我和你)约(?:定|好)的日子'),
+  };
+
+  static bool _belongsToPartner(String occasion, String before, String after) {
+    return _owners[occasion]!.hasMatch(before) ||
+        (before.isEmpty && _subjects[occasion]!.hasMatch(after));
+  }
 }

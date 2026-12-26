@@ -121,7 +121,10 @@ class OperationalClaimGroundingGuard {
     }
     return false;
   }
+  static final RegExp _namedGame = RegExp(r'《[^》\n]{1,120}》');
   static final RegExp _cedarPlayClaim = RegExp(
+    r'(?:(?:玩了|玩过|打了|开了)(?:一局|一把|一次)?(?:《|[两二三四五六七八九十多几0-9]+[局把]))|'
+    r'(?:(?:《[^》]{1,120}》|这局|这一局|游戏).{0,12}(?:玩过|玩了|获胜|胜利了|赢了|输了|通关了|平局|得分|拿了\d+分))|'
     r'((刚刚|刚才|已经|真的|确实)?(玩了|玩过|开了一局|打了一局|完成了).{0,18}(游戏|一局|关卡))|'
     r'((刚在|刚从).{0,12}(钓鱼|下矿|采矿|旅行|探索|决斗|对弈|种植|花园|游戏))|'
     r'((钓了|甩了|抛了).{0,10}(竿|条|鱼))|'
@@ -287,7 +290,12 @@ class OperationalClaimGroundingGuard {
     }
     final sentences = _sentences(text);
     for (final sentence in sentences) {
-      if (_metaOrNegated.hasMatch(sentence)) continue;
+      final cedarPlayClaim = _cedarPlayClaim.hasMatch(sentence);
+      // A title can itself contain 没有/别. Only the framing can negate play.
+      final framing = cedarPlayClaim
+          ? sentence.replaceAll(_namedGame, '作品').replaceAll('别的游戏', '另一款游戏')
+          : sentence;
+      if (_metaOrNegated.hasMatch(framing)) continue;
 
       if (_publicWebJourney.hasMatch(sentence) &&
           !hasPublicWebOutcome) {
@@ -318,7 +326,6 @@ class OperationalClaimGroundingGuard {
         );
       }
 
-      final cedarPlayClaim = _cedarPlayClaim.hasMatch(sentence);
       if (cedarPlayClaim &&
           _cedarImmediateTimeAnchor.hasMatch(sentence) &&
           !cedarEvidenceIsRecent &&
@@ -333,7 +340,7 @@ class OperationalClaimGroundingGuard {
           !cedarOutcomeAvailable &&
           cedarOutcomeAt == null &&
           !hasCurrentCedarOutcome &&
-          !creativePlayEvidence.supports(sentence)) {
+          !creativePlayEvidence.supports(sentence, now: now)) {
         return const OperationalClaimGroundingResult(
           allowed: false,
           reason: 'ungrounded_cedar_toy_play',
@@ -450,12 +457,32 @@ class OperationalClaimGroundingGuard {
         .trim();
   }
 
-  static List<String> _sentences(String value) => value
-      .replaceAll(RegExp(r'<emotion>.*?</emotion>', caseSensitive: false), ' ')
-      .split(RegExp(r'(?<=[。！？!?；;，,\n])'))
-      .map((part) => part.replaceAll(RegExp(r'\s+'), ' ').trim())
-      .where((part) => part.isNotEmpty)
-      .toList(growable: false);
+  static final _gamePrefix = RegExp(r'^(?:刚刚|刚才|昨晚|昨天|今天|《[^》]{1,120}》)[，,]$');
+  static final _gameResult = RegExp(
+    r'^(?:我(?:们)?|结果|最后|还|又|也|居然|竟然|这一局|这局|总共|一共)*'
+    r'(?:赢了|输了|平局|通关了|获胜|拿了\d+分|得了\d+分|得分|拿到奖励)',
+  );
+
+  static List<String> _sentences(String value) {
+    final parts = value
+        .replaceAll(RegExp(r'<emotion>.*?</emotion>', caseSensitive: false), ' ')
+        .split(RegExp(r'(?<=[。！？!?；;，,\n])'))
+        .map((part) => part.replaceAll(RegExp(r'\s+'), ' ').trim())
+        .where((part) => part.isNotEmpty);
+    final output = <String>[];
+    for (final part in parts) {
+      // Do not let comma splitting discard the title, time or asserted result
+      // of a game. Evaluation and sentence removal must use the same units.
+      if (output.isNotEmpty && (output.last.endsWith('，') || output.last.endsWith(',')) &&
+          ((_gamePrefix.hasMatch(output.last) && _cedarPlayClaim.hasMatch(output.last + part)) ||
+           (_gameResult.hasMatch(part) && _cedarPlayClaim.hasMatch(output.last)))) {
+        output.last += part;
+      } else {
+        output.add(part);
+      }
+    }
+    return output;
+  }
 
   static List<String> _gameStateClauses(String value) => value
       .replaceAll(RegExp(r'<emotion>.*?</emotion>', caseSensitive: false), ' ')

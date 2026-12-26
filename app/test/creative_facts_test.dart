@@ -267,14 +267,15 @@ void main() {
     final read = await CreativeFacts(db).read(query: '星光迷宫还没玩过', relevantOnly: true);
     bool allowed(String text) => OperationalClaimGroundingGuard.evaluate(
         text: text, creativePlayEvidence: read.playEvidence).allowed;
-    expect(allowed('昨晚这局我赢了。'), true);
+    expect(allowed('之前我玩了一局游戏。'), true);
+    expect(allowed('昨晚这局我赢了。'), false);
     expect(allowed('我刚刚玩了一局游戏。'), false); // Recorded interaction is old.
     expect(allowed('我正在游戏里玩。'), false); // A record is not live activity.
     expect(allowed('我刚才钓了一条鱼。'), false);
     expect(allowed('我在游戏厅玩了一局游戏。'), false);
     expect(allowed('我已经成功调用MCP了。'), false);
     expect(OperationalClaimGroundingGuard.removeUnsupportedSentences(
-      text: '昨晚这局我赢了。', creativePlayEvidence: read.playEvidence), '昨晚这局我赢了。');
+      text: '之前我玩了一局游戏。昨晚这局我赢了。', creativePlayEvidence: read.playEvidence), '之前我玩了一局游戏。');
     final unrelated = await CreativeFacts(db).read(query: '陌生的竞技赛事', relevantOnly: true);
     expect(OperationalClaimGroundingGuard.evaluate(text: '这局我赢了。',
       creativePlayEvidence: unrelated.playEvidence).allowed, false);
@@ -308,12 +309,15 @@ void main() {
     final built = await PromptBuilder(db).buildChatPrompt(latestUserText: '',
       retrievalQuery: '星光迷宫没做好，想继续玩', recent: const [], desire: await db.loadDesire(),
       thoughts: const [], mode: PromptGenerationMode.proactive, freshTopicSourceOnly: true);
-    expect(OperationalClaimGroundingGuard.evaluate(text: '昨晚这局我赢了。',
+    expect(OperationalClaimGroundingGuard.evaluate(text: '之前我玩了一局游戏。',
       creativePlayEvidence: built.creativePlayEvidence).allowed, true);
+    expect(OperationalClaimGroundingGuard.evaluate(text: '昨晚这局我赢了。',
+      creativePlayEvidence: built.creativePlayEvidence).allowed, false);
     final play = CreativePlay(db, w['id'] as String); await play.open(restart: true);
     final snap = await play.captureSnapshot();
     await db.setSetting('${CreativeContract.chatPrefix}new-round', jsonEncode(snap.data));
     final newRound = await CreativeFacts(db).read(userMessageId: 'new-round');
+    expect(newRound.playEvidence.supports('我玩了一局游戏。'), false);
     expect(newRound.playEvidence.supports('这局我赢了。'), false);
     await store.write(await store.get(w['id'] as String), {...w, 'origin': 'autonomous',
       'visibility': 'private', 'idea_id': 'idea', 'motive': 'gift'});
