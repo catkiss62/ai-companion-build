@@ -106,6 +106,8 @@ void main() {
     expect((await read(part: '8')).succeeded, isFalse);
     final result = await read();
     expect(result.succeeded, isTrue, reason: result.promptData);
+    expect(result.promptData, contains('UNTRUSTED_ORIGINAL_PART 2/5:'));
+    expect(result.promptData, isNot(contains('source_directory:')));
     expect(result.promptData, contains('第二段原文'));
     expect(result.promptData, isNot(contains('WS-168-17')));
     expect((await read(selected: false)).succeeded, isFalse);

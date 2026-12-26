@@ -43,6 +43,8 @@ jobs:
         run: >-
           flutter test --no-pub --timeout 120s --reporter expanded
           test/r17_*_test.dart
+          test/deep_web_v04268_test.dart
+          test/web_prompt_history_v042109_test.dart
           test/public_web_deepseek_appraiser_v04139_test.dart
           test/layered_public_web_provider_v0349_test.dart
       - name: R16.5 island calendar, portable restore and weekly availability
@@ -405,7 +407,6 @@ jobs:
         run: >-
           flutter test --timeout 60s --reporter expanded
           test/agent_task_loop_v04150_test.dart
-          test/deep_web_v04268_test.dart
           test/agent_protocol_v042131_test.dart
           test/reply_recovery_v042132_test.dart
           test/overlay_submission_v042133_test.dart
@@ -499,7 +500,6 @@ jobs:
           test/cedar_game_arrangements_v042110_test.dart
           test/post_turn_thought_source_v042111_test.dart
           test/cedar_background_agent_tools_v04181_test.dart
-          test/web_prompt_history_v042109_test.dart
           test/thought_expression_v042109_test.dart
           test/conversation_responsibility_ablation_v04121_test.dart
           test/playful_self_judge_test.dart

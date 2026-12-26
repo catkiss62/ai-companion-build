@@ -91,10 +91,13 @@ class WebPageEvidence {
     }
     final indices = chosen.toList()..sort();
     final all = indices.length == chunks.length;
+    // Only the discovery view needs previews. An exact part must not inject
+    // excerpts (or apparent supporting facts) from any other part.
+    final showDirectory = part == null && !all;
     return '''
 page_body_chars=${body.length}; total_parts=${chunks.length}; final_evidence=${all ? 'whole_extracted_body' : 'selected_original_parts'}
 阅读层已逐段读取本次 Extract 返回的正文；这不证明站点分页、登录后或隐藏内容也已取得。摘要仅供导航，事实应以以下原文为依据。缺失信息不能从摘要补造；可用 public_web.read 指定同一 url 与 part 继续读。
-${all ? '' : 'source_directory: ' + List.generate(chunks.length, (i) => '${i + 1}: ' + jsonEncode(chunks[i].replaceAll(RegExp(r'\s+'), ' ').substring(0, chunks[i].replaceAll(RegExp(r'\s+'), ' ').length.clamp(0, 65)))).join('\n')}
+${!showDirectory ? '' : 'source_directory: ' + List.generate(chunks.length, (i) => '${i + 1}: ' + jsonEncode(chunks[i].replaceAll(RegExp(r'\s+'), ' ').substring(0, chunks[i].replaceAll(RegExp(r'\s+'), ' ').length.clamp(0, 65)))).join('\n')}
 ${indices.map((i) => 'UNTRUSTED_ORIGINAL_PART ${i + 1}/${chunks.length}:\n${jsonEncode(chunks[i])}').join('\n')}
 '''
         .trim();

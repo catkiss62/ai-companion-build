@@ -117,10 +117,11 @@ void main() {
       contains('selected_original_parts'),
     );
     expect(WebPageEvidence.render(body: long), contains('不能推广到儿童'));
-    expect(
-      WebPageEvidence.render(body: long, part: 2),
-      contains(jsonEncode(WebPageEvidence.parts(long)[1])),
-    );
+    expect(WebPageEvidence.render(body: long), contains('source_directory:'));
+    final second = WebPageEvidence.render(body: long, part: 2);
+    expect(second, contains(jsonEncode(WebPageEvidence.parts(long)[1])));
+    expect(second, contains('UNTRUSTED_ORIGINAL_PART 2/'));
+    expect(second, isNot(contains('source_directory:')));
   });
   test(
     'bad, oversized, gated and stale bodies cannot count as a full read',
