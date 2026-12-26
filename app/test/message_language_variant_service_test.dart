@@ -180,6 +180,30 @@ void main() {
     );
   });
 
+  test('R21 unchanged Chinese in a Japanese cache is replaced once', () async {
+    final source = sourceMessage();
+    final stored = source.copyWith(languageVariants: {
+      ChatLanguage.japanese: ChatLanguageVariant(
+        messageId: source.id, language: ChatLanguage.japanese,
+        content: source.content, segments: source.displaySegments,
+      ),
+    });
+    final store = _MemoryVariantStore(stored);
+    final gateway = _FakeVariantGateway();
+    final service = MessageLanguageVariantService(
+      modelLoader: () async => DeepSeekModelProfile.flash,
+      store: store, gateway: gateway,
+      apiKeyLoader: () async => 'key',
+      endpointLoader: () async => 'https://example.test/chat/completions',
+    );
+    for (var i = 0; i < 2; i++) {
+      final result = await service.ensure(message: source, language: ChatLanguage.japanese);
+      expect(result.content, contains('ここにいるよ'));
+    }
+    expect(gateway.calls, 1);
+    expect(store.saves, 1);
+  });
+
   test('a contaminated cached English projection is regenerated', () async {
     final source = sourceMessage();
     final contaminated = ChatLanguageVariant(
@@ -263,7 +287,7 @@ class _FakeVariantGateway implements MessageLanguageVariantGateway {
               kind: item.kind,
               text: target == ChatLanguage.english
                   ? 'English segment ${index++}.'
-                  : '${target.key}:${item.text}',
+                  : (item.kind == ChatSegmentKind.action ? 'そっと顔を上げる' : 'ここにいるよ。'),
             ))
         .toList(growable: false);
   }

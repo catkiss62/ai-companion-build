@@ -175,7 +175,7 @@ class _FakeGateway implements MessageLanguageVariantGateway {
             kind: segment.kind,
             text: target == ChatLanguage.english
                 ? 'English segment ${index++}.'
-                : '${target.key}:${segment.text}',
+                : (segment.kind == ChatSegmentKind.action ? 'そっと顔を上げる' : 'ここにいるよ。'),
           ),
         )
         .toList(growable: false);

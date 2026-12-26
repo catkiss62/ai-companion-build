@@ -157,8 +157,8 @@ class MessageLanguageVariantDecoder {
   static final _kana = RegExp(r'[ぁ-ゖァ-ヺｦ-ﾟ]');
   static final _han = RegExp(r'[\u3400-\u9fff]');
   static final _otherScript = RegExp(r'[\u0400-\u052f\u0600-\u06ff\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]');
-  static final _latinSentence = RegExp(r"[a-zA-Z]{2,}(?:[\s,.'’!?-]+[a-zA-Z]+){2,}");
-  static final _chineseProse = RegExp(r'我们|你们|他们|她们|这个|那个|怎么|什么|还没|已经|说了|这里|那里|知道了|我在|的是|[吗呢吧啦着过这说么让给还听谁没为]$');
+  static final _latinSentence = RegExp(r"[a-zA-Z]+(?:[\s,.'’!?-]+[a-zA-Z]+){2,}");
+  static final _chineseProse = RegExp(r'我们|你们|他们|她们|这个|那个|怎么|什么|还没|已经|说了|这里|那里|知道了|我在|的是|谢谢|你好|再见|今天要|我喜欢|[吗呢吧啦着过这说么让给还听谁没为]$');
 
   static bool isPlausibleText(String text, ChatLanguage target) {
     if (text.trim().isEmpty) return false;
