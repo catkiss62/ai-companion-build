@@ -91,9 +91,33 @@ class WorkHostActions {
   static String _maskTitles(String text) =>
       text.replaceAllMapped(_quoted, (m) => 'Ｘ' * m[0]!.length);
 
-  static Iterable<String> _instructionParts(String text) sync* {
+  // Only an explicit creation command can introduce opaque reminder text.
+  // Keep the time and request visible to the usual authorization checks.
+  static final _creationHead = RegExp(
+    r'提醒我|叫醒我|(?:设(?:置)?|添加|创建|安排)(?:一个|一条|个)?(?:提醒|闹钟)\s*[:：]',
+  );
+  static final _otherCommand = RegExp(
+    r'取消|撤销|删除|关闭|修改|调整|推迟|提前|保留|朗读|念给我|读给我|响铃|响一声|响一下|播放'
+    r'|如果|假设|例如|比如|举例|能否|可否|是不是|不要|别(?!忘)|不(?:用|要|必|再|想|能|需要)|无需|禁止',
+  );
+  static final _qualifiesRequest = RegExp(
+    r'[?？]|吗\s*$|(?:的提醒|的闹钟|这条|那条).{0,5}(?:取消|撤销|删除|关掉|改到|改成|改为|提前|推迟|不要了|算了)'
+    r'|(?:不要|不用|别|不必|无需)(?:再)?(?:提醒我|设置提醒)|(?:提醒|闹钟)(?:就)?(?:算了|不要了|不用了)',
+  );
+
+  static int? _reminderTextStart(String visible) {
+    final head = _creationHead.firstMatch(visible);
+    if (head == null ||
+        _otherCommand.hasMatch(visible.substring(0, head.start)) ||
+        _qualifiesRequest.hasMatch(visible.substring(head.end))) {
+      return null;
+    }
+    return head.end;
+  }
+
+  static Iterable<String> _instructionParts(String text, {RegExp? split}) sync* {
     var start = 0;
-    for (final delimiter in _clauses.allMatches(_maskTitles(text))) {
+    for (final delimiter in (split ?? _clauses).allMatches(_maskTitles(text))) {
       yield text.substring(start, delimiter.start);
       start = delimiter.end;
     }
@@ -126,7 +150,9 @@ class WorkHostActions {
     final instruction = goal
         .replaceAll(RegExp(r'「[^」]*」|“[^”]*”|"[^"]*"|《[^》]*》'), 'Ｘ')
         .replaceAll(RegExp(r'(?:别|不要)忘(?:了|记)?'), '记得');
-    for (final part in instruction.split(_clauses)) {
+    for (final clause in instruction.split(_clauses)) {
+      final start = _reminderTextStart(clause);
+      final part = start == null ? clause : clause.substring(0, start);
       final withdrawals = _audioWithdrawal.allMatches(part);
       for (final match in withdrawals) {
         final action = (match[1] ?? match[2]!).startsWith('响') ? 'ring' : 'speak';
@@ -148,7 +174,7 @@ class WorkHostActions {
         r'网页|按钮|代码|示例|文档|教程|HTML|html|模拟|演示|测试题|看看|查一下|查查|查找|查询|查看|列出|总结|整理|分析|能否实现|功能介绍',
       ).hasMatch(part))
         continue;
-      if (RegExp(r'怎么|如何|是否|能不能|为什么|支持|哪些|解释|讨论|只查|[?？]').hasMatch(part))
+      if (RegExp(r'怎么|如何|是否|能不能|为什么|支持|哪些|解释|讨论|只查|比如|例如|举例|假设|如果|能否|可否|是不是|[?？]|吗\s*$').hasMatch(part))
         continue;
       if (RegExp(
         r'(取消|撤销|删除|关闭).{0,12}(提醒|闹钟)|(提醒|闹钟).{0,10}(取消|删除|关掉)',
@@ -279,8 +305,9 @@ class WorkHostActions {
       ? (receipt['items'] as List).cast<Map>().toList()
       : [receipt];
 
-  List<String> get _creationClauses => goal
-      .split(RegExp(r'[，,。；;！!\n]|以及|并且'))
+  List<String> get _creationClauses => _instructionParts(
+        goal, split: RegExp(r'[，,。；;！!\n]|以及|并且'),
+      )
       .where(
         (part) =>
             requested(part).contains('remind') ||
@@ -318,6 +345,16 @@ class WorkHostActions {
           .replaceFirst(RegExp(r'^(?:但|不过|然后|再|请|算了)[，, ]*'), '');
       // Mask quotation contents while locating verbs; keep offsets for exact titles.
       final visible = _maskTitles(clause);
+      final start = _reminderTextStart(visible);
+      if (start != null && _positiveActions(clause).contains('remind')) {
+        if (action == 'remind') {
+          final title = clause.substring(start).trim().replaceFirst(RegExp(r'^[:：]\s*'), '');
+          final names = _names(title, {title}).single;
+          excluded.removeAll(names);
+          targets.add(names);
+        }
+        continue;
+      }
       final neg = _withdrawal.firstMatch(visible);
       final keep = RegExp(r'^(?:请)?保留').firstMatch(visible);
       final negative = neg != null || keep != null;
@@ -465,7 +502,10 @@ class WorkHostActions {
     final declared = action == 'remind'
         ? RegExp(
             r'([1-9]\d?|[一二两三四五六七八九十])(?:个|条|项)(?:不同的)?提醒',
-          ).firstMatch(goal)?.group(1)
+          ).firstMatch(_instructionParts(goal).map((raw) {
+            final visible = _maskTitles(raw);
+            return visible.substring(0, _reminderTextStart(visible));
+          }).join('，'))?.group(1)
         : null;
     final explicitCount = declared == null
         ? null
@@ -577,18 +617,28 @@ class WorkHostActions {
                             .length)) {
           throw const FormatException('请逐条使用原任务中的提醒标题与时间');
         }
-        entry = {
-          ...CalendarReminder(
-            id: id,
-            title: title,
-            year: date.year,
-            month: date.month,
-            day: date.day,
-            hour: date.hour,
-            minute: date.minute,
-            yearly: false,
-          ).toJson(),
-        };
+        // A time edit must not enable a paused alarm or reset its recurrence.
+        // Merge into the original record so legacy and future fields survive.
+        entry = index >= 0
+            ? <String, Object?>{
+                ...Map<String, Object?>.from(entries[index] as Map),
+                'title': title,
+                'year': date.year,
+                'month': date.month,
+                'day': date.day,
+                'hour': date.hour,
+                'minute': date.minute,
+              }
+            : CalendarReminder(
+                id: id,
+                title: title,
+                year: date.year,
+                month: date.month,
+                day: date.day,
+                hour: date.hour,
+                minute: date.minute,
+                yearly: false,
+              ).toJson();
         if (index < 0) {
           entries.add(entry);
         } else {
@@ -616,6 +666,11 @@ class WorkHostActions {
       'action': action,
       'id': id,
       if (entry != null) 'title': entry['title'],
+      if (entry != null && action == 'reschedule') ...{
+        'enabled': entry['enabled'] != false,
+        'repeat': entry['repeat'] ?? (entry['yearly'] == true ? 'yearly' : 'once'),
+        if (entry['weekdays'] != null) 'weekdays': entry['weekdays'],
+      },
       'display': '${labels[action]}已核实',
       'reused': receipt != null,
     };
