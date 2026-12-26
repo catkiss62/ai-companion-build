@@ -156,6 +156,55 @@ void main() {
     },
   );
 
+  testWidgets('暂停和播完停止轮询，迟到的位置回包不能恢复已暂停的播放器', (tester) async {
+    const channel = MethodChannel('ai_companion/singing_playback');
+    final latePoll = Completer<Map<String, dynamic>>();
+    final commands = <String>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      commands.add(call.method);
+      if (call.method == 'close') return null;
+      if (call.method == 'state' && !latePoll.isCompleted) return latePoll.future;
+      return {
+        'playing': call.method == 'open' || call.method == 'play',
+        'position': call.method == 'state' ? 12000 : 500,
+        'duration': 12000,
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => playSingingRecord(context, '播放计时', '/song.wav'),
+            child: const Text('听歌'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('听歌'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(commands, ['open', 'state']);
+    await tester.tap(find.byTooltip('暂停'));
+    await tester.pump();
+    latePoll.complete({'playing': true, 'duration': 12000, 'position': 800});
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 10));
+    expect(commands, ['open', 'state', 'pause']);
+    await tester.tap(find.byTooltip('播放'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(seconds: 10));
+    expect(commands, ['open', 'state', 'pause', 'play', 'state']);
+    expect(find.byTooltip('播放'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(commands.last, 'close');
+  });
+
   testWidgets('a saved song plays inside the app and releases its own player', (
     tester,
   ) async {

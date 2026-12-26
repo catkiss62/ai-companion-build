@@ -28,6 +28,7 @@ export 'singing_models.dart';
 
 part 'singing_catalog.dart';
 part 'song_backup.dart';
+part 'song_library.dart';
 
 class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   SingingService({
@@ -47,6 +48,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   static final instance = SingingService();
   final SongCloudStore Function(String) _cloudStore;
   late final cloud = SongBackup._(this);
+  late final library = SongLibrary._(this);
   static const _channel = MethodChannel('com.aicompanion.localfirst/singing');
   static const _prefix = 'singing_record_v1:';
   static const _linkPrefix = 'singing_link_v1:';
@@ -188,6 +190,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     if (_closed || _scope == scope) return;
     _epoch++;
     cloud._cancel();
+    library._cancel();
     _scope = scope;
     _jobs.clear();
     _links.clear();
@@ -392,6 +395,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     if (epoch == _epoch && !_closed) {
       notifyListeners();
       cloud._schedule();
+      library._schedule();
     }
   }
 
@@ -499,9 +503,10 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     return false;
   }
 
-  void _refreshRecording(SingingJob job) {
+  void _refreshRecording(SingingJob job, {bool syncLibrary = true}) {
     _jobs[job.id] = job;
     notifyListeners();
+    if (syncLibrary) library._schedule();
   }
 
   Future<void> _beginModelOperation() async {
@@ -759,10 +764,16 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     final fence = await _captureOwner();
     if (fence == null) throw StateError(_devicePaused);
+    // A pitch edit can return here after a download or segment question.
+    // Confirmation does not authorize replacing the original voice pack.
+    if (job.isPitchEdit && job.status == 'queued' &&
+        (job.modelIdentity.isEmpty || _pack?.identity != job.modelIdentity)) {
+      throw StateError('请先恢复这条录音的原音色');
+    }
     job = job.update(
       executionIdentity: _identity(fence),
-      modelIdentity: _pack?.identity ?? '',
-      modelName: _pack?.name ?? '',
+      modelIdentity: job.isPitchEdit ? job.modelIdentity : _pack?.identity ?? '',
+      modelName: job.isPitchEdit ? job.modelName : _pack?.name ?? '',
     );
     if (job.status == 'queued') {
       if (_modelBusy) {
@@ -832,7 +843,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         selectedTitle: pinned ? job.selectedTitle : '',
         selectedArtist: pinned ? job.selectedArtist : '',
         selectedLink: pinned ? job.selectedLink : '',
-        allowMuxed: pinned && job.allowMuxed,
+        allowMuxed: sameSource && job.allowMuxed,
         segmentStartMs: !pinned && job.segmentMode == 'chorus'
             ? 0
             : job.segmentStartMs,
@@ -1004,10 +1015,11 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
           id: SingingJob.idForRequest(requestId), requestId: requestId,
           scope: _scope, attempt: const Uuid().v4(), createdAt: DateTime.now().millisecondsSinceEpoch,
           title: job.title, recordingTitle: name, artist: artist,
+          modelIdentity: job.modelIdentity, modelName: job.modelName,
           requestedArtist: job.requestedArtist, selectedArtist: job.selectedArtist,
           selectedTitle: job.sourceTitle.isEmpty ? job.selectedTitle : job.sourceTitle,
           sourceTitle: job.sourceTitle, sourceLink: job.sourceLink, selectedLink: job.pageUrl,
-          pageUrl: job.pageUrl, allowMuxed: job.allowMuxed, forceNew: true,
+          pageUrl: job.pageUrl, forceNew: true,
           aCappella: job.aCappella, segmentMode: job.segmentMode,
           segmentStartMs: job.segmentStartMs, segmentEndMs: job.segmentEndMs,
           pitchMode: pitch == 0 ? 'original' : 'shift:$pitch',
@@ -1358,6 +1370,8 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
               ? job.selectedLink
               : job.sourceLink,
           allowMuxed: job.allowMuxed,
+          preferChorus: !job.isPitchEdit && job.segmentMode == 'chorus' &&
+              job.pageUrl.isEmpty && job.selectedLink.isEmpty && job.sourceLink.isEmpty,
           directory: work,
           isCancelled: () => !_owned(job),
         );
@@ -1507,7 +1521,10 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         ),
       );
       if (!kept) await _discard(out);
-      if (kept) cloud._schedule();
+      if (kept) {
+        cloud._schedule();
+        library._schedule();
+      }
     } catch (e) {
       try {
         if (e is PlatformException &&
@@ -1591,6 +1608,7 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   void dispose() {
     _closed = true;
     cloud.dispose();
+    library.dispose();
     _expireCache?.cancel();
     if (_restores != null) WidgetsBinding.instance.removeObserver(this);
     _restores?.cancel();

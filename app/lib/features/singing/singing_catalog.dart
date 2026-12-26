@@ -99,13 +99,19 @@ extension SingingConfirmation on SingingService {
         if (options.length == 1 && yes) {
           selection = options.first;
         } else {
-          final ordinal = RegExp(
-            r'^(?:就|选)?第?([一二两三四1234])(?:个|首|版)?$',
-          ).firstMatch(answer)?.group(1);
-          const numbers = {'一': 1, '二': 2, '两': 2, '三': 3, '四': 4};
-          final index = int.tryParse(ordinal ?? '') ?? numbers[ordinal];
-          if (index != null && index <= options.length) {
-            selection = options[index - 1];
+          final index = SongTitleMatch.menuIndex(answer, options.length);
+          if (index != null) {
+            if (index < 0 || index >= options.length) return null;
+            selection = options[index];
+          } else {
+            final rows = SingingChatRecords.numberedChoices(pending).split('\n');
+            if (rows.length == options.length) {
+              final named = [
+                for (var i = 0; i < rows.length; i++)
+                  if (SongTitleMatch.menuLabel(text, rows[i])) options[i],
+              ];
+              if (named.length == 1) selection = named.single;
+            }
           }
           if (selection == null) {
             final named = options
@@ -113,7 +119,12 @@ extension SingingConfirmation on SingingService {
                 .where(
                   (song) =>
                       answer == song.artist.toLowerCase() ||
-                      SongTitleMatch.exact(answer, song.displayTitle),
+                      SongTitleMatch.catalog(
+                        text,
+                        song.catalogTitles,
+                        artist: song.artist,
+                        original: song.requestedArtist,
+                      ),
                 )
                 .toList();
             if (named.length == 1) selection = named.single;
@@ -276,7 +287,13 @@ extension _SingingCatalog on SingingService {
         target = exact;
       } else {
         final names = song.catalogTitles;
-        if (names.any((name) => SongTitleMatch.exact(incoming.title, name))) {
+        if (SongTitleMatch.catalog(
+          incoming.title,
+          names,
+          artist: song.artist,
+          original: song.requestedArtist,
+          requestedArtist: incoming.requestedArtist,
+        )) {
           target = exact;
         } else if (request.replayOnly &&
             names.any((name) => SongTitleMatch.near(incoming.title, name))) {
@@ -353,13 +370,53 @@ extension _SingingCatalog on SingingService {
         guard: approvalGuard,
       );
     }
+    // Repeated App turns share a render, not a new ticket or a fresh take.
+    // The original job alone owns its worker, consent and eventual delivery.
+    if (!request.forceNew && !SingingJob.isGroupApproval(incoming.requestId) &&
+        !incoming.isPitchEdit && !_modelBusy && modelIdentity.isNotEmpty) {
+      for (final song in jobs) {
+        if (_samePendingSong(song, incoming)) {
+          return _linkRecording(
+            song,
+            incoming.requestId,
+            pendingRequest: incoming,
+            guard: approvalGuard,
+          );
+        }
+      }
+    }
     return null;
+  }
+
+  bool _samePendingSong(SingingJob song, SingingJob incoming) {
+    if (!song.active || song.scope != incoming.scope ||
+        song.modelIdentity != modelIdentity ||
+        !song.notifyChat || song.forceNew || song.isPitchEdit || song.replayOnly ||
+        SingingJob.isGroupApproval(song.requestId) ||
+        song.aCappella != incoming.aCappella ||
+        song.pitchMode != incoming.pitchMode ||
+        !song.matchesSegment(
+          incoming.segmentMode, incoming.segmentStartMs, incoming.segmentEndMs,
+        ) ||
+        song.sourceLink != incoming.sourceLink ||
+        SongTitleMatch.normalize(song.requestedArtist) !=
+            SongTitleMatch.normalize(incoming.requestedArtist)) {
+      return false;
+    }
+    if (song.sourceLink.isNotEmpty) {
+      // Different hand-written labels must not silently rename the first job.
+      return song.recordingTitle == incoming.recordingTitle;
+    }
+    // An explicitly confirmed replacement may no longer be the requested title.
+    return SongTitleMatch.exact(incoming.title,
+        song.selectedTitle.isEmpty ? song.title : song.selectedTitle);
   }
 
   Future<SingingJob> _linkRecording(
     SingingJob target,
     String requestId, {
     SingingJob? waiting,
+    SingingJob? pendingRequest,
     String recordingTitle = '',
     Future<bool> Function(DatabaseExecutor)? guard,
   }) async {
@@ -397,10 +454,15 @@ extension _SingingCatalog on SingingService {
           '${SingingService._prefix}${target.id}',
         );
         final current = SingingService._decode(raw, '');
-        if (current?.status != 'completed' ||
-            current?.attempt != target.attempt) {
+        if (current == null || current.attempt != target.attempt ||
+            current.id != target.id || current.scope != target.scope) {
           return false;
         }
+        if (pendingRequest != null) {
+          return waiting == null && recordingTitle.isEmpty &&
+              _samePendingSong(current, pendingRequest);
+        }
+        if (current.status != 'completed') return false;
         if (waiting != null) {
           await txn.update(
             'settings',

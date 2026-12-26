@@ -386,18 +386,24 @@ class _QqSongMenu {
     final text=QqMentionTargets.withoutLeadingMentions(outer).trim();
     if(hasMore && text=='下一页')return const QqSingingIntent(null,menu:true,menuAnswer:true);
     final key=SongTitleMatch.normalize(text);
-    if(key.isEmpty || text.contains('？') || text.contains('?'))return null;
-    // Title normalization would turn ordinary "+1" messages into "1".
-    final ordinal=RegExp(r'^第?([一二三四五六七八九十]|\d{1,3})(?:首|个|号)?[！!。]*$').firstMatch(text)?[1];
+    if(key.isEmpty || RegExp(r'^[+-]\s*\d+$').hasMatch(text))return null;
+    final ordinal=SongTitleMatch.menuIndex(text, shown.length);
     var matches=<SingingJob>[];
     var shorthand=false;
     if(ordinal!=null){
-      final n=int.tryParse(ordinal)??'一二三四五六七八九十'.indexOf(ordinal)+1;
-      if(n<1 || n>shown.length)return null;
-      matches=[shown[n-1]];
+      if(ordinal<0 || ordinal>=shown.length)return null;
+      matches=[shown[ordinal]];
     }else{
-      matches=shown.where((s)=>s.catalogTitles.any((t)=>SongTitleMatch.exact(text,t)) ||
-          s.versionTitle.replaceAll(' ','')==text.replaceAll(' ','')).toList();
+      matches=[
+        for (var i=0; i<labels.length; i++)
+          if (SongTitleMatch.menuLabel(text,labels[i])) shown[i],
+      ];
+      if (matches.isEmpty) {
+        if (text.contains('？') || text.contains('?')) return null;
+        matches=shown.where((s)=>SongTitleMatch.catalog(text,s.catalogTitles,
+            artist:s.artist,original:s.requestedArtist) ||
+            s.versionTitle.replaceAll(' ','')==text.replaceAll(' ','')).toList();
+      }
       if(matches.isEmpty && key.runes.length>=2){
         shorthand=true;
         matches=shown.where((s)=>SongTitleMatch.normalize(s.displayTitle).contains(key)).toList();

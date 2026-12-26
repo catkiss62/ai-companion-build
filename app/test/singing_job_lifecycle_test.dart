@@ -33,6 +33,7 @@ class _RecordingSource extends SongSource {
     String artist = '',
     String sourceLink = '',
     bool allowMuxed = false,
+    bool preferChorus = false,
     required Directory directory,
     required bool Function() isCancelled,
   }) async {
@@ -219,6 +220,57 @@ void main() {
       expect(source.requests, count);
     },
   );
+
+  test('变调重新下载合流须再确认，取消不授权重试，换包时拒绝续做', () async {
+    await service.importModel();
+    await commitTurn('original-muxed');
+    source.question = const SongSourceConfirmation(
+      '确认下载合流',
+      title: '原曲',
+      artist: '演唱者',
+      sourceLink: 'https://example.test/track/1',
+      allowMuxed: true,
+    );
+    final first = await service.enqueueFromChat('原曲', requestId: 'original-muxed');
+    await _wait(() => !service.busy);
+    expect(source.requests, 0);
+    await service.confirmCard(service.byId(first.id)!);
+    await _wait(() => !service.busy);
+    final original = service.byId(first.id)!;
+    expect(original.playable, isTrue, reason: original.error);
+    expect(source.requests, 1);
+    await service.editRecording(original, '原曲', '演唱者', 4);
+    await _wait(() => !service.busy);
+    final edit = service.jobs.singleWhere((job) => job.isPitchEdit);
+    expect(edit.status, 'awaiting_confirmation');
+    expect(edit.modelIdentity, original.modelIdentity);
+    expect(source.requests, 1);
+    await service.cancel(edit.id);
+    await expectLater(service.confirmCard(edit), throwsStateError);
+    await service.retry(edit.id);
+    await _wait(() => !service.busy);
+    final card = service.byId(edit.id)!;
+    expect(card.status, 'awaiting_confirmation');
+    expect(card.attempt, isNot(edit.attempt));
+    expect(source.requests, 1);
+    flowPayload = 'fixture:FLOW';
+    await service.importModel();
+    await expectLater(service.confirmCard(card), throwsStateError);
+    expect(service.byId(edit.id)?.status, 'awaiting_confirmation');
+    expect(service.byId(edit.id)?.modelIdentity, original.modelIdentity);
+    expect(source.requests, 1);
+    flowPayload = 'fixture:flow';
+    await service.importModel();
+    await service.confirmCard(card);
+    await _wait(() => !service.busy);
+    final result = service.byId(edit.id)!;
+    expect(result.playable, isTrue, reason: result.error);
+    expect(result.modelIdentity, original.modelIdentity);
+    expect(result.semitones, 4);
+    expect(source.requests, 2);
+    expect(source.selectedLink, original.pageUrl);
+    expect(source.acceptedMuxed, isTrue);
+  });
 
   test('变调按原音源另存一张卡，两版可独立播放和删除，不发送聊天回执', () async {
     await service.importModel();
@@ -1313,4 +1365,82 @@ void main() {
       expect(source.requests, 2);
     },
   );
+
+  test('重复点同一首在制歌曲只渲染一次，重启后仍沿用该录音和歌手', () async {
+    await service.importModel();
+    final hold = Completer<void>();
+    source.searchGate = hold;
+    for (final id in ['one', 'two', 'three', 'artist']) {
+      await commitTurn(id);
+    }
+    final first = await service.enqueueFromChat('红豆', requestId: 'one');
+    try {
+      await _wait(() => source.requests == 1);
+      final again = await Future.wait([
+        service.enqueueFromChat('红豆', requestId: 'two'),
+        service.enqueueFromChat('红豆', requestId: 'three'),
+      ]);
+      expect(again.map((job) => job.id), [first.id, first.id]);
+      expect(service.jobs, hasLength(1));
+      await expectLater(
+        service.enqueueFromChat('红豆', requestId: 'missing-turn'),
+        throwsStateError,
+      );
+      expect(service.forRequest('missing-turn'), isNull);
+    } finally {
+      hold.complete();
+      await _wait(() => !service.busy);
+    }
+    service.dispose();
+    service = open();
+    await service.initialize();
+    expect(service.forRequest('two')?.id, first.id);
+    expect(service.forRequest('three')?.playable, isTrue);
+    final named = await service.enqueueFromChat('演唱者红豆', requestId: 'artist');
+    expect(named.id, first.id);
+    expect(source.requests, 1);
+    expect(calls.where((method) => method == 'render'), hasLength(1));
+  });
+
+  test('重唱、音高、歌手、唱法、来源和自选范围不同不会误合并排队任务', () async {
+    await service.importModel();
+    final hold = Completer<void>();
+    source.searchGate = hold;
+    var n = 0;
+    Future<SingingJob> submit(SingingRequest request) async {
+      n++;
+      final id = 'version-$n';
+      await commitTurn(id);
+      return service.enqueueRequest(request, requestId: id);
+    }
+    const versions = [
+      SingingRequest('红豆', aCappella: false),
+      SingingRequest('红豆', aCappella: false, forceNew: true),
+      SingingRequest('红豆', aCappella: false, artist: '王菲'),
+      SingingRequest('红豆', aCappella: false, pitchMode: 'octave'),
+      SingingRequest('红豆', aCappella: true),
+      SingingRequest('红豆', aCappella: false, segmentMode: 'custom',
+          segmentStartMs: 1000, segmentEndMs: 1100),
+      SingingRequest('红豆', aCappella: false, segmentMode: 'custom',
+          segmentStartMs: 2000, segmentEndMs: 2100),
+      SingingRequest('红豆', aCappella: false,
+          sourceLink: 'https://music.163.com/song?id=101'),
+      SingingRequest('红豆', aCappella: false,
+          sourceLink: 'https://music.163.com/song?id=102'),
+    ];
+    try {
+      final ids = <String>{};
+      for (final request in versions) {
+        final song = await submit(request);
+        expect(ids.add(song.id), isTrue, reason: request.panelText);
+        expect(song.active, isTrue);
+      }
+      expect((await submit(versions[4])).id, ids.elementAt(4));
+      expect((await submit(versions.last)).id, ids.last);
+      expect(service.jobs, hasLength(versions.length));
+    } finally {
+      hold.complete();
+      await _wait(() => !service.busy);
+    }
+  });
 }

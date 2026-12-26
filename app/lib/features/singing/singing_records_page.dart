@@ -9,6 +9,7 @@ import '../../widgets/microphone_icon.dart';
 import '../../widgets/media_task_progress.dart';
 import 'singing_backdrop.dart';
 import 'song_backup_page.dart';
+import 'song_library_page.dart';
 import 'singing_playback.dart';
 import 'record_disc.dart';
 import 'qq_singing_inbox.dart';
@@ -350,6 +351,19 @@ class _SingingRecordsPageState extends State<SingingRecordsPage> {
                     Card(
                       margin: const EdgeInsets.only(bottom: 5),
                       child: ListTile(
+                        leading: const Icon(Icons.library_music_outlined),
+                        title: const Text('本地歌曲库'),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => SongLibraryPage(service: service),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Card(
+                      margin: const EdgeInsets.only(bottom: 5),
+                      child: ListTile(
                         leading: const Icon(Icons.cloud_sync_outlined),
                         title: const Text('歌曲云端备份'),
                         trailing: const Icon(Icons.chevron_right_rounded),
@@ -531,7 +545,7 @@ class _SongTile extends StatelessWidget {
                       if (await _confirm(
                             context,
                             '删除《$title》？',
-                            '将同时移除这条记录与它的本地录音。',
+                            '将同时移除这条记录与 App 内的录音。下载目录和云端已有的副本会保留。',
                           ) &&
                           context.mounted) {
                         await _perform(

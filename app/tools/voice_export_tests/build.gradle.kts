@@ -4,7 +4,7 @@ plugins {
 }
 val syncProductionSources = tasks.register<Sync>("syncProductionSources") {
     from("../../android/app/src/main/kotlin/com/aicompanion/localfirst") {
-        include("PlaybackSessionRegistry.kt", "VoiceExportPcmTuning.kt", "VoiceExportOwnership.kt", "memory/BgeTokenizer.kt")
+        include("GeneratedImageLibrary.kt", "SongLibraryFiles.kt", "PlaybackSessionRegistry.kt", "VoiceExportPcmTuning.kt", "VoiceExportOwnership.kt", "memory/BgeTokenizer.kt")
     }
     from("../../android/app/src/main/kotlin/com/catkiss62/geniettsbenchmark") {
         include("InferenceResources.kt", "TtsCheckpointPolicy.kt")
@@ -13,7 +13,7 @@ val syncProductionSources = tasks.register<Sync>("syncProductionSources") {
 }
 val syncProductionTests = tasks.register<Sync>("syncProductionTests") {
     from("../../android/app/src/test/kotlin/com/aicompanion/localfirst") {
-        include("R21PlaybackSessionTest.kt", "VoiceExportPcmTuningTest.kt", "VoiceExportOwnershipTest.kt", "memory/BgeTokenizerTest.kt")
+        include("singing/R21SongLibraryTest.kt", "R21PlaybackSessionTest.kt", "VoiceExportPcmTuningTest.kt", "VoiceExportOwnershipTest.kt", "memory/BgeTokenizerTest.kt")
     }
     from("../../android/app/src/test/kotlin/com/catkiss62/geniettsbenchmark") {
         include("R21InferenceTest.kt")

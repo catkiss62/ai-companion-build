@@ -19,15 +19,18 @@ import java.util.UUID
 /** Access only our own Downloads rows, or the specific read-only tree the user
  * picked after reinstall. Never pass a caller-supplied URI to ContentResolver. */
 @TargetApi(29)
-internal class GeneratedImageLibrary(private val context: Context) {
+internal class GeneratedImageLibrary(
+    private val context: Context,
+    private val kind: DownloadLibrary = DownloadLibrary.IMAGES,
+) {
+    private val songs = kind == DownloadLibrary.SONGS
     private val resolver = context.contentResolver
-    private val prefs = context.getSharedPreferences("generated_library_v1", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(kind.preferences, Context.MODE_PRIVATE)
     private val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    private val directory = Environment.DIRECTORY_DOWNLOADS + "/小鲸鱼图片库/"
+    private val directory = Environment.DIRECTORY_DOWNLOADS + "/${kind.folder}/"
     private val treeId = "primary:" + directory.dropLast(1)
 
     companion object {
-        private const val MAX_BYTES = 64L * 1024 * 1024
         private const val TREE = "readOnlyTree"
         private val SHA = Regex("[0-9a-f]{64}")
         private val TEMP_NAME = Regex("[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,159}")
@@ -36,6 +39,7 @@ internal class GeneratedImageLibrary(private val context: Context) {
     private data class Entry(val uri: Uri, val name: String)
 
     private fun matchesName(name: String, hash: String): Boolean {
+        if (songs) return SongLibraryFiles.matchesName(name, hash)
         // Accept only names emitted by this publisher, including MediaStore's collision suffix.
         return Regex("""小鲸鱼-$hash-[0-9a-f]{12}(?: ?\([0-9]+\))?\.(png|jpg|webp)""").matches(name)
     }
@@ -45,8 +49,8 @@ internal class GeneratedImageLibrary(private val context: Context) {
             "${Col.OWNER_PACKAGE_NAME}=? AND ${Col.DISPLAY_NAME} LIKE ?"
         val cursor = resolver.query(
             collection, arrayOf(Col._ID, Col.DISPLAY_NAME), where,
-            arrayOf(directory, context.packageName, "小鲸鱼-$hash%"), null,
-        ) ?: error("Unable to read image library")
+            arrayOf(directory, context.packageName, if (songs) "小鲸鱼-%$hash-%" else "小鲸鱼-$hash%"), null,
+        ) ?: error("Unable to read library")
         val entries = mutableListOf<Entry>()
         cursor.use {
             while (it.moveToNext()) {
@@ -96,7 +100,7 @@ internal class GeneratedImageLibrary(private val context: Context) {
             val n = input.read(buf)
             if (n == -1) break
             count += n
-            if (n == 0 || count > MAX_BYTES) return false
+            if (n == 0 || count > kind.maxBytes) return false
             sum.update(buf, 0, n)
             output?.write(buf, 0, n)
         }
@@ -121,12 +125,13 @@ internal class GeneratedImageLibrary(private val context: Context) {
     }
 
     private fun original(path: String, hash: String): File {
+        if (songs) return SongLibraryFiles.privateFile(context.filesDir, path, temporary = false)
         val file = File(path)
         val root = File(context.filesDir, "media_blobs/originals")
         require(file.nameWithoutExtension == hash && file.parentFile == root)
         require(file.extension in setOf("png", "jpg", "jpeg", "webp"))
         require(file.canonicalFile == File(context.filesDir.canonicalFile, "media_blobs/originals/${file.name}"))
-        require(file.isFile && file.length() in 1L..MAX_BYTES)
+        require(file.isFile && file.length() in 1L..kind.maxBytes)
         return file
     }
 
@@ -142,15 +147,16 @@ internal class GeneratedImageLibrary(private val context: Context) {
         }
     }
 
-    fun ensure(path: String, hash: String): String {
+    fun ensure(path: String, hash: String, title: String? = null): String {
         require(SHA.matches(hash))
         val file = original(path, hash)
-        val (ext, mime) = imageType(file)
+        val (ext, mime) = if (songs) "wav" to "audio/wav" else imageType(file)
         candidates(hash, null).firstOrNull { verified(it, hash) }?.let { return it.toString() }
         // Never reuse a name that may now refer to an edited or manual copy.
         val suffix = UUID.randomUUID().toString().takeLast(12)
         val values = ContentValues().apply {
-            put(Col.DISPLAY_NAME, "小鲸鱼-$hash-$suffix.$ext")
+            put(Col.DISPLAY_NAME, if (songs) SongLibraryFiles.displayName(hash, suffix, title)
+                else "小鲸鱼-$hash-$suffix.$ext")
             put(Col.RELATIVE_PATH, directory)
             put(Col.MIME_TYPE, mime)
             put(Col.IS_PENDING, 1)
@@ -158,7 +164,7 @@ internal class GeneratedImageLibrary(private val context: Context) {
         val uri = resolver.insert(collection, values) ?: error("Insert failed")
         var published = false
         try {
-            val out = resolver.openOutputStream(uri, "w") ?: error("Cannot write image")
+            val out = resolver.openOutputStream(uri, "w") ?: error("Cannot write file")
             out.use { sink -> check(file.inputStream().use { transfer(it, sink, hash) }) }
             check(verified(uri, hash))
             check(resolver.update(uri, ContentValues().apply { put(Col.IS_PENDING, 0) }, null, null) == 1)
@@ -166,30 +172,39 @@ internal class GeneratedImageLibrary(private val context: Context) {
             val actual = owned(hash).single { it.uri == uri }
             // Permission to delete is local to this installation. Never reconstruct
             // it from the shared folder, a snapshot or a caller-provided URI.
-            prefs.edit().putString(hash, "$uri\n${actual.name}").commit()
+            if (!songs) prefs.edit().putString(hash, "$uri\n${actual.name}").commit()
             return uri.toString()
         } finally {
             if (!published) runCatching { resolver.delete(uri, null, null) }
         }
     }
 
-    fun copyTo(path: String, hash: String, preferred: String?): Boolean {
-        require(SHA.matches(hash))
+    private fun stagingFile(path: String): File {
+        if (songs) return SongLibraryFiles.privateFile(context.filesDir, path, temporary = true)
         val target = File(path)
         val root = File(context.cacheDir, "generated_library")
         require(target.parentFile == root && TEMP_NAME.matches(target.name))
         require(target.canonicalFile == File(context.cacheDir.canonicalFile, "generated_library/${target.name}"))
         check(root.isDirectory || root.mkdirs())
+        return target
+    }
+
+    fun copyTo(path: String, hash: String, preferred: String?): Boolean {
+        require(SHA.matches(hash))
+        val target = stagingFile(path)
         for (uri in candidates(hash, preferred)) {
             if (!target.createNewFile()) return false
             var accepted = false
             try {
                 val stream = resolver.openInputStream(uri) ?: continue
                 val valid = stream.use { input -> target.outputStream().use { transfer(input, it, hash) } }
-                accepted = valid
+                accepted = valid && (!songs || SongLibraryFiles.validWave(target))
                 if (accepted) return true
             } catch (_: java.io.FileNotFoundException) {
                 // A removed candidate must not hide another verified copy.
+            } catch (error: SecurityException) {
+                // After reinstall the old Downloads row might need the SAF grant.
+                if (!songs) throw error
             } finally {
                 if (!accepted) target.delete()
             }
@@ -198,6 +213,7 @@ internal class GeneratedImageLibrary(private val context: Context) {
     }
 
     fun remove(uri: String, hash: String): Boolean {
+        if (songs) return false
         require(SHA.matches(hash))
         val registered = prefs.getString(hash, null) ?: return false
         val row = owned(hash).singleOrNull {

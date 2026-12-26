@@ -148,6 +148,26 @@ class SingingRequest {
   static final _singingTopic = RegExp(
     r'^歌\s*(?:需|要|用|会|能|可|支持|必须|如何|怎么|多久|多长|耗|功能)',
   );
+  static final _progress = RegExp(
+    r'^(?:(?:这|那|一)?首)?(?:歌(?:曲)?|一段)?(?:大概|一般|通常|还|大约|现在|已经)*'
+    r'(?:到(?:哪(?:里|儿|一步|个阶段)?|什么(?:地方|程度|进度)|几分(?:钟)?|第几句|多少|一半)|'
+    r'得?(?:如何|怎样|怎么样)|(?:好|完|完毕|完了|好了)(?:了|没(?:有)?|没呢)?|'
+    r'(?:的)?进度(?:如何|怎么样|怎样|到哪了|到哪|多少)?|'
+    r'(?:好|完)(?:了)?(?:再|就)发给我|'
+    r'(?:需要|要|得|需|用|要用|花|要花|还要等|耗时)?(?:多久|多长时间|几分钟|多少(?:时间|分钟)|多长|几秒|多少秒)|'
+    r'(?:什么时候|几时|啥时候)(?:才能?|能|可以)?(?:唱|录|做)?(?:完|好)?)'
+    r'[了吗没么呢呀啊嘛吧啦呀哦？?。！!～~]*$|'
+    r'(?:需要|要|得|要花|还要|要等|要用)(?:多久|多少时间|多长时间|几分钟|多少分钟)(?:才?能?(?:唱|做|录)?(?:好|完|完成))?[了吗呢呀啊？?。！!]*$',
+  );
+
+  // The QQ status route and App submission must agree before either creates
+  // a request. A quoted title such as 《要多久》 is still a real selection.
+  static bool isProgressQuestion(String text) {
+    if (text.length > 160) return false;
+    final command = _command.firstMatch(text);
+    return command != null &&
+        _progress.hasMatch(text.substring(command.end).replaceAll(RegExp(r'\s'), ''));
+  }
   static final _styleSuffix = RegExp(
     r'(?:[，,、；;\s]+|[（(]|(?<=[》」”]))(?:(?:这次|这首|我要|请|我想要|记得|用|就|要|请用)\s*)*'
     r'(清唱(?:版)?|无伴奏(?:版)?|不要伴奏|不用伴奏|不带伴奏|带伴奏(?:版)?|加伴奏)(?:就好|就行|即可|好吗|可以吗)?[吧哦呀啦]?[）)]?$',
@@ -159,7 +179,7 @@ class SingingRequest {
   // Explicit requests for an existing recording should never create a new song.
   static const _recordedTitle =
       r'(?:你)?(?:(?:刚才|之前|上次|以前|刚刚)?(?:唱过|唱好|唱|录好|录过)的)?'
-      r'(?:那首|一首)?(?:([^《「“，,。！？]{1,32})的)?[《「“]([^》」”]{1,72})[》」”]'
+      r'(?:那首|一首)?(?:([^《「“，,。！？]{1,32}?)的?)?[《「“]([^》」”]{1,72})[》」”]'
       r'(?:的?(清唱|伴奏)版)?';
   // Normalize “把《红豆》的副歌再发我” to the leading-verb form before
   // interpreting trailing options, keeping the quoted title intact.
@@ -296,6 +316,7 @@ class SingingRequest {
     if (command == null) return null;
     var title = text.substring(command.end).trim();
     if (title.isEmpty ||
+        _progress.hasMatch(title.replaceAll(RegExp(r'\s'), '')) ||
         command[1]!.endsWith('唱') &&
             command[2] == null &&
             _singingTopic.hasMatch(title)) {
@@ -310,8 +331,11 @@ class SingingRequest {
       title = title.substring(prefix.end);
     }
     final artist = RegExp(
-      r'^([^《「“，,。！!？?]{1,32})的(?=[《「“])',
+      r'^([^《「“，,。！!？?]{1,32}?)的?\s*(?=[《「“])',
     ).firstMatch(title);
+    if (artist != null && _unquotedQuestion.hasMatch(artist[1]!.trim())) {
+      return null;
+    }
     if (artist != null) title = title.substring(artist.end);
     if (title.startsWith('《') ||
         title.startsWith('「') ||

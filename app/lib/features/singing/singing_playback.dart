@@ -39,7 +39,8 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
   final _session = const Uuid().v4();
   Timer? _timer, _noticeTimer;
   int _duration = 0, _position = 0;
-  bool _playing = false, _ready = false, _reading = false;
+  bool _playing = false, _ready = false;
+  int _commandVersion = 0;
   bool _closed = false, _saving = false;
   double? _drag;
   double _turns = 0;
@@ -49,30 +50,32 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
   void initState() {
     super.initState();
     unawaited(_command('open', {'path': widget.path}));
-    _timer = Timer.periodic(const Duration(milliseconds: 500), (_) {
-      if (_ready && !_reading && _drag == null) unawaited(_poll());
-    });
   }
 
-  Future<void> _poll() async {
-    _reading = true;
-    try {
-      await _command('state');
-    } finally {
-      _reading = false;
-    }
+  void _pollWhilePlaying() {
+    if (_closed || !_playing) return;
+    _timer = Timer(const Duration(milliseconds: 500), () {
+      if (_drag == null) {
+        unawaited(_command('state'));
+      } else {
+        _pollWhilePlaying();
+      }
+    });
   }
 
   Future<void> _command(
     String method, [
     Map<String, Object?> args = const {},
   ]) async {
+    // Pause, seek and resume supersede a state read already in flight.
+    _timer?.cancel();
+    final version = ++_commandVersion;
     try {
       final data = await _audio.invokeMapMethod<String, dynamic>(method, {
         'session': _session,
         ...args,
       });
-      if (_closed || !mounted) return;
+      if (_closed || !mounted || version != _commandVersion) return;
       if (data == null) throw StateError('录音播放器已关闭');
       setState(() {
         _ready = true;
@@ -86,9 +89,9 @@ class _RecordingPlayerState extends State<_RecordingPlayer> {
         }
         _position = next;
       });
+      _pollWhilePlaying();
     } catch (error) {
-      _timer?.cancel();
-      if (!_closed && mounted) {
+      if (!_closed && mounted && version == _commandVersion) {
         setState(
           () => _error = error is PlatformException
               ? error.message ?? '无法读取录音'

@@ -35,6 +35,25 @@ void main() {
       expect(request?.aCappella, false);
     }
   });
+  test('进度、耗时和等唱好再发不生成点歌卡，带书名号保留本意', () {
+    for (final text in [
+      '唱到哪了', '你唱到哪里了？', '小鲸鱼，唱到哪一步了？',
+      '唱一首歌要多久', '你唱一首歌大概需要多长时间？', '唱一首要几分钟啊',
+      '唱红豆要多久？', '唱《红豆》还要多久', '唱好就发给我', '唱完了没有',
+      '唱的进度怎么样了？', '唱得怎么样了', '唱过《红豆》吗？',
+    ]) {
+      expect(SingingRequest.parse(text), isNull, reason: text);
+    }
+    expect(SingingRequest.parse('唱《要多久》')?.title, '要多久');
+    expect(SingingRequest.parse('点歌《唱到哪里了》')?.title, '唱到哪里了');
+    for (final text in ['唱王菲《红豆》', '播放王菲《红豆》']) {
+      final song = SingingRequest.parse(text);
+      expect(song?.artist, '王菲', reason: text);
+      expect(song?.title, '红豆');
+      expect(song?.replayOnly, text.startsWith('播放'));
+    }
+  });
+
   test('recognizes explicit dry vocals and preserves quoted song titles', () {
     expect(SingingRequest.parse('请清唱一首《となりのトトロ》')?.aCappella, true);
     expect(SingingRequest.parse('唱首月亮代表我的心，清唱版就好。')?.aCappella, true);

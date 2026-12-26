@@ -194,7 +194,7 @@ class _TransferPageState extends State<TransferPage> {
     }
     final paragraphs = <String>[
       if (songs.missing > 0)
-        '这份备份只含歌曲记录。本机有 ${songs.available} 首录音可用，另有 ${songs.missing} 首找不到匹配的 WAV，恢复后无法直接播放。已备份到云端的歌曲可在「唱歌记录 → 歌曲云端备份」补下载。',
+        '这份备份只含歌曲记录。App 内有 ${songs.available} 首录音可用，另有 ${songs.missing} 首找不到匹配的 WAV。已开启本地歌曲库时，恢复后会自动核对下载目录并尝试找回。已备份到云端的歌曲可在「唱歌记录 → 歌曲云端备份」补下载。',
       if (resources != null) ...[
         '旧备份不会覆盖本机已安装的立绘和表情包，也不会更改收集的表情。',
         if (resources.hasModel)
@@ -862,7 +862,7 @@ class _TransferPageState extends State<TransferPage> {
           ],
         ),
         const SizedBox(height: 4),
-        const Text('备份会自动校验。默认含可用的生图原图、私人记录、应用活动和通知去重摘要。歌曲仅保存记录。换机前请先在「唱歌记录 → 歌曲云端备份」补传录音，再保存备份，或另存 WAV。'),
+        const Text('备份会自动校验。默认含可用的生图原图、私人记录、应用活动和通知去重摘要。歌曲仅保存记录。换机前请另存「小鲸鱼歌曲库」目录，或在「唱歌记录 → 歌曲云端备份」补传录音，再导出存档。'),
         const SizedBox(height: 10),
         Row(
           children: [

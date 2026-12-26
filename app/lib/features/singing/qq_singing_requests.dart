@@ -127,12 +127,13 @@ class QqSingingRequests {
             continue;
         }
       } else {
-        final titles = song.catalogTitles;
-        final direct = titles.any((x) => SongTitleMatch.exact(request.title, x));
-        // Split an unquoted artist only against actual credited catalog pairs.
-        final credited = request.artist.isEmpty && [song.artist,song.requestedArtist]
-            .where((a)=>a.isNotEmpty).any((a)=>titles.any((x)=>SongTitleMatch.exact(request.title,'${a}的$x')));
-        if (!direct && !credited) continue;
+        if (!SongTitleMatch.catalog(
+          request.title,
+          song.catalogTitles,
+          artist: song.artist,
+          original: song.requestedArtist,
+          requestedArtist: request.artist,
+        )) continue;
       }
       if (!SongTitleMatch.artistMatches(
         request.artist,

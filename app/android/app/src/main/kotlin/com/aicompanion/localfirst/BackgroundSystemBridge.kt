@@ -28,6 +28,9 @@ class BackgroundSystemBridge(
     flutterEngine: FlutterEngine,
 ) {
     private val generatedImages = GeneratedImageLibraryBridge(context, flutterEngine.dartExecutor.binaryMessenger)
+    private val songLibrary = GeneratedImageLibraryBridge(
+        context, flutterEngine.dartExecutor.binaryMessenger, kind = DownloadLibrary.SONGS,
+    )
     private val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
 
     init {
@@ -147,6 +150,7 @@ class BackgroundSystemBridge(
 
     fun dispose() {
         generatedImages.dispose()
+        songLibrary.dispose()
         channel.setMethodCallHandler(null)
     }
 

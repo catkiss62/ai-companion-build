@@ -485,6 +485,24 @@ void main() {
     expect(QqSingingIntent.fromRow({'role':'user','content':'你唱首歌吧'})!.menu, isTrue);
     expect(QqSingingIntent.fromRow({'role':'user','content':'如果让你唱首歌，你会选哪一首？'}), isNull);
   });
+  test('群和本机识别同一歌手加标题，不误用别的歌手或现场版', () async {
+    final target = await record('红豆', artist: '王菲', id: 'original');
+    await record('红豆', artist: '方大同', id: 'alternate');
+    await record('红豆（现场版）', artist: '王菲', id: 'live');
+    var i = 0;
+    for (final text in ['唱首王菲红豆', '唱王菲的红豆', '点歌王菲《红豆》']) {
+      final parsed = QqSingingIntent.fromRow({'role': 'user', 'content': text});
+      i++;
+      final ticket = await submit('credited-$i', requester: 'm$i', song: parsed!.request!);
+      expect(ticket.jobId, target.id, reason: text);
+      expect(ticket.state, 'ready');
+    }
+    for (final text in ['你唱到哪一步了？', '唱一首歌大概要多长时间？', '唱得怎么样了']) {
+      final parsed = QqSingingIntent.fromRow({'role': 'user', 'content': text});
+      expect(parsed?.status, isTrue, reason: text);
+      expect(parsed?.request, isNull);
+    }
+  });
   test('群友按修改后的歌名点到原来的 B 站录音', () async {
     final song = await record('烂奇迹🌿上帝看完我的回忆，都忍不住落泪');
     await db.setSetting(

@@ -138,10 +138,11 @@ class SongSource {
     String artist = '',
     String sourceLink = '',
     bool allowMuxed = false,
+    bool preferChorus = false,
     required Directory directory,
     required bool Function() isCancelled,
   }) {
-    if (artist.trim().isEmpty && sourceLink.trim().isEmpty) {
+    if (!preferChorus && artist.trim().isEmpty && sourceLink.trim().isEmpty) {
       return download(
         title: title,
         directory: directory,
@@ -154,6 +155,7 @@ class SongSource {
       isCancelled,
       sourceLink: sourceLink.trim(),
       allowMuxed: allowMuxed,
+      preferChorus: preferChorus,
     );
   }
 
@@ -165,6 +167,7 @@ class SongSource {
     bool Function() isCancelled, {
     String sourceLink = '',
     bool allowMuxed = false,
+    bool preferChorus = false,
   }) async {
     if (lookup.title.isEmpty && sourceLink.isEmpty) {
       throw const SongSourceException('请告诉我想听的歌名');
@@ -185,12 +188,16 @@ class SongSource {
       try {
         final Map<String, Stream<_Track> Function()> loaders;
         if (sourceLink.isEmpty) {
+          // Only NetEase supplies version-specific chorus markers. Prefer it
+          // for new chorus searches, never attach its timing to another take.
+          Stream<_Track> qq() =>
+              Stream.fromFuture(_qq(client, lookup)).expand((list) => list);
           loaders = {
-            'QQ 音乐': () =>
-                Stream.fromFuture(_qq(client, lookup)).expand((list) => list),
+            if (!preferChorus) 'QQ 音乐': qq,
             '网易云音乐': () => Stream.fromFuture(
               _netease(client, lookup),
             ).expand((list) => list),
+            if (preferChorus) 'QQ 音乐': qq,
             '哔哩哔哩': () => _bili(client, lookup, check),
             'Internet Archive': () => Stream.fromFuture(
               _archive(client, lookup),
@@ -251,6 +258,7 @@ class SongSource {
             searched = true;
             if (attempted) stages.add('${provider.key}下载失败$lastHttp');
           } on SongSourceConfirmation {
+            check();
             rethrow;
           } on FileSystemException {
             rethrow;
@@ -756,10 +764,14 @@ class SongSource {
           part,
           name,
           check,
-          allowMuxed: true,
+          // Search can never carry download consent for an unknown part.
+          // An affirmative answer pins the returned URL in _specified.
+          allowMuxed: false,
         )) {
           yield track;
         }
+      } on SongSourceConfirmation {
+        rethrow;
       } on StateError {
         check();
       } on Exception {

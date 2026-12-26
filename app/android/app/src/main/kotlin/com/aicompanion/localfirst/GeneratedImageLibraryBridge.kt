@@ -16,8 +16,10 @@ internal class GeneratedImageLibraryBridge(
     context: Context,
     messenger: BinaryMessenger,
     private val activity: Activity? = null,
+    private val kind: DownloadLibrary = DownloadLibrary.IMAGES,
 ) {
-    private val channel = MethodChannel(messenger, "ai_companion/generated_library")
+    private val songs = kind == DownloadLibrary.SONGS
+    private val channel = MethodChannel(messenger, kind.channel)
     private val main = Handler(Looper.getMainLooper())
     private val app = context.applicationContext
     private var picker: MethodChannel.Result? = null
@@ -28,7 +30,7 @@ internal class GeneratedImageLibraryBridge(
             if (call.method == "supported") {
                 result.success(Build.VERSION.SDK_INT >= 29)
             } else if (Build.VERSION.SDK_INT < 29) {
-                result.error("unsupported", "本地图片库需要 Android 10 或更高版本", null)
+                result.error("unsupported", if (songs) "本地歌曲库需要 Android 10 或更高版本" else "本地图片库需要 Android 10 或更高版本", null)
             } else if (call.method == "pickDirectory" && activity != null) {
                 if (picker != null) {
                     result.success(false)
@@ -37,21 +39,20 @@ internal class GeneratedImageLibraryBridge(
                     try {
                         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-                        activity.startActivityForResult(intent, PICK_TREE)
+                        activity.startActivityForResult(intent, kind.picker)
                     } catch (_: Exception) {
                         picker = null
                         result.error("picker_unavailable", "系统无法打开目录选择器", null)
                     }
                 }
-            } else if (call.method == "ensure" || call.method == "verify" ||
-                (activity != null && (call.method == "copyTo" || call.method == "remove"))
-            ) {
+            } else if (kind.accepts(call.method, activity != null)) {
+                val includeTitle = songs
                 submit(result) {
                     val hash = call.argument<String>("sha256").orEmpty()
                     val path = call.argument<String>("path").orEmpty()
                     val uri = call.argument<String>("uri")
                     when (call.method) {
-                        "ensure" -> ensure(path, hash)
+                        "ensure" -> ensure(path, hash, if (includeTitle) call.argument<String>("title") else null)
                         "verify" -> verify(hash, uri)
                         "copyTo" -> copyTo(path, hash, uri)
                         "remove" -> remove(uri.orEmpty(), hash)
@@ -65,21 +66,25 @@ internal class GeneratedImageLibraryBridge(
     }
 
     private fun submit(result: MethodChannel.Result, action: GeneratedImageLibrary.() -> Any) {
-        serial.execute {
+        val worker = if (songs) songSerial else serial
+        worker.execute {
             if (disposed) return@execute
             try {
-                val value = GeneratedImageLibrary(app).action()
+                val value = GeneratedImageLibrary(app, kind).action()
                 main.post { if (!disposed) result.success(value) }
             } catch (_: Exception) {
                 main.post {
-                    if (!disposed) result.error("image_library", "图片库操作未完成，请检查空间与目录权限", null)
+                    if (!disposed) {
+                        if (songs) result.error("song_library", "歌曲库操作未完成，请检查空间与目录权限", null)
+                        else result.error("image_library", "图片库操作未完成，请检查空间与目录权限", null)
+                    }
                 }
             }
         }
     }
 
     fun onActivityResult(code: Int, resultCode: Int, data: Intent?): Boolean {
-        if (code != PICK_TREE) return false
+        if (code != kind.picker) return false
         val result = picker ?: return true
         picker = null
         val tree = data?.data
@@ -98,7 +103,7 @@ internal class GeneratedImageLibraryBridge(
     }
 
     private companion object {
-        const val PICK_TREE = 0xF21B
+        val songSerial = Executors.newSingleThreadExecutor()
         val serial = Executors.newSingleThreadExecutor()
     }
 }

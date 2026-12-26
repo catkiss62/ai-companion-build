@@ -56,6 +56,14 @@ jobs:
           test/small_form_presentation_test.dart test/reply_revision_ownership_test.dart
           test/proactive_presentation_v042145_test.dart test/work_host_v042243_test.dart
           test/r09_room_boundaries_test.dart test/speech_presentation_owner_v042121_test.dart
+      - name: R21 singing, playback, QQ requests, backups and snapshot isolation
+        working-directory: app
+        run: >-
+          flutter test --no-pub --timeout 120s --reporter expanded
+          test/singing_*_test.dart test/r125_song_backup_test.dart
+          test/qq_singing_requests_test.dart test/qq_singing_portable_scope_test.dart
+          test/qq_song_voice_v042305_test.dart test/qq_group_runtime_v042137_test.dart
+          test/backup_page_v04280_test.dart test/portable_snapshot_v04256_test.dart
       - name: R20 island billing, background, photos, trips, meetings and notebook
         working-directory: app
         run: >-

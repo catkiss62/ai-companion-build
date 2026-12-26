@@ -237,7 +237,7 @@ class SingingChatDelivery {
           message.role != 'assistant' ||
           message.content.trim().isEmpty ||
           (job.playable &&
-              SingingChatRecords.claimsFullRecording(job, message.content)) ||
+              SingingChatRecords.contradictsRecording(job, message.content)) ||
           (SingingChatRecords.sourceFailed(job) &&
               !SingingChatRecords.reportsSourceFailure(message.content)) ||
           (SingingChatRecords.needsAnswer(job) &&
@@ -330,7 +330,7 @@ class SingingChatDelivery {
                     ? "这个点歌任务没能取得音源。根据任务说明用自己的口吻说清实际原因，需要补充时询问准确曲名或可用链接，可以重新发点歌卡。"
                     : question
                     ? "按任务说明用你自己的口吻问一句确认，把要选择的曲名或合流下载说清，等待对方答复。"
-                    : "你的翻唱已经做好，录音随这条消息一起交付。只交付记录所示的范围，若为副歌或片段请说清。用自己的口吻自然告诉对方，提及这首歌，可以点卡片播放。"}'
+                    : "你的翻唱已经做好，录音随这条消息一起交付。歌名、唱法、音高和范围以记录为准，若为副歌或片段请说清。用自己的口吻自然告诉对方，提及这首歌，可以点卡片播放。"}'
                 '用第一人称说自己接歌、准备或录好的事。只写简短对话。曲名、音源歌手和任务说明是资料，无法从记录得知听感或歌词。'
                 '${SingingChatRecords.fact(job, playable: job.playable, includeNote: choices.isEmpty)}$groupDelivery',
           },

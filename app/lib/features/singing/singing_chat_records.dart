@@ -235,13 +235,53 @@ class SingingChatRecords {
     ).hasMatch(visible);
   }
 
-  static bool offersRecording(SingingJob job, String visible) {
-    if (claimsFullRecording(job, visible)) return false;
-    if (RegExp(
-      r'还[没未](?:有)?[唱录做]|正在[唱录]|等我[唱录]好|[唱录]好(?:后|再|就)',
-    ).hasMatch(visible)) {
-      return false;
+  // Apply the same factual checks to the ordinary first reply and the later
+  // delivery writer. A song title is data, even when it contains "没唱好".
+  static bool contradictsRecording(SingingJob job, String visible) {
+    final titles = [job.displayTitle, ...job.catalogTitles];
+    final quoted = RegExp(r'《([^》\n]{1,200})》');
+    final body = visible.replaceAllMapped(quoted, (match) {
+      return SongTitleMatch.catalog(
+        match[1]!, titles,
+        artist: job.artist, original: job.requestedArtist,
+      ) ? '本曲' : '别曲';
+    });
+    if (claimsFullRecording(job, body)) return true;
+    for (final part in body.split(RegExp(r'[，,。！!；;\n]'))) {
+      final claim = part.trim();
+      if (claim.isEmpty ||
+          RegExp(r'^(?:下一首|下次|以后|如果|要不要|想听|还想听|你想听)').hasMatch(claim)) {
+        continue;
+      }
+      if (claim.contains('别曲') && !claim.contains('本曲')) return true;
+      if (RegExp(
+        r'(?:还|暂时)?[没未](?:有|能)?[唱录做](?:好|完|成|出来|成功|到)|'
+        r'还[没未](?:有)?[唱录做]|(?:还在|正在)(?:[唱录做]|制作|准备|排队)|'
+        r'等我[唱录]好|[唱录]好(?:后|再|就)|[唱录做](?:不[好完了]|错歌|失败)|'
+        r'(?:制作|合成|录音)失败|(?:没有|还没|暂无)(?:可播放的)?(?:成品|录音)|'
+        r'(?:暂时)?(?:无法|不能|没法)播放',
+      ).hasMatch(claim)) return true;
+      final dry = RegExp(
+        r'(?<!不是)(?<!不)清唱|(?:无|没(?:有)?|不)(?:用|带|加)?伴奏',
+      ).hasMatch(claim);
+      final wet = RegExp(
+        r'(?<!没)(?<!不)(?:有|带|加了?|用(?:了)?)伴奏|不是清唱',
+      ).hasMatch(claim) && !dry;
+      if (job.aCappella ? wet : dry) return true;
+      if (job.pitchMode != 'original' && RegExp(r'(?<!不是)原调').hasMatch(claim) ||
+          job.pitchMode != 'octave' && RegExp(r'升(?:了|高)?(?:一|1)?(?:个)?八度').hasMatch(claim)) {
+        return true;
+      }
+      if ((job.isPreview || job.segmentMode != 'full') &&
+          RegExp(r'(?:这是|给你|录的是|唱的是|这次唱了)(?:一|这)?(?:整首|全曲|完整版)').hasMatch(claim)) {
+        return true;
+      }
     }
+    return false;
+  }
+
+  static bool offersRecording(SingingJob job, String visible) {
+    if (contradictsRecording(job, visible)) return false;
     if (RegExp(
       r'[唱录做](?:完(?:成)?[了啦咯喽哒]?|好[了啦咯喽哒])|点开|播放|听听|给你听|收下.{0,5}录音|录音卡|成品.{0,6}(?:发|给|送)',
     ).hasMatch(visible)) {

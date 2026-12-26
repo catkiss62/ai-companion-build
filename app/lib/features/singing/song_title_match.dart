@@ -36,9 +36,65 @@ abstract final class SongTitleMatch {
       (normalize(input) == normalize(candidate) ||
           base(candidate).isNotEmpty && base(candidate) == normalize(input));
 
+  // Only split an unquoted "王菲红豆" or "王菲的红豆" against an actual
+  // artist/title pair. Never drop an unknown prefix or a version suffix.
+  static bool catalog(
+    String input,
+    Iterable<String> titles, {
+    required String artist,
+    required String original,
+    String requestedArtist = '',
+  }) {
+    if (titles.any((title) => exact(input, title))) return true;
+    if (requestedArtist.isNotEmpty) return false;
+    final key = normalize(input);
+    for (final credit in {artist, original, ...artist.split(' / ')}) {
+      final prefix = normalize(credit);
+      if (prefix.isEmpty || !key.startsWith(prefix)) continue;
+      final rest = key.substring(prefix.length);
+      if (titles.any((title) => exact(rest, title) ||
+          rest.startsWith('的') && exact(rest.substring(1), title))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static bool near(String input, String candidate) =>
       !_version.hasMatch(candidate) &&
       _oneEdit(normalize(input), base(candidate));
+
+  // Compare with the ordinals on this page. Do not normalize away a sign
+  // (+1/-1 in group chat), or a pitch marker in a copied menu line.
+  static int? menuIndex(String text, int count) {
+    final token = RegExp(
+      r'^(?:就选|选|就)?第?\s*(\d{1,3}|[一二两三四五六七八九十百零]{1,5})\s*(?:首|个|号|项|版)?(?:吧)?[！!。]*$',
+    ).firstMatch(text.trim())?[1];
+    if (token == null) return null;
+    final number = int.tryParse(token);
+    if (number != null) return number - 1;
+    const digits = '零一二三四五六七八九';
+    for (var n = 1; n <= count && n < 1000; n++) {
+      final name = StringBuffer();
+      if (n >= 100) {
+        name.write(digits[n ~/ 100]);
+        name.write('百');
+        if (n % 100 > 0 && n % 100 < 10) name.write('零');
+      }
+      if (n % 100 >= 10) {
+        if (n >= 20) name.write(digits[n ~/ 10 % 10]);
+        name.write('十');
+      }
+      if (n % 10 != 0) name.write(digits[n % 10]);
+      if (token.replaceAll('两', '二') == name.toString()) return n - 1;
+    }
+    return -1;
+  }
+
+  static bool menuLabel(String text, String label) {
+    final line = text.trim();
+    return line == label || line == label.replaceFirst(RegExp(r'^\d+\. '), '');
+  }
 
   // Only one insertion, deletion or substitution. Very short titles give too
   // little evidence to propose an alternative.

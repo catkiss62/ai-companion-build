@@ -511,6 +511,24 @@ void main(){
     await accept('again','重发一下呗，点歌春日回声（现场版）',mention:true);await runtime.process(cid());
     expect(flow.media.anchors,['group-a:direct:5','group-a:again:5']);
   });
+  test('群歌单按整行和两位中文序号取当页录音，保留版本及对应请求人',()async{
+    final flow=await songRuntime();
+    for (var i=11;i>=1;i--) {
+      clock=clock.add(const Duration(seconds:1));
+      await recording(i<3?'晴窗':'曲目$i',key:'item-$i',pitch:i==2?'shift:4':'original');
+    }
+    await accept('menu','点歌',mention:true);await runtime.process(cid());
+    final label=(api.sent.last['text'] as String).split('\n')[1];
+    expect(label,contains('2. 《晴窗》 · 叶里 · +4 半音'));
+    await accept('copied',label);await runtime.process(cid());
+    expect((await flow.tickets.appTickets()).single.jobId,SingingJob.idForRequest('item-2'));
+    await runtime.accept(event('pick','第十一首',sender:'b'),group:true);
+    await runtime.process(cid());
+    expect(flow.media.anchors,['group-a:copied:5','group-a:pick:5']);
+    final ticket=(await flow.tickets.appTickets()).singleWhere((t)=>t.messageId=='pick');
+    expect(ticket.jobId,SingingJob.idForRequest('item-11'));
+    expect(ticket.requester,'b');
+  });
   test('signed numbers are not song selections',()async{
     final flow=await songRuntime();await recording('晴窗');
     await accept('menu','点歌',mention:true);await runtime.process(cid());

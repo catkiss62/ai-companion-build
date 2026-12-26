@@ -17,15 +17,18 @@ import 'support/singing_wave.dart';
 
 class _Source extends SongSource {
   int downloads = 0;
+  bool preferredChorus = false;
   @override
   Future<SongRecording> downloadSelection({
     required String title,
     String artist = '',
     String sourceLink = '',
     bool allowMuxed = false,
+    bool preferChorus = false,
     required Directory directory,
     required bool Function() isCancelled,
   }) async {
+    preferredChorus = preferChorus;
     downloads++;
     return SongRecording(
       file: await File(
@@ -196,6 +199,7 @@ void main() {
       chorus.range = (startMs: 31000, endMs: 68000);
       final song = await start('resume', segment: 'chorus', pitch: 'octave');
       expect(song.status, 'failed');
+      expect(source.preferredChorus, isTrue);
       expect(song.segmentStartMs, 31000);
       expect(source.downloads, 1);
       final receiptFile = await receipt(song);

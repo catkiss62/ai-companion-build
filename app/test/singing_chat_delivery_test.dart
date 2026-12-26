@@ -447,6 +447,38 @@ void main() {
     },
   );
 
+  test('已完成录音的错误歌名、唱法、音高和进度不能写入交付回执', () async {
+    final turn = await records.acknowledgement(song.requestId);
+    expect(turn.canDeliver, isTrue);
+    final receipt = SingingChatRecords.deliveredKey(song);
+    final id = SingingChatRecords.deliveryId(song);
+    for (final text in [
+      '还没唱好，先点开听听。', '这首还在制作中，我给你听。',
+      '《红豆》唱好了，给你听。', '清唱版的《西风颂》唱好了。',
+      '我把这首升了八度，点开听听。', '录音失败了，先点开听听。',
+    ]) {
+      await SingingChatRecords.commitTurn(await db.database, 'initial', turn, text);
+      expect(await db.getSetting(receipt), isNull, reason: text);
+      final delivery = SingingChatDelivery(
+        db, writer: (_, key, _) async => msg(key, 'assistant', text),
+      );
+      await expectLater(delivery.run(song), throwsFormatException, reason: text);
+      expect(await db.messageById(id), isNull);
+      expect(await db.getSetting(receipt), isNull);
+    }
+    expect(SingingChatRecords.offersRecording(
+      SingingJob.fromMap({...song.toMap(), 'aCappella': true}, '')!,
+      '这是带伴奏的录音，点开听听。',
+    ), isFalse);
+    const text = '《西风颂》原调带伴奏，唱好了。下次想听清唱版的《红豆》吗？';
+    expect(SingingChatRecords.offersRecording(song, text), isTrue);
+    await SingingChatDelivery(
+      db, writer: (_, key, _) async => msg(key, 'assistant', text),
+    ).run(song);
+    expect(await db.getSetting(receipt), id);
+    expect((await db.messageById(id))?.content, text);
+  });
+
   test(
     'a clip records its actual source interval and vocal pitch, with one honest delivery',
     () async {

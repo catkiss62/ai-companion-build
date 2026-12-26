@@ -72,7 +72,10 @@ class QqSingingIntent {
           ? const QqSingingIntent(null,clarification:'请说明要改回原调的歌名。')
           : QqSingingIntent(asOriginal(target));
     }
-    if (_followup.hasMatch(text) || _status.hasMatch(text)) return const QqSingingIntent(null,status:true);
+    if (_followup.hasMatch(text) || _status.hasMatch(text) ||
+        SingingRequest.isProgressQuestion(text)) {
+      return const QqSingingIntent(null,status:true);
+    }
     final replay=_replay.firstMatch(text);
     if (replay!=null) {
       final tail=text.substring(replay.end).trim();

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:ai_companion_localfirst/features/singing/song_chorus.dart';
 import 'package:ai_companion_localfirst/features/singing/song_source.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,6 +31,102 @@ void main() {
     ],
     'pay': {'payplay': pay},
   };
+
+  test('副歌优先选有标记的音源，指定版本不换歌，不能借用同名版本时间', () async {
+    const title = '同一首歌';
+    final seen = <String>[];
+    var available = true;
+    Map<String, Object> version(int id) => {
+      'name': title,
+      'id': id,
+      'duration': 180000,
+      'artists': [{'name': '演唱者'}],
+    };
+    final source = SongSource(clientFactory: () => MockClient((r) async {
+      seen.add(r.url.host);
+      switch (r.url.path) {
+        case '/api/search/get':
+          return json({
+            'result': {
+              'songs': [if (available) version(12)],
+            },
+          });
+        case '/api/song/detail':
+          expect(r.url.queryParameters['id'], '13');
+          return json({'songs': [version(13)]});
+        case '/api/song/enhance/player/url':
+          final id = (jsonDecode(r.url.queryParameters['ids']!) as List).single;
+          return json({
+            'data': [
+              {'id': id, 'code': 200, 'size': sample.length,
+                'url': 'https://audio.126.net/$id.mp3'},
+            ],
+          });
+      }
+      switch (r.url.host) {
+        case 'c.y.qq.com':
+          return json({
+            'data': {'song': {'list': [qq('other', title, '演唱者')]}},
+          });
+        case 'u.y.qq.com':
+          return json({
+            'req_0': {
+              'data': {
+                'sip': ['https://media.qq.com/'],
+                'midurlinfo': [
+                  {'songmid': 'other', 'result': 0, 'purl': 'C400other.m4a'},
+                ],
+              },
+            },
+          });
+        case 'media.qq.com':
+        case 'audio.126.net':
+          return http.Response.bytes(sample, 200);
+        default:
+          fail('意外访问 ${r.url}');
+      }
+    }));
+    final markers = <String>[];
+    final chorus = SongChorusSource(clientFactory: () => MockClient((r) async {
+      expect(r.url.path, '/api/song/chorus');
+      markers.add(r.url.queryParameters['ids']!);
+      return json({
+        'code': 200,
+        'chorus': [
+          {'id': 12, 'startTime': 31000, 'endTime': 67000},
+        ],
+      });
+    }));
+    Future<SongRecording> run({bool prefer = true, String link = ''}) {
+      seen.clear();
+      return source.downloadSelection(
+        title: title,
+        sourceLink: link,
+        preferChorus: prefer,
+        directory: work,
+        isCancelled: () => false,
+      );
+    }
+    final full = await run(prefer: false);
+    expect(full.provider, 'QQ 音乐');
+    expect(seen.first, 'c.y.qq.com');
+    final best = await run();
+    expect(seen.first, 'music.163.com');
+    expect(best.pageUrl, 'https://music.163.com/song?id=12');
+    expect(
+      await chorus.resolveChorus(best, isCancelled: () => false),
+      (startMs: 31000, endMs: 67000),
+    );
+    const pinned = 'https://music.163.com/song?id=13';
+    final other = await run(link: pinned);
+    expect(other.pageUrl, pinned);
+    expect(await chorus.resolveChorus(other, isCancelled: () => false), isNull);
+    available = false;
+    final fallback = await run();
+    expect(fallback.provider, 'QQ 音乐');
+    expect(await chorus.resolveChorus(fallback, isCancelled: () => false), isNull);
+    expect(markers, ['[12]', '[13]']);
+  });
 
   test('找歌匹配整首和点名歌手，保留歌名中的“的”，不点错伴奏、片段或其它歌曲', () async {
     const title = '夜空中最亮的星';
@@ -404,6 +501,7 @@ void main() {
     'bad CDN',
     'video only',
     'valid combined',
+    'combined CDN',
     'HTML5 combined',
     'oversized',
     'none',
@@ -419,6 +517,7 @@ void main() {
       ];
       final resolved = <String>[], downloads = <String>[];
       final audio = container('soun');
+      final combined = scenario != 'bad CDN' && scenario != 'none';
       var cancelled = false;
       final client = MockClient((r) async {
         if (r.url.host != 'api.bilibili.com' && r.url.host != 'media.test') {
@@ -441,6 +540,7 @@ void main() {
             'code': 0,
             'data': {
               'bvid': id,
+              'title': title,
               'videos': 1,
               'pages': [
                 {'page': 1, 'cid': 2, 'duration': 32, 'part': title},
@@ -470,16 +570,30 @@ void main() {
             'code': 0,
             'data': {
               'cid': 2,
-              'durl': [
-                {'url': 'https://media.test/$id', 'size': size},
-              ],
+              if (combined)
+                'durl': [
+                  {
+                    'url': 'https://media.test/$id',
+                    'size': size,
+                    if (scenario == 'combined CDN')
+                      'backup_url': ['https://media.test/$id-backup'],
+                  },
+                ]
+              else
+                'dash': {
+                  'audio': [
+                    {'baseUrl': 'https://media.test/$id'},
+                  ],
+                },
             },
           });
         }
         final bv = path.substring(1);
         downloads.add(bv);
         if (scenario == 'cancel') cancelled = true;
-        if (scenario == 'none' || scenario == 'bad CDN' && bv == ids.first) {
+        if (scenario == 'none' ||
+            (scenario == 'bad CDN' || scenario == 'combined CDN') &&
+                bv == ids.first) {
           return http.Response('gone', 403);
         }
         return http.Response.bytes(
@@ -489,9 +603,39 @@ void main() {
           200,
         );
       });
-      final request = SongSource(
-        clientFactory: () => client,
-      ).download(title: title, directory: work, isCancelled: () => cancelled);
+      final source = SongSource(clientFactory: () => client);
+      var request = source.download(
+        title: title,
+        directory: work,
+        isCancelled: () => cancelled,
+      );
+      final chosen = scenario == 'oversized' ? ids[1] : ids.first;
+      if (combined) {
+        try {
+          await request;
+          fail('按歌名找到合流时必须先征求同意');
+        } on SongSourceConfirmation catch (e) {
+          expect(e.allowMuxed, isTrue);
+          expect(e.sourceLink, endsWith(chosen));
+          expect(downloads, isEmpty);
+          expect(resolved, ids.take(scenario == 'oversized' ? 2 : 1));
+          resolved.clear();
+          request = source.downloadSelection(
+            title: title,
+            sourceLink: e.sourceLink,
+            allowMuxed: true,
+            directory: work,
+            isCancelled: () => cancelled,
+          );
+        }
+      }
+      if (scenario == 'video only') {
+        await expectLater(request, throwsA(isA<SongSourceException>()));
+        expect(await work.list().toList(), isEmpty);
+        expect(resolved, [chosen]);
+        expect(downloads, [chosen], reason: '不能将确认转给另一条投稿');
+        return;
+      }
       if (scenario == 'none' || scenario == 'cancel') {
         await expectLater(
           request,
@@ -508,13 +652,11 @@ void main() {
         expect(downloads, resolved);
       } else {
         final got = await request;
-        final count =
-            scenario == 'valid combined' || scenario == 'HTML5 combined'
-            ? 1
-            : 2;
-        expect(resolved, ids.take(count));
-        expect(downloads, scenario == 'oversized' ? [ids[1]] : ids.take(count));
-        expect(got.pageUrl, endsWith(ids[count - 1]));
+        expect(resolved, combined ? [chosen] : ids.take(2));
+        expect(downloads, scenario == 'combined CDN'
+            ? [chosen, '$chosen-backup']
+            : resolved);
+        expect(got.pageUrl, endsWith(resolved.last));
         expect(await got.file.readAsBytes(), audio);
       }
     });
