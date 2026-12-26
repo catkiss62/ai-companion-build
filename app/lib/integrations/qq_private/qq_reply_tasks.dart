@@ -22,7 +22,9 @@ class QqPendingReply {
     catch (_) {return {};}
   }
   List<Map> get confirmations => (delivery['confirmed'] as List? ?? []).whereType<Map>().toList();
-  bool get allConfirmed => delivery['planned'] is int && (delivery['planned'] as int)>0 && confirmations.length==delivery['planned'];
+  bool get imageMissing => delivery['group_image_required']==true && !confirmations.any((p)=>p['image']==true);
+  bool get allConfirmed => delivery['planned'] is int && (delivery['planned'] as int)>0 &&
+      confirmations.length==delivery['planned'] && !imageMissing;
   Map<String, dynamic>? get draft {
     if (row['failure_phase'] != 'group_boundary' || delivered.isNotEmpty || row['stage'] == 'send_uncertain' ||
         inherited['unknown']==true || (inherited['confirmed'] as List? ?? []).isNotEmpty) return null;
@@ -35,6 +37,7 @@ class QqPendingReply {
     'previous_request_unfinished':!allConfirmed,
     'platform_confirmed':confirmations.isNotEmpty || delivered.isNotEmpty || row['stage']=='sent_archive_failed',
     'all_parts_confirmed':allConfirmed,
+    if(imageMissing)'image_confirmed':false,
     if(delivery['planned'] is int)'planned_parts':delivery['planned'],
     'confirmed_parts':[...(inherited['confirmed'] as List? ?? []),...confirmations],
     'requests': requests,
@@ -137,11 +140,25 @@ class QqReplyTasks {
   Future<void> failure(QqBatch b, String phase) => store.write(b.fence, (sql) async {
     await sql.update('qq_reply_tasks', {'failure_phase':phase}, where:'id=?', whereArgs:[b.id]);
   });
-  Future<void> plan(QqBatch b,int count) => _delivery(b,(d)=>{...d,'planned':count});
+  Future<void> plan(QqBatch b,int count,{bool groupImageRequired=false}) => _delivery(b,(d)=>{
+    ...d,'planned':count,if(b.group && groupImageRequired)'group_image_required':true,
+  });
+  Future<String> finishDelivery(QqBatch b,{required int confirmedParts,required bool groupImageRequired,
+      required bool imageSent,required String sticker}) async {
+    // Generation/upload failure can leave only a text notice. Preserve its
+    // receipt as a partial delivery without scheduling an automatic resend.
+    final noticeOnly=b.group && groupImageRequired && !imageSent && confirmedParts>0;
+    final state=confirmedParts==0?'media_failed':noticeOnly?'partially_sent':'sent';
+    await store.mark(b,state,sticker:imageSent?sticker:'',confirmedParts:noticeOnly?confirmedParts:null);
+    return state;
+  }
   Future<void> confirmed(QqBatch b,int sequence,String text,bool image,String language) => _delivery(b,(d) {
     final receipt=store.receipt(b,sequence);
     final parts=(d['confirmed'] as List? ?? []).whereType<Map>().where((p)=>p['sequence']!=sequence).toList();
+    // A required group picture goes first, even when QQ splits its caption.
+    // A text receipt before that picture belongs only to the failure notice.
     parts.add({'sequence':sequence,'text':text,'image':image,'language':language,
+      if(d['group_image_required']==true && !image && !parts.any((p)=>p['image']==true))'image_status_only':true,
       'platform_id':receipt?.id??'','platform_index':receipt?.index??''});
     return {...d,'confirmed':parts};
   });

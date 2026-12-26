@@ -46,6 +46,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R19 QQ targets, receipts and idle polling
+        working-directory: app
+        run: >-
+          flutter test --no-pub --timeout 120s --reporter expanded
+          test/r19_qq_*_test.dart test/qq_group_runtime_v042137_test.dart
+          test/qq_recovery_v042148_test.dart
       - name: R18 work reminders, calendar follow-up, creative evidence and delivery
         working-directory: app
         run: >-

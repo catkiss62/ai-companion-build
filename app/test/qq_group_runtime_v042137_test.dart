@@ -246,6 +246,23 @@ void main(){
     await File('${root.path}/$id.$attempt.wav').writeAsBytes(raw);
     await db.setSetting('singing_record_v1:$id',jsonEncode(job.toMap()));
   }
+  test('idle QQ poll reads permissions and settings once across conversations',() async {
+    final sql=await db.database;
+    for(var i=0;i<20;i++) {
+      await sql.insert('qq_conversations',{'id':cid('idle-$i'),
+        'scope':QqRuntime.scope(config),'kind':'group','target':'idle-$i'});
+    }
+    var opens=0,configs=0,optionsReads=0;
+    final idle=QqRuntime(store:store,api:api,secure:secure,config:config,
+      allowed:()async{opens++;return true;},now:()=>clock,status:statuses.add,
+      configReader:()async{configs++;return config;},
+      optionsReader:()async{optionsReads++;return const QqOptions();});
+    try {
+      await idle.wakeReplies();
+      expect([opens,configs,optionsReads],[1,1,1]);
+      expect(statuses,isEmpty);
+    } finally {await idle.stop();}
+  });
   test('QQ collection selects outer commands only and leaves ordinary chat alone',() {
     for (final text in ['存','帮我存图','存一下吧','把这张表情存起来','小鲸鱼存表情包','存第二张','存他刚发的图','第一张有点糊，存第二张']) {
       expect(QqCollectionRequest.comment({'content':text}), isNotNull,reason:text);
@@ -1927,6 +1944,106 @@ void main(){
     expect(system, contains('所有群成员使用中性称呼'));
     expect(system, isNot(contains('以「主人」为基础')));
     expect(api.sent, hasLength(1));
+  });
+  for (final scenario in ['direct', 'quote', 'late', 'semantic', 'image', 'caption', 'watch', 'unknown']) {
+    test('R19 daytime mixed sender target: $scenario', () async {
+      options = options.copy(owners: {'group-a': 'bound-member'}, webSearchGroups: {'group-a'});
+      const firstPage = 'https://www.bilibili.com/opus/123456789';
+      const otherPage = 'https://www.bilibili.com/opus/987654321';
+      final pages = <String>[];
+      await runtime.stop();
+      runtime = create(publicWeb: QqPublicWeb(clientFactory: () => MockClient((r) async {
+        final request = jsonDecode(r.body) as Map;
+        pages.addAll((request['urls'] as List).cast<String>());
+        return http.Response('{"results":[]}', 200, headers: {'content-type':'application/json'});
+      })));
+      final picture = scenario == 'image' || scenario == 'caption';
+      final first = event('first', picture ? (scenario == 'image' ? '' : '看这只猫') : '帮我看看 $firstPage',
+          sender: 'bound-member', mention: scenario == 'direct' || picture, image: picture);
+      if (scenario == 'quote') first['message_reference'] = {'message_id':'confirmed'};
+      await runtime.accept(first, group:true);
+      await runtime.accept(event('other', '帮我看看 $otherPage', sender:'other'), group:true);
+      final sql = await db.database;
+      final seq = (await sql.query('qq_archive', columns:['seq'], orderBy:'seq')).first['seq'];
+      if (scenario == 'quote') {
+        await sql.insert('qq_archive', {
+          'id':'receipt', 'conversation_id':cid(), 'platform_id':'confirmed', 'sender':'assistant',
+          'role':'assistant', 'content':'刚发的消息', 'observed_at':clock.millisecondsSinceEpoch,
+          'received_at':clock.millisecondsSinceEpoch,
+        });
+      }
+      var decisions = 0;
+      handler = (r, payload) async {
+        if (payload['stream'] == true) return _sse('我看到啦');
+        if (payload['max_tokens'] == 60) return _json({'safe':true});
+        decisions++;
+        if (scenario == 'late') {
+          await runtime.accept({...first, '_trusted_event_type':'GROUP_AT_MESSAGE_CREATE'}, group:true);
+        }
+        return _json({
+          'participation':scenario == 'watch' || scenario == 'late' ? 'watch' : 'direct',
+          'reply_target':scenario == 'semantic' || scenario == 'watch' ? 'reply_$seq' : 'reply_999999',
+          'public_lookup':'skip',
+        });
+      };
+      await runtime.process(cid());
+      await runtime.process(cid());
+      expect(decisions, 1);
+      expect(await store.pending(cid()), isEmpty);
+      if (scenario == 'watch') {
+        expect(api.sent, isEmpty);
+        expect(pages, isEmpty);
+        return;
+      }
+      final fallback = scenario == 'unknown';
+      expect(api.sent.single['messageId'], fallback ? 'other' : 'first');
+      expect(pages, picture || fallback ? isEmpty : [firstPage]);
+      final body = requests.map((r) => jsonDecode(r.body) as Map).firstWhere((b) => b['stream'] == true);
+      final system = (body['messages'] as List).first['content'] as String;
+      expect(system.contains('这次回复对象是可信绑定本人，序号 $seq'), !fallback);
+      if (picture) expect(vision.calls, 1);
+    });
+  }
+  test('R19 a single JEV decision can target a standalone sticker without forcing a reply', () async {
+    late String choice;
+    await useJev(gateway((r) async {
+      final payload = jsonDecode(jevAnswer({'join':1}, choice:'join').body) as Map;
+      payload['answers']['reply_target'] = {
+        'type':'choice','choice':choice,'confidence':1,'probabilities':{choice:1},
+      };
+      return http.Response(jsonEncode(payload),200,headers:{'content-type':'application/json'});
+    }));
+    const url = 'https://fixture.test/image.png?temporary-token=not-for-export';
+    vision.originals[url] = Uint8List.fromList([5,7,8]);
+    await accept('sticker', '', image:true);
+    final seq = (await store.pending(cid())).single['seq'];
+    choice = 'reply_$seq';
+    await runtime.accept(event('other','插一句',sender:'other'),group:true);
+    await runtime.process(cid());
+    expect(jevRequests,hasLength(1));
+    expect(jevRequests.single.body,contains('reply_target'));
+    expect(vision.calls,1);
+    expect(api.sent.single['messageId'],'sticker');
+  });
+  test('R19 a changed mention during generation leaves the new target pending',() async {
+    var drafts = 0;
+    handler = (r, payload) async {
+      if (payload['stream'] == true) {
+        drafts++;
+        if (drafts == 1) await accept('request', '你怎么看', mention:true);
+        return _sse(drafts == 1 ? '旧回复' : '新回复');
+      }
+      return _json(payload['max_tokens'] == 60 ? {'safe':true} : {'participation':'direct'});
+    };
+    await accept('request', '你怎么看');
+    await runtime.accept(event('other', '插个话', sender:'other'), group:true);
+    await runtime.process(cid());
+    expect(api.sent, isEmpty);
+    expect((await store.pending(cid())).single['platform_id'], 'request');
+    await runtime.process(cid());
+    expect(api.sent.single['messageId'], 'request');
+    expect(api.sent.single['text'], '新回复');
+    expect(await store.pending(cid()), isEmpty);
   });
   test('group address rejection consumes batch and never exposes the draft',()async{
     handler=(r,b)async=>b['stream']==true?_sse('宝贝你好'):_json(b['max_tokens']==60?{'safe':false}:{'participation':'join'});

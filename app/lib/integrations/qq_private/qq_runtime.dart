@@ -204,8 +204,7 @@ class QqRuntime {
       }
       final due=await QqReplyRecovery(store).due(await store.capture(),now().millisecondsSinceEpoch,_enqueued,policy:policy(c,o));
       for(final cid in due) {if(!_enqueued.contains(cid))_enqueue(cid);}
-      for(final row in await store.conversations(scope(c))) {
-        final cid=row['id'] as String;
+      for(final cid in await store.pendingConversationIds(scope(c))) {
         if(!_timers.containsKey(cid) && !_enqueued.contains(cid))await _schedule(cid);
       }
     } catch(_) {status('reply_recovery_wait');}
@@ -347,10 +346,13 @@ class QqRuntime {
     if(b==null) return;
     final anchoredSong=b.group && b.rows.length==1 ? (QqSingingIntent.fromRow(b.rows.single) ?? answer(b.rows.single)): null;
     final replyWindow=anchoredSong==null?QqReplyRecovery.windowMs:QqSingingIntent.replyWindowMs;
+    // The batch cursor covers all arrivals. Its last row need not be the
+    // platform message we respond to, or define that message's reply window.
+    var replyRow = b.rows.last;
     final batchStamp=[for(final r in b.rows)<String,Object?>{'table':'qq_archive','id':r['id'],'version':r['version']}];
     List<Map<String,Object?>> qqStamp=[],echoStamp=[],pendingStamp=[],webStamp=[];Map<String,Object?>? mainStamp;String? stickerStamp,styleStamp;
     Future<bool> current() async {
-      if(!await _enabled() || now().millisecondsSinceEpoch-QqBatch.eventTime(b.rows.last)>=replyWindow || !await store.current(fence)) return false;
+      if(!await _enabled() || now().millisecondsSinceEpoch-QqBatch.eventTime(replyRow)>=replyWindow || !await store.current(fence)) return false;
       final fresh=await configReader();final opts=await optionsReader();
       if(!_sameDevice(fresh) || policy(fresh,opts)!=policy(c,o) || scope(fresh)!=b.conversation['scope']) return false;
       if(b.group && !opts.groups.contains(b.target)) return false;
@@ -386,16 +388,23 @@ class QqRuntime {
       final boundMember = b.group ? o.ownerMembers[b.target] : null;
       bool isBoundOwner(Map<String, Object?> row) => boundMember != null &&
           row['role'] == 'user' && row['owner'] == 1 && row['sender'] == boundMember;
-      var replyRow = b.rows.last;
-      var mentioned=await store.mentioned(b);
+      final reset=int.tryParse(fence.identity['conversation_context_reset_at']??'')??0;
+      final reader=QqArchiveReader(await store.db.database);
+      final mixed = b.group && !wakingGroup && b.rows.any((r) => r['sender'] != b.rows.last['sender']);
+      final directSeqs = await store.directMentionSeqs(b, consume:true);
+      var mentioned=directSeqs.isNotEmpty;
       if(!mentioned && b.rows.every((r) {
         final material=QqMessageMaterial.fromRow(r);
         return (r['content'] as String).trim().isEmpty && material.imageOrigins.isEmpty &&
           material.parts.every((part)=>(part['text'] as String).trim().isEmpty);
       })) {await store.mark(b,'watching');status('watching');return;}
       if(b.group && !o.groups.contains(b.target)) {await store.mark(b,'watching');status('watching');return;}
+      final quote = mixed && !mentioned
+          ? await reader.latestAssistantQuote(b.rows,resetAt:reset,stamp:batchStamp) : null;
+      final fixed = mixed ? QqGroupJudge.dayTarget(b.rows,directSeqs,quote:quote) : null;
+      var targetResolved = !mixed || fixed != null;
+      if (fixed != null) replyRow = fixed;
       if (wakingGroup) {
-        final directSeqs = await store.directMentionSeqs(b);
         if (directSeqs.isEmpty) {
           await store.mark(b, 'watching');_nightListening();return;
         }
@@ -412,7 +421,7 @@ class QqRuntime {
         }
         replyRow = direct.first;
       }
-      final boundOwnerReplySeq = isBoundOwner(replyRow) ? replyRow['seq'] as int : null;
+      int? ownerSeq() => isBoundOwner(replyRow) ? replyRow['seq'] as int : null;
       var songIntent = wakingGroup ? null : anchoredSong;
       var songFact = '';
       var songReceipt = '';
@@ -427,10 +436,9 @@ class QqRuntime {
       }
       pendingStamp=prior?.stamp??[];
       final model=await FirstChannelModel.read(store.db);
-      final reset=int.tryParse(fence.identity['conversation_context_reset_at']??'')??0;
-      final hasFocusAttachments = QqMessageMaterial.fromRow(replyRow).imageOrigins.isNotEmpty;
-      final followupQuestion = wakingGroup || hasFocusAttachments
+      String visionQuestion() => wakingGroup || QqMessageMaterial.fromRow(replyRow).imageOrigins.isNotEmpty
           ? '' : QqVisionReview.followupQuestion(replyRow);
+      var followupQuestion = visionQuestion();
       final visionAt = now().millisecondsSinceEpoch;
       if (!b.group) {
         for (final row in b.rows) {
@@ -520,7 +528,7 @@ class QqRuntime {
       }
       final echo=b.group && !wakingGroup && o.echoEnabled?await echoes.candidate(b,now().millisecondsSinceEpoch):null;
       if(echo!=null)echoStamp=echo.stamp;
-      final reader=QqArchiveReader(await store.db.database);final judge=QqGroupJudge(client,secure,decisions:groupDecisions);
+      final judge=QqGroupJudge(client,secure,decisions:groupDecisions);
       final participation=<String,Object?>{};
       var drawingAddressed=!b.group;
       final webAllowed=b.group && !wakingGroup && o.webSearchGroups.contains(b.target);
@@ -529,7 +537,7 @@ class QqRuntime {
       if (wakingGroup) {
         phase = 'participation';
         status('night_checking');
-        final focus = await _wakeFocus(direct, boundOwnerReplySeq != null,
+        final focus = await _wakeFocus(direct, ownerSeq() != null,
             judge, model, visionAt, reset, current);
         if (focus == null) {
           await store.mark(b, 'watching');_nightResult('night_declined');return;
@@ -567,7 +575,9 @@ class QqRuntime {
         String decision;final cancellation=GenerationCancellationToken();_activeDecision=cancellation;
         try {decision=await judge.decide(model:model,card:'${QqArchiveReader.bound(o.core,1400)}\n只读节律：${rhythm.small}\nApp只读状态：${jsonEncode(await driveProjection())}\n她上次参与：${b.conversation['last_reply_at']}\n现在：${now().toIso8601String()}',
           messages:recent,mentioned:mentioned,newMessageSeqs:b.rows.map((r)=>r['seq'] as int).toList(),
-          newMessages:await reader.participationFocus(b.rows,stamp:smallStamp,resetAt:reset),
+          mixedSenders:mixed,fixedTarget:fixed?['seq'] as int?,
+          newMessages:await reader.participationFocus(b.rows,stamp:smallStamp,resetAt:reset,
+              prioritySeq:fixed?['seq'] as int?),
           songContext: songIntent==null ? const {} : {
             'candidate':songIntent.action,
             if(songIntent.menuAnswer && menu!=null) 'displayed':menu.text,
@@ -577,7 +587,24 @@ class QqRuntime {
         } catch(error) {rethrow;}
         finally {cancellation.cancel();if(identical(_activeDecision,cancellation)) _activeDecision=null;}
         // Re-read evidence after the async judge; the claimed row is a snapshot.
-        mentioned=await store.mentioned(b);
+        Future<void> refreshTarget() async {
+          final fresh = await store.directMentionSeqs(b,consume:true);
+          mentioned = fresh.isNotEmpty;
+          if (!mixed) return;
+          final target = QqGroupJudge.dayTarget(b.rows,fresh,quote:quote,suggestion:judge.replySeq);
+          targetResolved = target != null;
+          if (target == null || target['seq'] != judge.replySeq) {
+            // A batch-wide hint for a different speaker is not permission to
+            // search or to reuse that speaker's earlier draft.
+            judge.publicLookup = 'skip';
+            judge.pendingRelation = 'unclear';
+          }
+          if (target == null || target['seq'] == replyRow['seq']) return;
+          replyRow = target;
+          followupQuestion = visionQuestion();
+          followupObserved = false;
+        }
+        await refreshTarget();
         // An optional answer can disambiguate shorthand, never grant permission.
         if (songIntent?.alias == true && !const {'existing','request','resend'}.contains(judge.songAction)) {
           songIntent=judge.songAction=='unclear' && QqGroupParticipation.addressed(decision,mentioned:mentioned)
@@ -603,7 +630,7 @@ class QqRuntime {
           }
         }
         if(decision=='watch') {
-          mentioned=await store.mentioned(b);
+          await refreshTarget();
           if(!mentioned) {await store.mark(b,'watching');status('watching');return;}
           await tasks.addressed(b);
         }
@@ -634,11 +661,11 @@ class QqRuntime {
           }
           if (songFact.isNotEmpty) reusedDraft=null;
         }
-        if (webAllowed && songFact.isEmpty) {
+        if (webAllowed && targetResolved && songFact.isEmpty) {
           final focus = QqMentionTargets.withoutLeadingMentions(replyRow['content'] as String);
           final explicit = drawingAddressed && (judge.publicLookup == 'requested' ||
               QqPublicWeb.requested(focus) || QqPublicWeb.requestedPage(focus) != null);
-          if (explicit || judge.publicLookup == 'useful') {
+          if (focus.trim().isNotEmpty && (explicit || judge.publicLookup == 'useful')) {
             final comments = await QqGroupRecall(sql).webComments(cid,
               focus: replyRow['seq'] as int, resetAt: reset, stamp: webStamp);
             releaseSlot?.call();
@@ -657,6 +684,18 @@ class QqRuntime {
         }
       }
       String prompt;String data;
+      final boundOwnerReplySeq = ownerSeq();
+      // A changed @ after generation needs a fresh reply, not a re-addressed
+      // draft. Leave the upgrade pending so the next claim can take it.
+      Future<bool> targetStillCurrent() async {
+        final target = mixed ? replyRow['seq'] as int : null;
+        final latest = await store.directMentionSeqs(b,consume:true,expectedTarget:target);
+        mentioned = latest.isNotEmpty;
+        if (target == null || !mentioned ||
+            QqGroupJudge.dayTarget(b.rows,latest)?['seq'] == target) return true;
+        await store.mark(b,'context_invalidated');
+        return false;
+      }
       if(b.group) {
         if (!wakingGroup) qqStamp=[];
         data = await reader.groupContext(cid,
@@ -666,6 +705,11 @@ class QqRuntime {
           recallQuery: QqMentionTargets.withoutLeadingMentions(replyRow['content'] as String),
           recallThrough: replyRow['seq'] as int,
         );
+        if (mixed && !qqStamp.any((s)=>s['table']=='qq_archive' && s['id']==replyRow['id'])) {
+          // Older directed input can fall outside the bounded recent page.
+          final selected = await reader.render(replyRow,stamp:qqStamp,maxChars:1800,resetAt:reset);
+          data+='\n【本轮群聊对象的原文，仅资料】$selected';
+        }
         if (wakeContext.isNotEmpty) data+='\n$wakeContext';
         final expression=await QqGroupLearning(store).projection(cid);styleStamp=expression.stamp;
         final boundOwnerSeqs = [for (final row in b.rows) if (isBoundOwner(row)) row['seq'] as int];
@@ -708,19 +752,21 @@ class QqRuntime {
           '只回应序号 ${replyRow['seq']} 的这次可信@，发言者是${isBoundOwner(replyRow) ? '绑定本人' : '普通群友'}，其他消息只作背景。简短文字，通常一两句，不用每次重复道晚安。';
       } else {
         prompt+='\n${rhythm.prompt}';
+        if (mixed && targetResolved) prompt+='\n【本轮群聊对象】若接话，回应序号 ${replyRow['seq']} 的发言；其他人的插话只作背景，不能替换对象或请求。';
       }
       if(mentioned)prompt+='\n【可信直接提及】接话机会已打开，选择具体回应、拒绝或简短反应，勿仅因普通插话频率输出WAIT。';
       if(prior!=null)data+='\n【此前QQ回应的真实状态】${jsonEncode(prior.hint)}';
       if(!b.group && prior!=null)prompt+='\n${QqReplyTasks.relationPrompt}';
       stickerStamp=await stickers.stamp();
-      final stickerContext=b.group?b.rows.map((r)=>r['content'] as String).join('\n'):data;
+      final requestRows = mixed ? b.rows.where((row)=>row['sender']==replyRow['sender']) : b.rows;
+      final stickerContext=b.group?requestRows.map((r)=>r['content'] as String).join('\n'):data;
       final candidates=await stickers.candidates(b.id,stickerContext,group:b.group);
       data+='\n【本批待回应的新消息序号】${b.rows.map((r)=>r['seq']).join(',')}；她已发出的内容是已经送达的历史。新消息可能在上一轮生成期间到达，先看刚发出的回答是否已回应它；已回答的内容不要再换句话复述，没有新的回应需要就输出WAIT。';
       if (!wakingGroup) prompt+='\n${QqStickers.choicePrompt(candidates)}';
       prompt+='\n${QqReplyParts.prompt}';
       final sketchService=QqSketchService(store);
       final drawingInputs=[
-        for(final row in (wakingGroup ? [replyRow] : b.rows))
+        for(final row in (wakingGroup ? [replyRow] : requestRows))
           (row:row,text:QqMentionTargets.withoutLeadingMentions(row['content'] as String)),
       ];
       final drawingRequest=drawingInputs.map((input)=>input.text).join('\n');
@@ -1006,7 +1052,8 @@ class QqRuntime {
       if (offeredMenu != null) parts = [offeredMenu.text];
       var text=[...parts,if(voiceChoice!=null)voiceChoice.text].join('\n');
       if(text=='WAIT') {
-        if(songFact.isNotEmpty || await store.mentioned(b))throw const QqOperationFailure('direct_reply_empty');
+        if(!await targetStillCurrent())return;
+        if(songFact.isNotEmpty || mentioned)throw const QqOperationFailure('direct_reply_empty');
         await store.mark(b,continuedPrior?'interrupted':'watching');return;
       }
       if(text.isEmpty && selected==null && !hasDrawing && echoChoice==null) throw StateError('reply_invalid');
@@ -1014,6 +1061,8 @@ class QqRuntime {
       var caption=echoChoice!=null?echo!.description:selected?.record.caption??'';
       QqSketch? drawing;
       QqIllustration? illustration;
+      final groupImageRequired=b.group && (hasDrawing ||
+          reusedDraft?['image_status_only']==true && reusedDraft?['raw']==raw);
       if(sketchChoice!=null) {
         phase='sketch_generation';
         // Keep this cid locked until upload/send completes. Other conversations
@@ -1056,6 +1105,7 @@ class QqRuntime {
         }
       }
       await tasks.saveDraft(b,{'raw':hasDrawing && drawing==null && illustration==null?parts.join(QqReplyParts.separator):raw,
+        if(groupImageRequired && drawing==null && illustration==null)'image_status_only':true,
         'sticker_key':selected?.record.usageKey??'','echo_key':echoChoice!=null?echo!.usageKey:'',
         'sketch_svg':drawing?.svg??'','sketch_description':drawing?.description??''});
       phase='group_boundary';
@@ -1127,14 +1177,14 @@ class QqRuntime {
       }
       await store.mark(b,'generated',text:text,sticker:stickerKey);
       phase='send';
-      await store.mentioned(b);
-      var partStartedAt=0;
+      if (!await targetStillCurrent()) return;
+      var partStartedAt=0,confirmedParts=0;
       await QqReplyDelivery(api).send(group:b.group,target:b.target,messageId:replyRow['platform_id'] as String,
         text:text,messages:parts,fileInfo:fileInfo,current:current,beforeSend:() async {
           await store.mark(b,'sending');
           if(stickerDigest!=null)partStartedAt=now().millisecondsSinceEpoch;
         },
-        planned:(count)=>tasks.plan(b,count),
+        planned:(count)=>tasks.plan(b,count,groupImageRequired:groupImageRequired),
         confirmedPart:(sequence,content,image,language) async {
           // The actual image part can be captioned or sent separately on
           // platform rejection. Upload alone is never a sending receipt.
@@ -1147,7 +1197,10 @@ class QqRuntime {
           await commitWake(); // Retry only the local receipt if its first commit failed.
           await tasks.confirmed(b,sequence,content,image,language);
         },
-        received:(sequence,receipt)=>store.received(b,sequence,platformId:receipt.id,platformIndex:receipt.index),
+        received:(sequence,receipt) {
+          confirmedParts++;
+          store.received(b,sequence,platformId:receipt.id,platformIndex:receipt.index);
+        },
         confirmed:() async {
           sentAny=true;
           if (wakingGroup && firstWakeReceipt == null) {
@@ -1169,11 +1222,12 @@ class QqRuntime {
           sentAny=true;if(image)imageSent=true;await store.sentPart(b,sequence,content,image?caption:'',now().millisecondsSinceEpoch,sketchSvg:image?drawing?.svg??'':'');
         });
       if (sentAny && offeredMenu != null && await current()) _songMenus[menuKey] = offeredMenu;
-      await store.mark(b,sentAny?'sent':'media_failed',sticker:imageSent?stickerKey:'');
+      final state=await tasks.finishDelivery(b,confirmedParts:confirmedParts,
+          groupImageRequired:groupImageRequired,imageSent:imageSent,sticker:stickerKey);
       if (wakingGroup) {
-        _nightResult(sentAny?'night_sent':'night_failed');
+        _nightResult(state=='sent'?'night_sent':state=='partially_sent'?state:'night_failed');
       } else {
-        status(sentAny?'reply_sent':'media_failed');
+        status(state=='sent'?'reply_sent':state);
       }
     } catch(error) {
       if(error is QqDeliveryFailure && error.archiveFailed)phase='archive';
@@ -1408,6 +1462,9 @@ class QqRuntime {
       // Explicit permission failures and unknown sends are not retried elsewhere.
       await api.sendMessage(group:false,target:c.owner,messageId:'',sequence:1,text:text,current:current);
       remoteSent=true;
+      // Active sends share the same lookup key. Pin this reply before any
+      // local writes or retries can yield to a later share.
+      final receipt=api.receiptFor(group:false,target:c.owner,messageId:'',sequence:1);
       try {await store.write(fence,(txn) async {
         if(!await offer.matches(txn))throw const BrainWorkInvalidated();
         await txn.update('qq_shares',{'state':'sent_archive_pending'},where:'id=?',whereArgs:[offer.id]);
@@ -1415,10 +1472,9 @@ class QqRuntime {
       for(var attempt=0;;attempt++) {
       try {await store.write(fence,(txn) async {
         if(!await offer.matches(txn)) throw const BrainWorkInvalidated();
-        final cid=QqStore.conversationId(scope(c),'private',c.owner);final at=now().millisecondsSinceEpoch;
-        await txn.rawInsert('INSERT OR IGNORE INTO qq_conversations(id,scope,kind,target) VALUES(?,?,?,?)',[cid,scope(c),'private',c.owner]);
-        await txn.rawInsert('INSERT OR IGNORE INTO qq_archive(id,conversation_id,platform_id,sender,role,content,observed_at,received_at) VALUES(?,?,?,?,?,?,?,?)',
-          ['share:${offer.id}',cid,'','assistant','assistant',text,at,at]);
+        final at=now().millisecondsSinceEpoch;
+        await QqStore.archiveOwnerShare(txn,scope:scope(c),owner:c.owner,shareId:offer.id,text:text,at:at,
+          platformId:receipt.id,platformIndex:receipt.index);
         await offer.delivered(txn,'qq:${c.owner}',at);
       });break;}catch(_) {if(attempt>0 || !await current())rethrow;}
       }

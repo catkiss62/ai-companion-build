@@ -36,6 +36,21 @@ void main() {
     observedAt:now,receivedAt:now,mentioned:mention,replyTo:reply,contextMeta:context,policy:'policy');
   Future<QqBatch> claim(int through) async => (await store.claim(await store.capture(conversationId:cid),cid,through,now,policy:'policy'))!;
 
+  test('QQ poll skips idle and assistant rows but keeps late mentions until consumed',() async {
+    final seq=(await add('poll'))!;
+    expect(await store.pendingConversationIds(scope),[cid]);
+    expect(await store.pendingConversationIds('other-scope'),isEmpty);
+    await store.mark(await claim(seq),'watching');
+    await store.append(fence:await store.capture(conversationId:cid),scope:scope,
+      kind:'group',target:'g',platformId:'sent',sender:'self',text:'收到',
+      observedAt:now,receivedAt:now,role:'assistant');
+    expect(await store.pendingConversationIds(scope),isEmpty);
+    expect(await add('poll',mention:true),seq);
+    expect(await store.pendingConversationIds(scope),[cid]);
+    await store.mark(await claim(seq),'watching');
+    expect(await store.pendingConversationIds(scope),isEmpty);
+  });
+
   for(final stage in ['sent','send_uncertain','partially_sent','failed']) {
     test('one platform message, one automatic retry owner after late mention: $stage',()async{
       final recovery=QqReplyRecovery(store);

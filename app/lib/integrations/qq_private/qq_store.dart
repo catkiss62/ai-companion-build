@@ -68,21 +68,22 @@ class QqStore {
       whereArgs:[cid,seq],orderBy:'through_seq',limit:1);
     return legacy.isNotEmpty && const {'sent','sent_archive_pending','sent_archive_failed','partially_sent','send_uncertain'}.contains(legacy.single['state']);
   }
-  Future<bool> mentioned(QqBatch b)=>write(b.fence,(sql) async {
-    final ids=b.rows.map((r)=>r['seq']).toList();final slots=List.filled(ids.length,'?').join(',');
-    final rows=await sql.query('qq_archive',columns:['seq'],where:'seq IN ($slots) AND mentioned=1',whereArgs:ids,limit:1);
-    if(rows.isNotEmpty)await sql.update('qq_attention_events',{'consumed':1},where:'conversation_id=? AND consumed=0 AND archive_seq IN ($slots)',whereArgs:[b.cid,...ids]);
-    return rows.isNotEmpty;
-  });
+  Future<bool> mentioned(QqBatch b) async =>
+      (await directMentionSeqs(b, consume: true)).isNotEmpty;
   static const groupWakeCooldown = Duration(minutes: 30);
   static String groupWakeKey(String cid) => 'qq_group_wake_at_v1:$cid';
 
-  Future<Set<int>> directMentionSeqs(QqBatch b) => write(b.fence, (sql) async {
+  // Read the actual senders' rows and consume their late upgrades atomically.
+  Future<Set<int>> directMentionSeqs(QqBatch b, {bool consume = false, int? expectedTarget}) => write(b.fence, (sql) async {
     final ids = b.rows.map((r) => r['seq']).toList();
     final slots = List.filled(ids.length, '?').join(',');
     final rows = await sql.query('qq_archive', columns: ['seq'],
       where: "conversation_id=? AND seq IN ($slots) AND role='user' AND mentioned=1",
-      whereArgs: [b.cid, ...ids]);
+      whereArgs: [b.cid, ...ids],orderBy:'seq DESC');
+    if (consume && rows.isNotEmpty && (expectedTarget == null || rows.first['seq'] == expectedTarget)) {
+      await sql.update('qq_attention_events', {'consumed':1},
+          where:'conversation_id=? AND consumed=0 AND archive_seq IN ($slots)', whereArgs:[b.cid,...ids]);
+    }
     return rows.map((row) => row['seq'] as int).toSet();
   });
 
@@ -199,6 +200,28 @@ class QqStore {
   """;
   Future<List<Map<String,Object?>>> pending(String cid) async =>
       (await db.database).rawQuery(_pendingRowsSql, [cid, 0x7fffffffffffffff]);
+
+  // Preselect only. Keep the same scope and 200-conversation window as
+  // conversations(), including late @ events behind the checked cursor.
+  // Scheduling and claiming still read the current policy and exact rows.
+  Future<List<String>> pendingConversationIds(String scope) async {
+    final rows = await (await db.database).rawQuery("""
+      SELECT c.id FROM (
+        SELECT id, checked_seq, rowid AS recency FROM qq_conversations
+        WHERE scope=? ORDER BY rowid DESC LIMIT 200
+      ) AS c
+      WHERE EXISTS (
+        SELECT 1 FROM qq_archive n
+        WHERE n.conversation_id=c.id AND n.seq>c.checked_seq AND n.role='user'
+      ) OR EXISTS (
+        SELECT 1 FROM qq_attention_events e
+        CROSS JOIN qq_archive m ON m.seq=e.archive_seq
+        WHERE e.conversation_id=c.id AND e.consumed=0
+          AND m.conversation_id=c.id AND m.role='user'
+      ) ORDER BY c.recency DESC
+    """, [scope]);
+    return [for (final row in rows) row['id'] as String];
+  }
   Future<List<Map<String,Object?>>> conversations(String scope) async=>(await db.database).query('qq_conversations',where:'scope = ?',whereArgs:[scope],orderBy:'rowid DESC',limit:200);
   Future<List<Map<String,Object?>>> images(int seq) async=>(await db.database).query('qq_images',where:'archive_seq = ?',whereArgs:[seq],orderBy:'ordinal');
   Future<QqBatch?> claim(BrainWorkFence fence,String cid,int through,int now,{String policy='',String authorityKey='',String authority=''})=>write(fence,(txn) async {
@@ -252,6 +275,16 @@ class QqStore {
       if(const {'watching','context_invalidated','address_rejected','sent'}.contains(state))'draft':''},where:'id=?',whereArgs:[b.id]);
     final raw=await BrainWorkFence.value(txn,QqFailure.historyKey);
     await txn.rawInsert('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',[QqFailure.historyKey,QqFailureHistory.finish(raw,b.id,state)]);
+  }
+  /// The local share id deduplicates archive retries. Only QQ's own receipt
+  /// can be used to resolve a quote, and only in the owner's private chat.
+  static Future<void> archiveOwnerShare(Transaction txn,{required String scope,required String owner,
+      required String shareId,required String text,required int at,required String platformId,required String platformIndex}) async {
+    final cid=conversationId(scope,'private',owner);
+    await txn.rawInsert('INSERT OR IGNORE INTO qq_conversations(id,scope,kind,target) VALUES(?,?,?,?)',[cid,scope,'private',owner]);
+    await txn.insert('qq_archive',{'id':'share:$shareId','conversation_id':cid,'platform_id':platformId,
+      'context_meta':platformIndex.isEmpty?'':QqMessageMaterial(kind:'message',index:platformIndex).encode(),
+      'sender':'assistant','role':'assistant','content':text,'observed_at':at,'received_at':at},conflictAlgorithm:ConflictAlgorithm.ignore);
   }
   Future<void> sentPart(QqBatch b,int part,String text,String sticker,int now,{String sketchSvg='',String voiceLanguage='',String voiceProfile=''})=>write(b.fence,(txn) async {
     if(!await QqArchiveReader(txn).matches([for(final r in b.rows){'table':'qq_archive','id':r['id'],'version':r['version']}])) throw const BrainWorkInvalidated();
