@@ -52,6 +52,8 @@ class CreativeWorker {
     var delivering = false;
     final worker = CreativeWorker(db, triggerSource: triggerSource);
     final delivery = CreativeDelivery(db);
+    final workPoll = CreativeQueuePoll();
+    final noticePoll = CreativeQueuePoll();
     final recovery = triggerSource == 'foreground_poll' ? CreativeRecheck(db) : null;
     var maintaining = false;
     var workKeysRetired = false;
@@ -111,22 +113,26 @@ class CreativeWorker {
       unawaited(maintain());
       if (!running) {
         running = true;
-        unawaited(() async { try { await worker.runOnce(); } catch (_) {} finally { running = false; } }());
+        unawaited(() async { try { await worker.runOnce(poll: workPoll); } catch (_) {} finally { running = false; } }());
       }
       if (!delivering) {
         delivering = true;
-        unawaited(() async { try { await delivery.runOnce(); } catch (_) {} finally { delivering = false; } }());
+        unawaited(() async { try { await delivery.runOnce(poll: noticePoll); } catch (_) {} finally { delivering = false; } }());
       }
     });
   }
 
   /// One model turn plus its durable tools. Chat has its own client and lease;
   /// an ordinary message neither cancels nor restarts this authorized work.
-  Future<void> runOnce() async {
+  Future<void> runOnce({CreativeQueuePoll? poll}) async {
+    if (poll != null && !poll.begin(now())) return;
     if (!await db.brainWorkAllowed()) return;
     final store = CreativeStore(db);
-    final candidates = (await store.list(pendingOnly: true, includePrivate: true)).reversed.where(
+    final active = await store.list(pendingOnly: true, includePrivate: true);
+    if (active.isEmpty) { poll?.markEmpty(now()); return; }
+    final candidates = active.reversed.where(
         (w) => (w['retry_at'] as num? ?? 0) <= now().millisecondsSinceEpoch).toList();
+    if (candidates.isEmpty) return;
     final autonomousIdle = await CreativeAutonomyPolicy.idle(await db.database, now());
     candidates.removeWhere((w) => CreativeAutonomyPolicy.autonomous(w) && !autonomousIdle);
     // Private work has no promised publication time. Keep its checkpoints and

@@ -28,6 +28,29 @@ class CreativeRestoreChoice {
   final BrainWorkFence _fence;
 }
 
+/// One clock per lane in each Flutter engine. A local commit wakes both lanes
+/// on the next 5s tick. Writes from another isolate are picked up within 30s.
+/// Only actually empty queues sleep. Retries and in-progress jobs keep ticking.
+class CreativeQueuePoll {
+  static int _revision = 0;
+  static void wake() { _revision++; }
+  int _seen = 0;
+  DateTime? _emptyAt;
+
+  bool begin(DateTime at) {
+    final empty = _emptyAt;
+    if (empty != null && _seen == _revision &&
+        at.difference(empty).abs() < const Duration(seconds: 30)) return false;
+    // Record this before awaiting SQLite. A commit racing an empty read must
+    // invalidate that result, even if the read completes after the commit.
+    _seen = _revision;
+    _emptyAt = null;
+    return true;
+  }
+
+  void markEmpty(DateTime at) { _emptyAt = at; }
+}
+
 class CreativeStore {
   CreativeStore(this.db, {this.beforeLocalCommit});
   final AppDatabase db;
@@ -41,8 +64,8 @@ class CreativeStore {
   Future<List<Map<String, dynamic>>> list({bool pendingOnly = false, bool includePrivate = false}) async {
     final handle = await db.database;
     final keys = await handle.query('settings', columns: ['key'],
-        where: pendingOnly ? 'key LIKE ? AND (value LIKE ? OR value LIKE ? OR value LIKE ?)' : 'key LIKE ?',
-        whereArgs: ['${CreativeContract.metaPrefix}%', if (pendingOnly) ...['%"status":"queued"%', '%"status":"building"%', '%"status":"checking"%']]);
+        where: pendingOnly ? 'key GLOB ? AND (value LIKE ? OR value LIKE ? OR value LIKE ?)' : 'key GLOB ?',
+        whereArgs: ['${CreativeContract.metaPrefix}*', if (pendingOnly) ...['%"status":"queued"%', '%"status":"building"%', '%"status":"checking"%']]);
     final works = <Map<String, dynamic>>[];
     for (final row in keys) {
       final work = CreativeContract.decode(await db.getSetting(row['key'] as String));
@@ -105,9 +128,13 @@ class CreativeStore {
     final owned = fence ?? await db.captureBrainWorkFence();
     if (owned == null) return false;
     final id = after['id'] as String;
-    return db.setSettingsAtomically({key(id): jsonEncode(after), ...extra},
+    final saved = await db.setSettingsAtomically({key(id): jsonEncode(after), ...extra},
         expectedSettings: {key(id): before.isEmpty ? '' : jsonEncode(before)},
         workFence: owned, creativeAlbumImage: albumImage);
+    if (saved && (extra.containsKey('${CreativeContract.noticePrefix}$id') ||
+        (!CreativeContract.active.contains(before['status']) &&
+            CreativeContract.active.contains(after['status'])))) CreativeQueuePoll.wake();
+    return saved;
   }
 
   /// Compatibility entry for trusted local callers. Chat tools must use the
@@ -155,7 +182,7 @@ class CreativeStore {
     final binding = await CreativeModelBinding.capture();
     final handle = await db.database;
     try {
-      return await handle.transaction((txn) async {
+      final result = await handle.transaction((txn) async {
         requireTurnNotCancelled(isCancelled);
         var id = workId.isEmpty ? CreativeContract.hash(requestId).substring(0, 24) : workId;
         var before = CreativeContract.decode(await BrainWorkFence.value(txn, key(id)));
@@ -335,6 +362,8 @@ class CreativeStore {
         requireTurnNotCancelled(isCancelled);
         return CreativeCommissionResult(CreativeCommissionStatus.accepted, after);
       });
+      if (result.accepted) CreativeQueuePoll.wake();
+      return result;
     } on TurnCommitCancelled {
       return const CreativeCommissionResult(CreativeCommissionStatus.staleAttempt);
     }
@@ -387,7 +416,7 @@ class CreativeStore {
     final binding = action == 'resume' ? await CreativeModelBinding.capture() : null;
     final handle = await db.database;
     try {
-      return await handle.transaction((txn) async {
+      final result = await handle.transaction((txn) async {
         final payload = {'work_id': target.workId, 'request_id': target.requestId, 'action': action};
         if (attemptFence != null) {
           final admission = await TurnExecutionStore.inspectLocalInTransaction(txn,
@@ -498,6 +527,8 @@ class CreativeStore {
         return settled(action == 'delete'
           ? CreativeControlStatus.deleted : CreativeControlStatus.applied, after);
       });
+      if (action == 'resume' && result.applied) CreativeQueuePoll.wake();
+      return result;
     } on TurnCommitCancelled {
       return const CreativeControlResult(CreativeControlStatus.staleTarget);
     }
