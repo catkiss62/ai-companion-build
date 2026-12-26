@@ -198,10 +198,12 @@ class WorkHistoryLookup {
           return result('无效的续读位置',{'file':target},found:false);
         }
         final requestedParagraph = label == null ? null : _paragraphNumber(label);
+        final savedParagraph = pointer?['paragraph'] as int?;
+        final savedOffset = pointer?['next_offset'] as int?;
         final resume = supplied != null && supplied > 0 ||
-            continuing && (label == null || requestedParagraph == pointer?['paragraph']);
-        final n = label != null ? requestedParagraph : resume ? pointer?['paragraph'] as int? : null;
-        if (label != null && (n == null || n < 1)) {
+            continuing && (label == null || requestedParagraph == savedParagraph);
+        final n = label != null ? requestedParagraph : (resume ? savedParagraph : null);
+        if ((label != null && n == null) || (n != null && n < 1)) {
           return result('未能确认段号，请用数字指定',{'file':target},found:false);
         }
         if (resume && (pointer == null || pointer['file'] != target || pointer['location'] != location ||
@@ -215,9 +217,9 @@ class WorkHistoryLookup {
           if(n>sections.length) return result('未找到第 $n 段',{'file':target,'paragraphs':sections.length},found:false);
           excerpt = sections[n-1];
         }
-        final offset = resume ? supplied ?? pointer?['next_offset'] as int? : 0;
+        final offset = resume ? (supplied ?? savedOffset) : 0;
         if (offset == null || offset < 0 || offset > excerpt.length ||
-            resume && offset != pointer?['next_offset']) {
+            resume && offset != savedOffset) {
           return result('没有对应的续读位置',{'file':target},found:false);
         }
         var end = (offset+4500).clamp(0,excerpt.length).toInt();
