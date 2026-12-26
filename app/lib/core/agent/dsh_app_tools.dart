@@ -180,6 +180,10 @@ class DshAppTools {
       'app_island_status',
       '查看本机行程、限时活动及私信委托。问到已办委托也用此工具，优先按人或日期查询。核对结果无需重发。',
     ),
+    _tool(
+      'app_island_record',
+      '只读查询自己在鱼缸岛的近期战绩。问门后游戏名次、输赢或得分时先查这里。无参数。',
+    ),
     if (canLook)
       _tool(
         'app_island_look',
@@ -236,6 +240,15 @@ class DshAppTools {
       'local': true,
     };
     if (await stopped()) return result('操作已取消。', status: 'blocked');
+    if (name == 'app_island_record') {
+      if (args.isNotEmpty) return result('只可查询自己的近期战绩，无需参数。', status: 'blocked');
+      final record = await service.recentGameRecord(nonce);
+      if (await stopped()) return result('查询已取消。', status: 'stopped');
+      return {
+        ...result(record.text, status: record.status),
+        if (record.status == 'failed') 'stage': '查询失败',
+      };
+    }
     if (name == 'app_island_status') {
       var current = await service.islandPrivateStatus(
         nonce,

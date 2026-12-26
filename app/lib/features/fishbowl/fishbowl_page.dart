@@ -37,6 +37,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
   String? _confirmedBinding;
   String? summary;
   bool busy = false;
+  bool _readingGameRecord = false;
   bool showingDecisions = false;
   int _localRevision = 0;
   int? _readingRevision;
@@ -340,6 +341,43 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
       ),
     );
     if (mounted && fish?['binding'] == binding) _reloadReceipts();
+  }
+
+  // This is a one-off read. It must not refresh the wallet, mark a cached
+  // itinerary as fresh, or display a previous binding's results after a switch.
+  Future<void> _showGameRecord() async {
+    final epoch = fish?['epoch'];
+    if (busy || _readingGameRecord || fish?['enabled'] != true || epoch is! int) return;
+    final binding = nonce;
+    final revision = _localRevision;
+    final api = service;
+    bool matches(Map<String, dynamic>? profile) =>
+        profile?['binding'] == binding && profile?['epoch'] == epoch && profile?['enabled'] == true;
+    setState(() => _readingGameRecord = true);
+    String text;
+    try {
+      if (!matches(await api.current()) || !mounted || revision != _localRevision) return;
+      final record = await api.recentGameRecord(binding);
+      if (!matches(await api.current())) return;
+      text = record.text;
+    } catch (_) {
+      text = '暂时无法查询岛上战绩，请稍后再试。';
+    } finally {
+      if (mounted) setState(() => _readingGameRecord = false);
+    }
+    if (!mounted || revision != _localRevision || !matches(fish) ||
+        ModalRoute.of(context)?.isCurrent != true) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('岛上近期战绩'),
+        scrollable: true,
+        content: SelectableText(text),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭')),
+        ],
+      ),
+    );
   }
 
   Widget _heldTile(Map<String, dynamic> f) {
@@ -675,6 +713,15 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                   nonce: nonce,
                   enabled: f['enabled'] == true,
                 ),
+                if (f['enabled'] == true)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: busy || _readingGameRecord ? null : _showGameRecord,
+                      icon: const Icon(Icons.emoji_events_outlined),
+                      label: Text(_readingGameRecord ? '正在查询战绩…' : '查询近期战绩（测试）'),
+                    ),
+                  ),
                 const SizedBox(height: 9),
                 Row(
                   children: [

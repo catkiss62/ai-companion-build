@@ -13,6 +13,9 @@ typedef _Rows = List<Map<String, Object?>>;
 class _Trip extends Fake implements IslandService {
   final at = DateTime.utc(2026, 12, 12, 10, 41).millisecondsSinceEpoch;
   String binding = 'slot-a';
+  int epoch = 1;
+  int recordReads = 0;
+  Completer<IslandGameRecord>? delayedRecord;
   bool enabled = true;
   bool? here = true;
   bool? open = true;
@@ -45,6 +48,7 @@ class _Trip extends Fake implements IslandService {
   @override
   Future<Map<String, dynamic>> current() async => {
     'binding': binding,
+    'epoch': epoch,
     'id': binding,
     'name': '丶浅浅',
     'enabled': enabled,
@@ -61,6 +65,14 @@ class _Trip extends Fake implements IslandService {
     'cents': 100,
     'quotas': {'photo': 5, 'art': 2, 'paint': 2, 'song': 2},
   };
+
+  @override
+  Future<IslandGameRecord> recentGameRecord(String nonce) async {
+    recordReads++;
+    if (nonce != binding) throw StateError('wrong binding');
+    if (delayedRecord != null) return delayedRecord!.future;
+    return const IslandGameRecord('门后比赛 · 第三名');
+  }
 
   @override
   Future<void> configure(String nonce, int cents, Map<String, int> quotas) async {
@@ -125,6 +137,41 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  const recordButton = '查询近期战绩（测试）';
+
+  testWidgets('game record is an explicit read independent of wallet refresh', (tester) async {
+    final trip = _Trip()..failed = true;
+    await _show(tester, trip);
+    expect(trip.recordReads, 0);
+    await tester.scrollUntilVisible(find.text(recordButton), 140);
+    await _tap(tester, recordButton);
+    expect(find.text('岛上近期战绩'), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is SelectableText && w.data == '门后比赛 · 第三名'),
+        findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(trip.recordReads, 1);
+    expect(trip.refreshes, 1);
+    await tester.scrollUntilVisible(find.text('这次没有连上岛服'), -140);
+    expect(find.text('这次没有连上岛服'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a slow game record cannot cross a new epoch on the same binding', (tester) async {
+    final trip = _Trip()..delayedRecord = Completer<IslandGameRecord>();
+    await _show(tester, trip);
+    await tester.scrollUntilVisible(find.text(recordButton), 140);
+    await _tap(tester, recordButton);
+    expect(trip.recordReads, 1);
+    expect(find.text('正在查询战绩…'), findsOneWidget);
+    trip.epoch++;
+    trip.delayedRecord!.complete(const IslandGameRecord('旧战绩'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text(recordButton), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('pending trip follows local receipt once and stops polling', (tester) async {
     final trip = _Trip()..action = 'walk'..stage = '待核对'..failed = true;
     await _show(tester, trip);
@@ -295,6 +342,8 @@ void main() {
       ..enabled = false
       ..error = '无法打开本机记录';
     await _show(tester, trip);
+    expect(find.text(recordButton), findsNothing);
+    expect(trip.recordReads, 0);
     await _tap(tester, '她的决定');
     expect(find.text('无法打开本机记录'), findsOneWidget);
     trip.error = null;

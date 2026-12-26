@@ -334,6 +334,10 @@ class IslandClient {
   Future<Map<String, dynamic>> rules(String token, String have) =>
       _send(token, 'isle/static', query: {if (have.isNotEmpty) 'v': have});
 
+  // Same fixed, owner-only read as the official /town record command.
+  Future<Map<String, dynamic>> gameRecord(String token) =>
+      _send(token, 'record', timeout: const Duration(seconds: 8));
+
   Future<double?> spriteHeight(String token, String fish) async {
     final own = await _send(token, 'look');
     if (own['_staleRead'] == true ||

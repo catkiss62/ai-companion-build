@@ -11,6 +11,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../storage/secure_config.dart';
 import 'island_client.dart';
+import 'island_game_record.dart';
 import 'island_reading.dart';
 import 'island_identity.dart';
 import 'island_rest.dart';
@@ -26,6 +27,7 @@ import 'island_guide.dart';
 import 'island_photo_library.dart';
 import 'island_photo_vision.dart';
 import 'island_scene_vision.dart';
+export 'island_game_record.dart';
 part 'island_scene.dart';
 part 'island_life.dart';
 part 'island_appointments.dart';
@@ -543,6 +545,31 @@ class IslandService {
     if (!on) await dshStop(currentBinding: true, nonce: nonce);
     await store.setEnabled(b['id'] as String, on);
   });
+
+  /// On demand only. A read must not advance the event cursor or refresh
+  /// the balance, and a response from a previous binding must not be shown.
+  Future<IslandGameRecord> recentGameRecord(String nonce) async {
+    try {
+      final b = await _require(nonce, enabled: true);
+      final fish = b['id'] as String;
+      final profile = await store.profile(fish, withBudget: false);
+      if (profile['enabled'] != true) return IslandGameRecord.cancelled;
+      final epoch = profile['epoch'] as int;
+      final data = await client.gameRecord(b['token'] as String);
+      if (!await sameIslandOwner(nonce, epoch)) return IslandGameRecord.cancelled;
+      return IslandGameRecord.parse(data, fish);
+    } on IslandError catch (e) {
+      final message = switch (e.status) {
+        401 || 403 => '岛服未授权查询战绩，请检查绑定。',
+        404 => '岛服未提供战绩接口或记录，无法核实本局。',
+        429 => '战绩查询过于频繁，请稍后再试。',
+        _ => '战绩查询失败，请检查同步和网络后重试。',
+      };
+      return IslandGameRecord(message, status: 'failed');
+    } catch (_) {
+      return const IslandGameRecord('暂时无法核实战绩，请稍后再试。', status: 'failed');
+    }
+  }
 
   Future<String> guide(
     String nonce, {

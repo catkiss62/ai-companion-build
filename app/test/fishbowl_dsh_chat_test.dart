@@ -158,6 +158,8 @@ class ChatBridge implements DshTransport {
 
 class IslandFixture {
   DateTime now = DateTime.utc(2026, 12, 14, 9);
+  final recordRequests = <http.Request>[];
+  Future<http.Response> Function()? recordReply;
   final host = ChatBridge();
   late IslandService service;
   late IslandStore store;
@@ -205,6 +207,10 @@ class IslandFixture {
           },
       client: IslandClient(
         open: () => MockClient((request) async {
+          if (request.url.pathSegments.last == 'record') {
+            recordRequests.add(request);
+            return recordReply!();
+          }
           if (request.method == 'GET' && request.url.pathSegments.last == 'phone') {
             return http.Response('{"ok":true,"on":true,"threads":[]}', 200);
           }
@@ -295,6 +301,100 @@ void main() {
   setUp(() async {
     f = IslandFixture();
     await f.open();
+  });
+
+  test('private record tool reads once without writing, leaking or guessing', () async {
+    f.recordReply = () async => http.Response.bytes(utf8.encode(jsonEncode({
+      'fish_id': 'me',
+      'recent': [
+        {
+          'game_zh': '门后友谊赛', 'ended': 1798200000, 'venue_name': '测试馆',
+          'outcome_zh': '胜', 'rank': 2, 'score': 0, 'points': -1,
+          'players': ['other-fish'],
+        },
+        {'game': 'cards', 'fish_id': 'other-fish', 'rank': 1},
+      ],
+      'recent_receipts': [{'reason': 'private-receipt', 'balance': 123}],
+      'places': {'arcade': {'best': {'a': {'score': 9999}}}},
+    })), 200);
+    final facts = await f.chat('鱼缸岛，查查门后游戏这局第几名？', [
+      [call('record1', 'app_island_record')],
+      [call('record2', 'app_island_record')],
+    ], writes: false);
+    final request = f.recordRequests.single;
+    expect(request.method, 'GET');
+    expect(request.url.path, '/town/api/outside/record');
+    expect(request.url.hasQuery, isFalse);
+    expect(request.bodyBytes, isEmpty);
+    expect(f.host.invoked, isEmpty);
+    expect(f.host.sent, isEmpty);
+    for (final s in ['测试馆', '第2名', '胜', '得分 0', '积分 -1']) {
+      expect(facts, contains(s));
+    }
+    for (final s in ['other-fish', 'private-receipt', '9999', '第1名']) {
+      expect(facts, isNot(contains(s)));
+    }
+    final fact = (jsonDecode(facts) as List).first as Map;
+    expect(fact['submitted'], isFalse);
+    expect(fact['confirmed'], isFalse);
+  });
+
+  test('record has no target, path or write parameters', () async {
+    final facts = await f.chat('查一下鱼缸岛战绩', [
+      [call('bad', 'app_island_record', {'fish_id': 'other'})],
+    ]);
+    expect(facts, contains('blocked'));
+    expect(f.recordRequests, isEmpty);
+    expect(f.host.sent, isEmpty);
+  });
+
+  test('record treats missing rank, empty data and unverified reads separately', () async {
+    final r = IslandGameRecord.parse({
+      'recent': [
+        {'game': 'test', 'ended': 1798200000000, 'place': '测试馆'},
+        {'game_name': '赛跑', 'outcome': '平', 'placement': '3'},
+        {'game': 'boat', 'place': 4, 'points_delta': 0},
+        {'game': 'cards', 'venue_name': 'https://example.invalid/private', 'outcome': 'fbo_secret'},
+      ],
+    }, 'me');
+    expect(r.text, contains('未提供可核实的单局结果'));
+    expect(r.text, contains('第3名'));
+    expect(r.text, contains('第4名'));
+    expect(r.text, contains('积分变化 0'));
+    expect(r.text, contains('2026-12-25 20:00'));
+    expect(r.text, isNot(contains('第1名')));
+    expect(r.text, isNot(contains('private')));
+    expect(r.text, isNot(contains('secret')));
+    for (final data in <Map<String, dynamic>>[
+      {'recent': []}, {'recent': 'unexpected'}, {'places': {'arcade': {'plays': 8}}},
+    ]) {
+      expect(IslandGameRecord.parse(data, 'me').status, 'no_result');
+    }
+    f.recordReply = () async => http.Response('{"recent":[{"game":"old"}]}', 200,
+        headers: {'x-town-stale': '1'});
+    final stale = await f.service.recentGameRecord('n');
+    expect(stale.status, 'failed');
+    expect(stale.text, isNot(contains('old')));
+    f.recordReply = () async => http.Response('{"ok":false,"reason":"private"}', 409);
+    final failure = await f.service.recentGameRecord('n');
+    expect(failure.status, 'failed');
+    expect(failure.text, isNot(contains('private')));
+    f.recordReply = () async => http.Response('{"fish_id":"other","recent":[{"game":"old"}]}', 200);
+    expect((await f.service.recentGameRecord('n')).status, 'stopped');
+  });
+
+  test('late record cannot cross a disabled and re-opened island session', () async {
+    f.recordReply = () async {
+      await f.store.setEnabled('me', false);
+      await f.store.setEnabled('me', true);
+      return http.Response('{"recent":[{"game":"old"}]}', 200);
+    };
+    final record = await f.service.recentGameRecord('n');
+    expect(record.status, 'stopped');
+    expect(record.text, isNot(contains('old')));
+    await f.store.setEnabled('me', false);
+    await f.service.recentGameRecord('n');
+    expect(f.recordRequests, hasLength(1));
   });
 
   test('reporting incoming mail does not claim a new send', () async {
