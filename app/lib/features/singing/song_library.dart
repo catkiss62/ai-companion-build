@@ -78,7 +78,9 @@ class SongLibrary extends ChangeNotifier {
   // while doing file I/O, and never wait for initialize inside _recover.
   void _schedule() {
     if (_songs._closed ||
-        !_songs._jobs.values.any((j) => j.status == 'completed')) return;
+        !_songs._jobs.values.any((j) => j.status == 'completed')) {
+      return;
+    }
     if (busy) {
       _pending = true;
       return;
@@ -144,7 +146,7 @@ class SongLibrary extends ChangeNotifier {
     final temp = File('${file.path}.${const Uuid().v4()}.local');
     try {
       final copied = await _channel.invokeMethod<bool>('copyTo', {
-        'path': temp.path, 'sha256': card.outputSha256, if (uri != null) 'uri': uri,
+        'path': temp.path, 'sha256': card.outputSha256, 'uri': ?uri,
       });
       if (!_active(generation) || copied != true ||
           await SingingService.recordingDuration(temp, card, refreshDigest: true) == null) {
@@ -157,7 +159,9 @@ class SongLibrary extends ChangeNotifier {
           // A different archive or cloud download can own this path. Do not
           // overwrite any existing entry, including a dangling symlink.
           if (await FileSystemEntity.type(file.path, followLinks: false) !=
-              FileSystemEntityType.notFound || !_active(generation)) return false;
+              FileSystemEntityType.notFound || !_active(generation)) {
+            return false;
+          }
           await temp.rename(file.path);
           return true;
         });

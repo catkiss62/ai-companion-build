@@ -50,7 +50,8 @@ jobs:
         working-directory: app
         run: >-
           flutter test --no-pub --timeout 120s --reporter expanded
-          test/r21_*_test.dart test/tts_*_test.dart
+          test/r21_room_speech_test.dart test/r21_speech_language_test.dart
+          test/r21_tts_queue_test.dart test/tts_*_test.dart
           test/immersive_stop_commit_v042104_test.dart test/immersive_message_language_variant_test.dart
           test/message_language_variant_service_test.dart test/chat_language_variant_test.dart
           test/small_form_presentation_test.dart test/reply_revision_ownership_test.dart
@@ -60,7 +61,7 @@ jobs:
         working-directory: app
         run: >-
           flutter test --no-pub --timeout 120s --reporter expanded
-          test/singing_*_test.dart test/r125_song_backup_test.dart
+          test/r21_song_library_test.dart test/singing_*_test.dart test/r125_song_backup_test.dart
           test/qq_singing_requests_test.dart test/qq_singing_portable_scope_test.dart
           test/qq_song_voice_v042305_test.dart test/qq_group_runtime_v042137_test.dart
           test/backup_page_v04280_test.dart test/portable_snapshot_v04256_test.dart

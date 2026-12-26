@@ -189,9 +189,9 @@ void main() {
     host.setMockMethodCallHandler(libraryChannel, (call) async {
       if (call.method == 'supported') return true;
       if (call.method != 'ensure') throw StateError('unexpected library operation');
-      final file = File(call.argument<String>('path')!);
+      final file = File(call.arguments['path'] as String);
       final digest = sha256.convert(await file.readAsBytes()).toString();
-      if (call.argument<String>('sha256') != digest ||
+      if (call.arguments['sha256'] != digest ||
           !service.jobs.any((j) => j.playable && j.outputSha256 == digest)) {
         throw StateError('uncommitted recording');
       }

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,7 +7,6 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'support/singing_wave.dart';
@@ -74,8 +72,8 @@ void main() {
     service = open();
     messenger.setMockMethodCallHandler(channel, (call) async {
       if (call.method == 'supported' || call.method == 'pickDirectory') return true;
-      final hash = call.argument<String>('sha256')!;
-      final target = File(call.argument<String>('path')!);
+      final hash = call.arguments['sha256'] as String;
+      final target = File(call.arguments['path'] as String);
       if (call.method == 'ensure') {
         writes.add(hash);
         final bytes = await target.readAsBytes();
@@ -114,7 +112,7 @@ void main() {
     expect(service.byId(card.id)!.backedUp, isFalse);
     final current = await db.exportAll();
     expect(jsonEncode(current), isNot(contains('content://songs/')));
-    expect(current, isNot(contains('device_song_library_v1')));
+    expect(current['tables'] as Map, isNot(contains('device_song_library_v1')));
     await db.importAll(Map<String, dynamic>.from(empty));
     expect(await library.enabled, isTrue);
     expect(service.byId(card.id), isNull);
