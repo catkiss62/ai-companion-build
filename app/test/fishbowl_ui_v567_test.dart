@@ -137,7 +137,7 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
-  const recordButton = '查询近期战绩（测试）';
+  const recordButton = '近期战绩';
 
   testWidgets('game record is an explicit read independent of wallet refresh', (tester) async {
     final trip = _Trip()..failed = true;
@@ -158,12 +158,14 @@ void main() {
   });
 
   testWidgets('a slow game record cannot cross a new epoch on the same binding', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 710));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final trip = _Trip()..delayedRecord = Completer<IslandGameRecord>();
     await _show(tester, trip);
     await tester.scrollUntilVisible(find.text(recordButton), 140);
     await _tap(tester, recordButton);
     expect(trip.recordReads, 1);
-    expect(find.text('正在查询战绩…'), findsOneWidget);
+    expect(find.text('查询中…'), findsOneWidget);
     trip.epoch++;
     trip.delayedRecord!.complete(const IslandGameRecord('旧战绩'));
     await tester.pumpAndSettle();

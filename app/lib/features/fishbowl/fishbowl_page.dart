@@ -713,21 +713,20 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                   nonce: nonce,
                   enabled: f['enabled'] == true,
                 ),
-                if (f['enabled'] == true)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: busy || _readingGameRecord ? null : _showGameRecord,
-                      icon: const Icon(Icons.emoji_events_outlined),
-                      label: Text(_readingGameRecord ? '正在查询战绩…' : '查询近期战绩（测试）'),
-                    ),
-                  ),
                 const SizedBox(height: 9),
                 Row(
                   children: [
                     Expanded(
                       child: Text('行程按北京时间早上 6 点换日', style: Theme.of(context).textTheme.bodySmall),
                     ),
+                    if (f['enabled'] == true)
+                      Tooltip(
+                        message: '查询近期战绩（测试），不受行程日期筛选',
+                        child: TextButton(
+                          onPressed: busy || _readingGameRecord ? null : _showGameRecord,
+                          child: Text(_readingGameRecord ? '查询中…' : '近期战绩'),
+                        ),
+                      ),
                     DropdownButton<int>(
                       value: daysAgo,
                       items: List.generate(
