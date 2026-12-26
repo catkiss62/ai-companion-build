@@ -358,6 +358,64 @@ void main() {
     expect(await ask('岛上遇到十月的汐了吗？'),isEmpty);
   });
 
+  test('R20 bare follow-up binds the actual preceding share before the limit', () async {
+    final sql = await app.database;
+    for (var i = 0; i < 100; i++) {
+      final at = now.subtract(Duration(minutes: 101-i));
+      final id = 'fishbowl:fish1:visit:$i';
+      final fact = i == 0 ? '和星宁在港口看灯' : '和橘子在书店看书';
+      await app.insertMessage(ChatMessage(id: id, role: 'assistant',
+          content: '这件事真有意思', createdAt: at, isProactive: true,
+          proactiveIntent: 'social_share'));
+      await IslandKeepsakes.add(sql, 'fish1', id, at.millisecondsSinceEpoch, fact: fact);
+    }
+    const anchor = 'fishbowl:fish1:visit:0';
+    Future<String> ask(String q, [List<String> recent = const [anchor]]) =>
+        IslandNotebook.prompt(app, q, now, recent: recent, service: service);
+    final note = await ask('后来呢？');
+    expect(note, contains('星宁'));
+    expect(note, isNot(contains('橘子')));
+    expect(await ask('然后呢', ['fishbowl:fish1:not-kept']), isEmpty);
+    expect(await ask('后来呢', ['fishbowl:other:x', anchor]), isEmpty);
+    expect(await ask('后来呢', ['unrelated', anchor]), isEmpty);
+    expect(await ask('后来跟橘子聊了什么？'), contains('橘子'));
+    expect(await ask('后来在群里怎么样？'), isEmpty);
+    await service.store.setEnabled('fish1', false);
+    expect(await ask('后来呢？'), isEmpty);
+  });
+
+  test('R20 simultaneous events stay distinct and a draft cannot become a fact', () async {
+    const fact = '和星宁看灯，晚风差点吹灭最后一盏灯。';
+    await add('visit:one', fact);
+    decision.addAll({'remember':true, 'thought':'差点就灭了',
+        'text':'星宁竟然送给我一枚金戒指，还让我帮她保密！'});
+    final id = await deliver((await stories.offer(now))!);
+    expect(id, 'fishbowl:fish1:visit:one');
+    await add('visit:two', '在书店和橘子猜谜。');
+    final sql = await app.database;
+    expect((await sql.query(IslandKeepsakes.facts)).single['detail'], fact);
+    Future<String> lookup(String q) =>
+        IslandNotebook.prompt(app, q, now, recent: [id!], service: service);
+    final answer = await lookup('查查今天岛上的记录');
+    expect('星宁'.allMatches(answer), hasLength(1));
+    expect(answer, contains('橘子'));
+    expect(answer, isNot(contains('戒指')));
+    expect(await lookup('后来呢？'), contains(fact));
+    expect(await lookup('在岛上见过金戒指吗？'), isEmpty);
+    final backup = await app.exportAll();
+    await local.delete('island_stories');
+    await app.importAll(backup);
+    expect(await lookup('后来呢？'), contains(fact));
+    await sql.update('messages', {'content':'更正'}, where:'id=?', whereArgs:[id]);
+    expect(await sql.query(IslandKeepsakes.facts), isEmpty);
+    expect(await lookup('后来呢？'), isEmpty);
+    (backup['tables'] as Map).remove(IslandKeepsakes.facts);
+    await app.importAll(backup);
+    expect(await sql.query(IslandKeepsakes.facts), isEmpty);
+    expect(await lookup('后来呢？'), contains('未经核实'));
+    expect(requests, isEmpty);
+  });
+
   test('only a delivered, personally selected thought is a scoped bookmark', () async {
     await add('light','她竟然把最后一盏灯留给我了。');
     decision['remember']=true;
@@ -375,6 +433,7 @@ void main() {
     expect(await db.query('island_keepsakes'),hasLength(1));
     await db.delete('messages',where:'id=?',whereArgs:[id]);
     expect(await db.query('island_keepsakes'),isEmpty);
+    expect(await db.query(IslandKeepsakes.facts),isEmpty);
     await app.importAll(await app.exportAll());
     expect(await db.query('island_keepsakes'),isEmpty);
   });

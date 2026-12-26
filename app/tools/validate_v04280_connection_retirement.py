@@ -286,11 +286,15 @@ APP = Path(__file__).resolve().parents[1]
 # R17 reviewed: two SELECTs in the historical web context now require a
 # matching candidate URL and content digest. Refresh the existing appraisal
 # reason alongside the page. No schema or transfer changes.
-PROTECTED = {'lib/core/database/app_database.dart': '0ced7bb6173fd6483fcea59e18381d470665f2c13e23dbafa96e68064e9eb96b', 'lib/core/sync/snapshot_service.dart': 'b99f729165da3891fd54de7abad57ffea7c5a3c9598ae8566ab26d760f58b210', 'lib/core/sync/snapshot_restore_coordinator.dart': 'e1a898c31fd7e16586909d7b7abb5e0951e47b02287517d4bbebb622877bcf0f', 'lib/core/sync/snapshot_cache_janitor.dart': '9e9dc7e44747f184b9359565512906ef24cb88666ac7c6456a92a9dfbd5f1d9b', 'android/app/src/main/kotlin/com/aicompanion/localfirst/NativeEventStore.kt': '6cead2621c92ab42701dbe3e7081089e4a37648abb63fb2f96b1bad90f221002', 'android/app/src/main/kotlin/com/aicompanion/localfirst/ManualSnapshotCrypto.kt': '3497404b13f2c388a276545db6342d16a44d8c17e18e2318dabfb84248a5dc84', 'android/app/src/main/kotlin/com/aicompanion/localfirst/PortableCompanionState.kt': '0a70c9c0e1f214d4f111aadfcf39f4f403c0b5758c40923b0e5233bac4070eff'}
+# R20 reviewed from 78cdb300. The selected event excerpt shares the guarded
+# chat transaction and follows its bookmark in both ordered table lists.
+# Existing bookmark rows and schema 67 remain readable without this optional
+# receipt. Covered by island_share_quality_v595 and portable_snapshot_v04256.
+PROTECTED = {'lib/core/database/app_database.dart': 'd9e8d36dd67087365dcab8439d169430f8f4b82d62673cb3907a22edb9617595', 'lib/core/sync/snapshot_service.dart': 'b99f729165da3891fd54de7abad57ffea7c5a3c9598ae8566ab26d760f58b210', 'lib/core/sync/snapshot_restore_coordinator.dart': 'e1a898c31fd7e16586909d7b7abb5e0951e47b02287517d4bbebb622877bcf0f', 'lib/core/sync/snapshot_cache_janitor.dart': '9e9dc7e44747f184b9359565512906ef24cb88666ac7c6456a92a9dfbd5f1d9b', 'android/app/src/main/kotlin/com/aicompanion/localfirst/NativeEventStore.kt': '6cead2621c92ab42701dbe3e7081089e4a37648abb63fb2f96b1bad90f221002', 'android/app/src/main/kotlin/com/aicompanion/localfirst/ManualSnapshotCrypto.kt': '3497404b13f2c388a276545db6342d16a44d8c17e18e2318dabfb84248a5dc84', 'android/app/src/main/kotlin/com/aicompanion/localfirst/PortableCompanionState.kt': '0a70c9c0e1f214d4f111aadfcf39f4f403c0b5758c40923b0e5233bac4070eff'}
 # +384 reviewed: additive QQ schema63 note source ranges and edit revision, with
 # old-source token compatibility; no encryption/restore-journal/transfer-owner changes.
 # QQ raw/note migration, cross-month cleanup and existing restore CI cover it.
-PROTECTED['lib/core/fishbowl/island_keepsakes.dart'] = '4b88601628703a3f8bb3f695dbca6a561e98284db1a19e7fc2ee179db1d31873'
+PROTECTED['lib/core/fishbowl/island_keepsakes.dart'] = '943f5ee028632f2ea036966e39fcb0d06957ea7162ee1fdc652de6c8fbe362b2'
 PROTECTED['lib/core/sync/device_takeover.dart'] = '503a8c5c8d0a59fa42c6506717a7530e253c9c531645b0f94d2ecbebb29fb0cd'
 PROTECTED['lib/core/database/manual_transfer.dart'] = '1db72d439a00cf256dd98b16ae40ca76ae633396af3dd6a108d33baa6e32ca68'
 # R16.7 review: v7 remains the default and sole takeover writer. Only a

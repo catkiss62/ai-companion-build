@@ -26,7 +26,8 @@ enum IslandVisitSpeech {
     final seen = <int>{};
     for (final line in dialogue) {
       if (line is Map && line['kind'] == 'outcome') continue;
-      if (!_visitSpeechLine(line)) {
+      if (line is! Map || !_visitSpeechLine(line) ||
+          line['visit_id'] != null && line['visit_id'] != visit['visit_id']) {
         complete = false;
         continue;
       }
@@ -48,9 +49,15 @@ bool _isVisitId(Object? id) =>
     RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(id) &&
     !RegExp(r'^(?:fbo_|isk_|sk-)').hasMatch(id);
 
-bool _visitSpeechLine(Object? row) {
-  if (row is! Map ||
-      !const {
+// Legacy transcripts have no delivery markers. If a marker is present,
+// drafts, attempts and unrecognised states cannot establish speech.
+const _spokenStates = {
+  null, 'ok', 'done', 'sent', 'delivered', 'read', 'confirmed',
+  'success', 'completed', 'spoken', 'published',
+};
+
+bool _visitSpeechLine(Map row) {
+  if (!const {
         null,
         'say',
         'speech',
@@ -61,9 +68,14 @@ bool _visitSpeechLine(Object? row) {
       row['outcome'] != null ||
       row['system'] == true ||
       row['role'] == 'system' ||
-      row['deleted'] == true ||
-      row['refused'] == true ||
-      const {'failed', 'refused', 'blocked'}.contains(row['state']) ||
+      const [
+        'deleted', 'refused', 'failed', 'blocked', 'pending', 'draft',
+        'unsent', 'recalled', 'revoked', 'withdrawn', 'cancelled', 'canceled',
+      ].any((flag) => row[flag] == true) ||
+      !const {null, true, 1}.contains(row['sent']) ||
+      !const {null, true, 1}.contains(row['delivered']) ||
+      !_spokenStates.contains(row['state']) ||
+      !_spokenStates.contains(row['status']) ||
       !_visitLive(row)) {
     return false;
   }
@@ -85,6 +97,26 @@ const _visitCooldown = 'visits:read-limit';
 
 typedef _VisitCheck = ({String summary, String rid, String? peer, int at, bool publicScene});
 typedef _VisitRow = ({String rid, int at, String fact});
+
+// A later event and a fetched transcript can both fill the same gap. Only
+// change the original marker, leaving its timestamp, summary and ID intact.
+Future<void> _completeVisitSpeech(
+  Transaction txn, String fish, _VisitRow original, IslandVisitSpeech speech,
+) async {
+  final unknown = IslandVisitSpeech.unknown.label;
+  if (speech == IslandVisitSpeech.unknown || !original.fact.startsWith(unknown)) return;
+  for (final table in ['receipts', 'island_stories']) {
+    final guard = table == 'receipts'
+        ? " AND label='已完成'"
+        : " AND kind='visit' AND memory=0 AND shared=0";
+    await txn.update(
+      table,
+      {'detail': original.fact.replaceFirst(unknown, speech.label)},
+      where: 'fish=? AND rid=? AND at=? AND detail=?$guard',
+      whereArgs: [fish, original.rid, original.at, original.fact],
+    );
+  }
+}
 
 bool _publicVisitData(Map row) =>
     _visitLive(row) &&
@@ -209,24 +241,10 @@ extension IslandVisitEvidence on IslandService {
       if (speech == IslandVisitSpeech.unknown) continue;
       final current = await (await store.db).transaction((txn) async {
         if (!await stillCurrent(txn)) return false;
-        // No transcript or opaque speaker ID is persisted. Do not rewrite a
-        // story already delivered, remembered, or superseded by a newer one.
-        for (final table in ['receipts', 'island_stories']) {
-          final guard = table == 'receipts'
-              ? " AND label='已完成'"
-              : " AND kind='visit' AND memory=0 AND shared=0";
-          await txn.update(
-            table,
-            {'detail': speech.describe(source.summary)},
-            where: 'fish=? AND rid=? AND at=? AND detail=?$guard',
-            whereArgs: [
-              fish,
-              source.rid,
-              source.at,
-              IslandVisitSpeech.unknown.describe(source.summary),
-            ],
-          );
-        }
+        await _completeVisitSpeech(txn, fish, (
+          rid: source.rid, at: source.at,
+          fact: IslandVisitSpeech.unknown.describe(source.summary),
+        ), speech);
         return true;
       });
       if (!current) return;

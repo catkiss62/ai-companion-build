@@ -589,6 +589,8 @@ Future<void> _recordIslandEvent(
   bool important = false;
   var image = false;
   _VisitCheck? visitCheck;
+  var speech = IslandVisitSpeech.unknown;
+  String? visitHint;
   final what = clean(data['what']);
   final state = clean(data['state'] ?? order['state']);
   final refused =
@@ -709,7 +711,7 @@ Future<void> _recordIslandEvent(
       final place = _noticeName(data['place_name'] ?? data['place_zh']);
       detail = place.isEmpty ? '和$who见了面。' : '在$place和$who见了面。';
     }
-    final speech = IslandVisitSpeech.fromDialogue(fish, data, data['dialogue']);
+    speech = IslandVisitSpeech.fromDialogue(fish, data, data['dialogue']);
     final publicScene = _publicVisitData(event) && _publicVisitData(data) &&
         (data['place'] == 'isle' || data['visibility'] == 'public' || data['public'] == true);
     if (speech == IslandVisitSpeech.unknown &&
@@ -730,8 +732,7 @@ Future<void> _recordIslandEvent(
     detail = speech.describe(detail);
     if (publicScene && speech == IslandVisitSpeech.spoke && entity != null &&
         _isVisitId(entity) && data['visit_id'] == entity) {
-      final hint = _visitHint(fish, entity, data, data['dialogue']);
-      if (hint != null) hints[(rid: rid, at: at, fact: detail)] = hint;
+      visitHint = _visitHint(fish, entity, data, data['dialogue']);
     }
     important =
         hasFact &&
@@ -846,7 +847,7 @@ Future<void> _recordIslandEvent(
         : rid;
     final previous = await txn.query(
       'receipts',
-      columns: ['label', 'rid'],
+      columns: ['label', 'rid', if (kind == 'visit') ...['detail', 'at']],
       where: 'fish=? AND rid IN (?,?)',
       whereArgs: [fish, rid, samePainting],
       orderBy: 'at ASC',
@@ -871,8 +872,20 @@ Future<void> _recordIslandEvent(
     if (previous.isNotEmpty &&
         !refund &&
         const {'没办成', '已完成'}.contains(previous.first['label'])) {
+      if (kind == 'visit' && previous.first['label'] == '已完成' &&
+          label == '已完成' && _isVisitId(entity) && data['visit_id'] == entity &&
+          speech != IslandVisitSpeech.unknown && _visitLive(event)) {
+        await _completeVisitSpeech(txn, fish, (
+          rid: rid, at: previous.first['at'] as int,
+          fact: previous.first['detail'] as String,
+        ), speech);
+        // A completed replay in the same batch needs no extra transcript
+        // fetch, and must never refresh an old hint or requeue a story.
+        visits.remove(entity);
+      }
       return;
     }
+    if (visitHint != null) hints[(rid: rid, at: at, fact: detail)] = visitHint;
     if (visitCheck != null && _isVisitId(entity)) {
       visits[entity] = visitCheck;
     }

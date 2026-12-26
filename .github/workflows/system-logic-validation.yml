@@ -46,7 +46,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: R20 island accounting, background runner and photo orders
+      - name: R20 island billing, background, photos, trips, meetings and notebook
         working-directory: app
         run: >-
           flutter test --no-pub --timeout 120s --reporter expanded
@@ -55,7 +55,11 @@ jobs:
           test/fishbowl_receiver_v568_test.dart test/fishbowl_transport_a_test.dart
           test/fishbowl_result_sync_a_test.dart test/fishbowl_dsh_scheduling_test.dart
           test/fishbowl_photo_review_v597_test.dart test/fishbowl_media_delivery_a_test.dart
-          test/r126_island_media_test.dart
+          test/r126_island_media_test.dart test/island_share_quality_v595_test.dart
+          test/fishbowl_appointments_v588_test.dart test/fishbowl_trip_history_v593_test.dart
+          test/fishbowl_visit_v577_test.dart test/fishbowl_photo_selection_v574_test.dart
+          test/r07_island_authority_test.dart test/r07_island_receipt_test.dart test/r07_island_trip_test.dart
+          test/portable_snapshot_v04256_test.dart
       - name: R19 game control, interrupted writes, progress and puzzle clocks
         working-directory: app
         run: >-

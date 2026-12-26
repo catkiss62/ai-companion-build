@@ -704,7 +704,7 @@ class IslandStories {
         evaluationStartedAt: start,
         workFence: fence,
         islandKeepsake: hasThought && reply['remember'] == true
-            ? (fish:story.fish, at:story.row['at'] as int) : null,
+            ? (fish:story.fish, at:story.row['at'] as int, fact:story.fact) : null,
         islandShareGuard: (_) async {
           if (!await active()) return false;
           final live = await local.query(

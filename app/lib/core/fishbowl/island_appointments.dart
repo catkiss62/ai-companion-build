@@ -362,6 +362,39 @@ Iterable<String> _meetingPlaces(Map m) => [m['place'], m['placeId']]
     .where((s) => s.isNotEmpty)
     .map(_canonicalAddress);
 
+Set<String> _meetingLocations(Map status, Map here, String line) {
+  final places = <String>{};
+  for (final where in [
+    status['where'], here['current_place'], here['current_location'], here['where'], here,
+  ]) {
+    // A movement receipt can fall back to its destination. A current
+    // location cannot: the destination may still be some distance away.
+    final actual = where is Map ? ({...where}..remove('to')) : where;
+    places.addAll(islandReceiptPlaces({'where': actual}).map(_canonicalAddress));
+  }
+  final spot = RegExp(
+    r'^(?:我|你)?(?:目前|现在)?(?:正在|在|已到达|已到|已抵达|位于)\s*([^，。,]+?)(?:\s*[，。,]|$)',
+  ).firstMatch(line)?[1];
+  if (spot != null) {
+    places.add(_canonicalAddress(spot));
+    final activity = _islandPlaceActivity.firstMatch(spot);
+    if (activity != null && activity.start > 0) {
+      places.add(_canonicalAddress(spot.substring(0, activity.start).trim()));
+    }
+  }
+  return places;
+}
+
+// A fresh tie can retain its old due time after a change of plans. Never
+// reinterpret the replacement date or destination as a confirmed meeting.
+final _withdrawnPromise = RegExp(
+  r'取消|作废|改期|改天|改日|改约|另约|延期|推迟|暂缓|下次再约|换个时间'
+  r'|改到|改在|改(?:成|为)了?(?:明|后|下|周|星期|早|晚|上午|中午|\d|[一二两三四五六七八九十]{1,3}点)'
+  r'|去不了|来不了|见不了|别等我|不用等我|不约了|不见了'
+  r'|算了(?:吧|[，。！,\s]|$)'
+  r'|(?:不再|不能|不用|没法|无法|不|别)(?:一起)?(?:去|来|见面|碰面|会合|汇合|集合|赴约)',
+);
+
 // Keep approximate ranges out of the official feed and the UI. The internal
 // start time is only a deduplication anchor and a window for consideration.
 Iterable<Map> _nearbyPromises(Map profile, String owner, int now) sync* {
@@ -384,7 +417,9 @@ Iterable<Map> _nearbyPromises(Map profile, String owner, int now) sync* {
     final peer = islandText(p['fish_id']);
     final who = islandText(p['who']);
     final what = islandText(p['what']);
-    if (RegExp('取消|改天再|不去了').hasMatch(what)) continue;
+    if (_withdrawnPromise.hasMatch(what) ||
+        _withdrawnPromise.hasMatch(islandText(p['when'])))
+      continue;
     // A matching accepted time/place supersedes the casual description.
     if (formal.any((m) {
       final samePeer = peer.isNotEmpty && islandText(m['fish_id']).isNotEmpty
@@ -406,26 +441,25 @@ Iterable<Map> _nearbyPromises(Map profile, String owner, int now) sync* {
   }
 }
 
-Map? _wakeCandidate(Map profile, String owner, int now) {
-  final next = _acceptedMeetings(profile, owner, now).firstOrNull;
-  if (next != null && next['due'] <= now + _leadTime) return next;
+Iterable<Map> _wakeCandidates(Map profile, String owner, int now) sync* {
+  final accepted = _acceptedMeetings(profile, owner, now);
+  yield* accepted.takeWhile((m) => m['due'] <= now + _leadTime);
+  final next = accepted.firstOrNull;
   if (!_verifiedMeetings(profile, owner, now) ||
       next != null && next['due'] <= now + 45 * _minute ||
       _acceptedMeetings(profile, owner, now, started: true).isNotEmpty)
-    return null;
+    return;
   // A dated promise about meeting someone may prompt one decision. A
   // date alone, a message to send, or a general promise cannot request one.
-  return _nearbyPromises(profile, owner, now)
-      .where(
-        (p) =>
-            _promiseDay(p['due']) == _promiseDay(now) &&
-            p['due'] <= now + _leadTime &&
-            islandText(p['who']).isNotEmpty &&
-            RegExp(
-              '一起去|一起到|一起在|一起逛|一起吃|碰面|见面|会合|汇合|集合|赴约',
-            ).hasMatch(islandText(p['what'])),
-      )
-      .firstOrNull;
+  yield* _nearbyPromises(profile, owner, now).where(
+    (p) =>
+        _promiseDay(p['due']) == _promiseDay(now) &&
+        p['due'] <= now + _leadTime &&
+        islandText(p['who']).isNotEmpty &&
+        RegExp(
+          '一起去|一起到|一起在|一起逛|一起吃|碰面|见面|会合|汇合|集合|赴约',
+        ).hasMatch(islandText(p['what'])),
+  );
 }
 
 /// A tiny local journal, separate from the official plan and owner wishes.
@@ -768,24 +802,32 @@ extension IslandAppointments on IslandService {
     for (final m in fresh) {
       await _markMeeting(fish, nonce, epoch, m, '');
     }
-    final meeting = _wakeCandidate(profile, owner, now);
-    if (meeting == null) return;
-    final social = meeting['state'] == '约定';
-    final due = meeting['due'] as int;
+    final candidates = _wakeCandidates(profile, owner, now).toList();
+    if (candidates.isEmpty) return;
+    final social = candidates.first['state'] == '约定';
     final checked = (social ? profile['bondsAt'] : profile['phoneAt']) as int;
     if (now - checked >= _minute ||
         !(social ? wantTies : wantPhone) && now - checked > 15000)
       return;
-    if (social) await _markMeeting(fish, nonce, epoch, meeting, '');
+    // The feeds are capped at 100 each. Look up this window once, without
+    // creating journal entries for every informal promise in the feed.
+    final db = await store.db;
+    if (social) await _meetingJournal(db, now, fish);
+    final refs = candidates.map((m) => _meetingRef(nonce, m)).toSet();
+    final rows = await db.rawQuery(
+      '''
+      SELECT ref, requested=0 AND planned=0 AND arrived=0 AS pending
+      FROM island_meeting_checks WHERE fish=? AND ref IN (${refs.map((_) => '?').join(',')})''',
+      [fish, ...refs],
+    );
+    final pending = {for (final row in rows) row['ref']: row['pending'] == 1};
+    bool available(Map m) => pending[_meetingRef(nonce, m)] != false;
+    final meeting = candidates.where(available).firstOrNull;
+    if (meeting == null) return;
+    final due = meeting['due'] as int;
     final guardUntil = social && due < now ? now : due;
     final ref = _meetingRef(nonce, meeting);
-    final pending = await (await store.db).rawQuery(
-      '''
-      SELECT 1 FROM island_meeting_checks WHERE fish=? AND ref=?
-      AND requested=0 AND planned=0 AND arrived=0''',
-      [fish, ref],
-    );
-    if (pending.isEmpty ||
+    if ((!social && pending[ref] != true) ||
         await stopped() ||
         await chatBusy() ||
         await _ownerOuting(fish, nonce, epoch, guardUntil))
@@ -794,18 +836,10 @@ extension IslandAppointments on IslandService {
     final status = await client.read(IslandRead.status, token);
     final here = _dshMap(status['isle']);
     final line = islandText(status['now_line'], 200);
-    final locations = [
-      ...islandReceiptPlaces(status),
-      ...islandReceiptPlaces(here),
-      ...islandReceiptPlaces({'where': here}),
-    ].map(_canonicalAddress).toSet();
+    final locations = _meetingLocations(status, here, line);
     if (social) {
       final what = islandText(meeting['what']).toLowerCase();
-      final spot = RegExp(r'^(?:正在|在|已到达|已到)([^·，。\s]+)').firstMatch(line)?[1];
-      if ({
-        ...locations,
-        if (spot != null) spot.toLowerCase(),
-      }.any((p) => p.length >= 2 && p != '鱼缸岛' && what.contains(p)))
+      if (locations.any((p) => p.length >= 2 && p != '鱼缸岛' && what.contains(p)))
         return;
     }
     if (status['fish_id'] != fish ||
@@ -821,10 +855,8 @@ extension IslandAppointments on IslandService {
         islandText(here['to']).isNotEmpty ||
         here['traveling'] == true ||
         here['en_route'] == true ||
-        RegExp('在路上|途中|前往|赶路|开往|驶向|正在去|走向|正去|开车去|睡觉|睡着|休眠').hasMatch(line) ||
-        _meetingPlaces(
-          meeting,
-        ).any((p) => line.toLowerCase().contains(p) || locations.contains(p)))
+        RegExp('在路上|途中|前往|赶路|赶往|开往|驶向|正在去|走向|正去|开车去|睡觉|睡着|休眠').hasMatch(line) ||
+        _meetingPlaces(meeting).any(locations.contains))
       return;
 
     if (await stopped() ||
@@ -833,7 +865,8 @@ extension IslandAppointments on IslandService {
       return;
     final latest = await store.profile(fish, withBudget: false);
     final at = clock().millisecondsSinceEpoch;
-    final current = _wakeCandidate(latest, owner, at);
+    final current =
+        _wakeCandidates(latest, owner, at).where(available).firstOrNull;
     if (latest['epoch'] != epoch ||
         latest['websitePaused'] == true ||
         latest['state'] == 'paused' ||

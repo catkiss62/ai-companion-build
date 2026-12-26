@@ -165,6 +165,11 @@ String _routeStage(
   return _successfulStages.contains(stage) ? '已受理' : stage;
 }
 
+// A separator alone can also introduce a qualifier like “·附近”.
+final _islandPlaceActivity = RegExp(
+  r'\s*(?:[·（(]\s*)?(?:正在\s*)?(?:看书|读书|翻书|选书|买书|喝茶|喝咖啡|吃饭|打工|拍照|聊天|休息|散步|等人)',
+);
+
 // A target or passing reference in a paragraph is not a location fix. The
 // snapshot is read by the normal refresh; never launch another look request.
 bool _atCurrentDestination(
@@ -192,7 +197,7 @@ bool _atCurrentDestination(
       isle['_staleRead'] == true || look != null && moving(look)) return false;
   final current = _canonicalAddress(destination);
   final line = islandText(status['now_line'], 160);
-  if (RegExp(r'在路上|前往|路过|预计|准备去|正要去|尚未|还没|出发').hasMatch(line)) {
+  if (RegExp(r'在路上|前往|赶往|路过|预计|准备去|正要去|尚未|还没|出发').hasMatch(line)) {
     return false;
   }
   final places = <String>{};
@@ -219,7 +224,15 @@ bool _atCurrentDestination(
       snapshotAt - lineAt <= 90000) {
     final exact = RegExp(r'^(?:你|我)?(?:当前|现在|正)?(?:在|已到达|已抵达)\s*([^，。！；\n]+)[。！]?$')
         .firstMatch(line);
-    if (exact != null) return _canonicalAddress(exact[1]!.trim()) == current;
+    if (exact != null) {
+      final stated = _canonicalAddress(exact[1]!.trim());
+      if (stated == current) return true;
+      // A line like “在书店看书” can describe the activity at a verified
+      // location. Never infer it from a prefix alone (“书店街”, “书店附近”).
+      return places.isNotEmpty &&
+          stated.startsWith(current) &&
+          _islandPlaceActivity.matchAsPrefix(stated, current.length) != null;
+    }
   }
   return places.isNotEmpty;
 }
@@ -393,7 +406,7 @@ extension _IslandTripHistory on IslandService {
           continue;
         }
         final reason = switch (end) {
-          '已到达' => '岛服确认了这趟路程。已核对目的地。',
+          '已到达' => '岛服确认了这趟路程。所在地点：$to。',
           _changedRoute => _rerouteReason,
           _ => _expiryReason,
         };

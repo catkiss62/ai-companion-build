@@ -1,4 +1,5 @@
 import 'package:ai_companion_localfirst/core/fishbowl/island_photo_library.dart';
+import 'package:ai_companion_localfirst/core/fishbowl/island_keepsakes.dart';
 import 'package:ai_companion_localfirst/features/video/video_records.dart';
 import 'package:ai_companion_localfirst/core/sync/snapshot_restore_coordinator.dart';
 import 'package:ai_companion_localfirst/core/stickers/collected_sticker_archive.dart';
@@ -468,6 +469,29 @@ void main() {
     await db.setSetting('transfer_lock', '1');
     return (images, ref);
   }
+
+  test('R20 full and light bundles keep only the selected island receipt with its bookmark', () async {
+    await generated();
+    await db.setSetting('transfer_lock', '0');
+    const id = 'fishbowl:fish1:visit:one';
+    const detail = '在书店遇到岛友。';
+    final at = DateTime.now();
+    await db.insertMessage(ChatMessage(id: id, role: 'assistant',
+        content: '猜猜看今天碰上谁了', createdAt: at, isProactive: true,
+        proactiveIntent: 'social_share'));
+    final sql = await db.database;
+    await IslandKeepsakes.add(sql, 'fish1', id, at.millisecondsSinceEpoch, fact: detail);
+    for (final light in [false, true]) {
+      await db.setSetting('transfer_lock', '1');
+      final bundle = await service.exportBackupBundle(lightweight: light);
+      expect(bundle.metadata.externalImageCount, light ? 1 : 0);
+      await sql.delete('messages', where: 'id=?', whereArgs: [id]);
+      expect(await sql.query(IslandKeepsakes.facts), isEmpty);
+      expect(await service.restoreBackupBundle(bundle.filePath), isNotNull);
+      expect((await sql.query(IslandKeepsakes.facts)).single,
+          {'message_id': id, 'detail': detail});
+    }
+  });
 
   test('R16.7 complete default and unverified originals remain portable', () async {
     final (images, ref) = await generated();

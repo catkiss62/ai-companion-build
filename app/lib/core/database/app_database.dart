@@ -9113,7 +9113,7 @@ class AppDatabase {
     IllustrationJob? illustration,
     List<CedarDeliveryClaim> cedarDeliveries = const [],
     LocalSourceGuard? cedarMediaGuard,
-    ({String fish, int at})? islandKeepsake,
+    ({String fish, int at, String fact})? islandKeepsake,
     LocalSourceGuard? islandShareGuard,
     LocalSourceGuard? videoResponseGuard,
     String? videoResponseKey,
@@ -9252,7 +9252,8 @@ class AppDatabase {
       await ConversationSourceStore.insertMessage(txn, message.toDb(),
         conflictAlgorithm: ConflictAlgorithm.abort);
       if (islandKeepsake != null && islandShareGuard != null) {
-        await IslandKeepsakes.add(txn, islandKeepsake.fish, message.id, islandKeepsake.at);
+        await IslandKeepsakes.add(txn, islandKeepsake.fish, message.id,
+            islandKeepsake.at, fact: islandKeepsake.fact);
       }
       await _insertLanguageVariants(txn, message);
       if (commitVideoTurn != null) await commitVideoTurn(txn);
@@ -21865,6 +21866,7 @@ class AppDatabase {
       ...QqArchiveSchema.tables,
       'messages',
       IslandKeepsakes.table,
+      IslandKeepsakes.facts,
       'message_language_variants',
       'media_blobs',
       'cedar_event_media',
@@ -22029,6 +22031,7 @@ class AppDatabase {
         ...QqArchiveSchema.tables,
       'messages',
         IslandKeepsakes.table,
+        IslandKeepsakes.facts,
         'message_language_variants',
         'media_blobs',
         'cedar_event_media',

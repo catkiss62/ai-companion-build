@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 abstract final class IslandKeepsakes {
   // Additive to schema 67. Pre-604 archives may omit this table.
   static const table = 'island_keepsakes';
+  static const facts = 'island_keepsake_facts';
   static const migrated = 'island_notebook_migrated_v1';
   static const _legacy = "source GLOB 'fishbowl:*:*' AND kind='event' "
       "AND status='active' AND pinned=0 AND subject_key GLOB 'island_*'";
@@ -22,6 +23,16 @@ abstract final class IslandKeepsakes {
     )''');
     await tx.execute('CREATE INDEX IF NOT EXISTS island_keepsakes_by_date '
         'ON island_keepsakes(fish,experienced_at DESC)');
+    // Keep the optional receipt separate. Old snapshots have just the
+    // bookmark. Never backfill a missing receipt from the assistant's prose.
+    await tx.execute('''CREATE TABLE IF NOT EXISTS island_keepsake_facts(
+      message_id TEXT PRIMARY KEY REFERENCES island_keepsakes(message_id) ON DELETE CASCADE,
+      detail TEXT NOT NULL CHECK(length(detail) BETWEEN 1 AND 400)
+    )''');
+    // Also cover offline readers that open SQLite without foreign keys.
+    await tx.execute('''CREATE TRIGGER IF NOT EXISTS island_note_forget_fact
+      AFTER DELETE ON island_keepsakes
+      BEGIN DELETE FROM island_keepsake_facts WHERE message_id=OLD.message_id; END''');
     await tx.execute('''CREATE TRIGGER IF NOT EXISTS island_note_edit
       AFTER UPDATE OF content,role ON messages
       WHEN OLD.id GLOB 'fishbowl:*' AND (NEW.content<>OLD.content OR NEW.role<>OLD.role)
@@ -94,11 +105,19 @@ abstract final class IslandKeepsakes {
         conflictAlgorithm:ConflictAlgorithm.replace);
   }
 
-  static Future<void> add(DatabaseExecutor tx,String fish,String id,int at) async {
+  static Future<void> add(DatabaseExecutor tx,String fish,String id,int at,
+      {String? fact}) async {
     if (at<=0 || fish.isEmpty || fish.contains(':') || !id.startsWith('fishbowl:$fish:')) return;
+    // A present but malformed receipt cannot authorize a new bookmark.
+    if (fact != null && (fact.trim().isEmpty || fact.length>400 || fact.contains('\u0000'))) return;
     await tx.rawInsert('''INSERT OR IGNORE INTO island_keepsakes(message_id,fish,experienced_at)
         SELECT id,?,? FROM messages WHERE id=? AND role='assistant' AND is_proactive=1''',
         [fish,at,id]);
+    if (fact != null) {
+      await tx.rawInsert('''INSERT OR IGNORE INTO island_keepsake_facts(message_id,detail)
+          SELECT message_id,? FROM island_keepsakes
+          WHERE message_id=? AND fish=? AND experienced_at=?''',[fact,id,fish,at]);
+    }
   }
 
   static Future<void> forget(DatabaseExecutor tx,String fish) async {

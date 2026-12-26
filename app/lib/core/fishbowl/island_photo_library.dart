@@ -225,11 +225,10 @@ class IslandPhotoLibrary {
     if (ids.length > 1 || text.replaceAll(_itemId, '').contains('al_')) {
       return null;
     }
-    final when = _day.allMatches(text).map((m) => m[0]!).toSet();
+    final when = <String>{};
     final today = (reference ?? DateTime.now()).toUtc().add(const Duration(hours: 8));
     final ordinals = _ordinal.allMatches(text).map((m) {
-      final value = m[1]!;
-      final number = int.tryParse(value) ?? '一二三四五六七八九十'.indexOf(value) + 1;
+      final number = _ordinalNumber(m[1]!);
       return m[0]!.startsWith('倒') ? -number : number;
     }).toSet();
     if (ordinals.length > 1 ||
@@ -266,7 +265,10 @@ class IslandPhotoLibrary {
       // Remove only recognized request language. Keep unknown names and
       // locations as constraints, even if the planner left them out.
       final stripped = input
-          .replaceAll(_day, ' ')
+          .replaceAllMapped(_day, (m) {
+            when.add(m[0]!);
+            return ' ';
+          })
           .replaceAll(_itemId, '')
           .replaceAll(_ordinal, '')
           .replaceAll(_painting, '')
@@ -308,6 +310,7 @@ class IslandPhotoLibrary {
       return true;
     });
     final ordered = <Map>[];
+    final dates = [for (final term in when) _dateFilter(today, term)];
     var unknownDate = false;
     for (final item in matches) {
       final date = _time(item);
@@ -316,7 +319,7 @@ class IslandPhotoLibrary {
           unknownDate = true;
           continue;
         }
-        if (!when.every((term) => _fits(date, today, term))) continue;
+        if (!dates.every((fits) => fits(date))) continue;
       }
       ordered.add(item);
     }
@@ -341,6 +344,11 @@ class IslandPhotoLibrary {
     if (ids.isNotEmpty) {
       return ordered.where((item) => item['item_id'] == ids.single).firstOrNull;
     }
+    if (ordered.length > 1 && when.any(_calendar.hasMatch) &&
+        !RegExp('最新|最近').hasMatch(text) &&
+        ordered.map((item) => _time(item)!.year).toSet().length > 1) {
+      throw const IslandError('不同年份都有这一天的照片，请再指定年份。', code: 'photo_selection');
+    }
     if (requireUnique && ordered.length > 1) {
       throw const IslandError(
         '找到了多张符合条件的岛照，需要再指定第几张或哪一张。',
@@ -350,7 +358,12 @@ class IslandPhotoLibrary {
     return ordered.firstOrNull;
   }
 
-  static final _day = RegExp(r'(?:今天|昨天|前天|今日|昨日)(?:上午|早上|下午|晚上|夜里)?|昨晚|今晚|前晚|今早|昨早');
+  static final _calendar = RegExp(
+    r'(?<!\d)(?:(?:\d{4}年)?\d{1,2}月\d{1,2}[日号]?|(?:\d{4}[-/.])?\d{1,2}[-/.]\d{1,2})(?![\d张])',
+  );
+  static final _day = RegExp(
+    '(?:今天|昨天|前天|今日|昨日|${_calendar.pattern})(?:上午|早上|下午|晚上|夜里)?|昨晚|今晚|前晚|今早|昨早',
+  );
 
   static DateTime? _time(Map item) {
     for (final key in ['taken_at', 'ts', 'created_at']) {
@@ -370,14 +383,30 @@ class IslandPhotoLibrary {
     return null;
   }
 
-  static bool _fits(DateTime date, DateTime now, String term) {
-    final ago = term.startsWith('前') ? 2 : term.startsWith('昨') ? 1 : 0;
-    final day = now.subtract(Duration(days: ago));
-    if (date.year != day.year || date.month != day.month || date.day != day.day) return false;
-    if (term.contains('晚') || term.endsWith('夜里')) return date.hour >= 18;
-    if (term.endsWith('下午')) return date.hour >= 12 && date.hour < 18;
-    if (term.contains('早') || term.endsWith('上午')) return date.hour < 12;
-    return true;
+  static bool Function(DateTime) _dateFilter(DateTime now, String term) {
+    final int? year;
+    final int month, day;
+    if (_calendar.hasMatch(term)) {
+      // Match real calendar components directly. DateTime would normalise
+      // dates like February 30 into March and could select the wrong photo.
+      final parts = RegExp(r'\d+').allMatches(term).map((m) => int.parse(m[0]!)).toList();
+      year = parts.length == 3 ? parts.first : null;
+      month = parts[parts.length - 2];
+      day = parts.last;
+    } else {
+      final ago = term.startsWith('前') ? 2 : term.startsWith('昨') ? 1 : 0;
+      final target = now.subtract(Duration(days: ago));
+      year = target.year;
+      month = target.month;
+      day = target.day;
+    }
+    return (date) {
+      if (year != null && date.year != year || date.month != month || date.day != day) return false;
+      if (term.contains('晚') || term.endsWith('夜里')) return date.hour >= 18;
+      if (term.endsWith('下午')) return date.hour >= 12 && date.hour < 18;
+      if (term.contains('早') || term.endsWith('上午')) return date.hour < 12;
+      return true;
+    };
   }
 
   /// Only an unnamed pointer can refer to the last chat attachment.
@@ -438,7 +467,7 @@ class IslandPhotoLibrary {
     ).firstMatch(value);
     if (end != null) {
       final tail = value.substring(end.end);
-      if (!_itemId.hasMatch(tail) && !_ordinal.hasMatch(tail)) {
+      if (!_itemId.hasMatch(tail) && !_ordinal.hasMatch(tail) && !_calendar.hasMatch(tail)) {
         return value.substring(0, end.end);
       }
     }
@@ -513,7 +542,9 @@ class IslandPhotoLibrary {
     if (hasPerson) {
       subject = subject.replaceAll(RegExp(r'(?<=[和跟与])[他她它](?=的|一起|合影|合照|同框)'), '');
     }
-    for (final suffix in clauses.skip(target + 1).where(_trailingSelection.hasMatch)) {
+    for (final suffix in clauses.skip(target + 1).where(
+      (s) => _trailingSelection.hasMatch(s) || _calendar.hasMatch(s),
+    )) {
       context.add(photoSelection(suffix.replaceFirst(RegExp('^(?:就是|是|要)'), '')));
     }
     return [...context, subject].join(' ');
@@ -545,7 +576,18 @@ class IslandPhotoLibrary {
   }
 
   static final _itemId = RegExp(r'al_[0-9a-f]{16}(?![0-9a-zA-Z_])');
-  static final _ordinal = RegExp(r'(?:倒数)?第\s*([1-9][0-9]?|[一二三四五六七八九十])\s*张');
+  static final _ordinal = RegExp(
+    r'(?:倒数)?第\s*([1-9][0-9]?|[一二三四五六七八九]|[二三四五六七八九]?十[一二三四五六七八九]?)\s*张',
+  );
+  static int _ordinalNumber(String text) {
+    final numeric = int.tryParse(text);
+    if (numeric != null) return numeric;
+    int digit(String s) => '一二三四五六七八九'.indexOf(s) + 1;
+    final parts = text.split('十');
+    if (parts.length == 1) return digit(text);
+    return (parts.first.isEmpty ? 1 : digit(parts.first)) * 10 +
+        (parts.last.isEmpty ? 0 : digit(parts.last));
+  }
   static final _group = RegExp('合照|合影|同框');
   static final _painting = RegExp(
     '定制绘画|定制的?那幅画|定制的?画|画的画|绘画|画作|画像|画的|张画|那幅画|这幅画|幅画|的画',
