@@ -55,7 +55,8 @@ for token in [
     'STREAMING_MESSAGE_ID = "overlay:streaming"',
     'map["reasoning"] as? String',
     'map["content"] as? String',
-    'private fun stopSpeech()',
+    'private fun stopSpeech(messageId: String, lease: Long?, request: String?)',
+    'stopOverlaySpeech(lease, messageId)',
 ]:
     assert token in overlay, token
 assert any(token in overlay for token in (

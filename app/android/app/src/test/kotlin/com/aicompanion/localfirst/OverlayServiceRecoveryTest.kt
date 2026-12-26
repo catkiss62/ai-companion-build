@@ -522,6 +522,33 @@ class OverlayServiceRecoveryTest {
         assertEquals(1, (get(service, "loadedMessages") as List<*>).size)
         assertFalse(button.isEnabled) // Obsolete UI receives no writes.
     }
+    @Test fun initialNativeIdleStopsCrossEngineTtsPolling() {
+        val channel = Channel(); val service = service(channel)
+        try {
+            invoke(service, "beginTtsPolling")
+            channel.calls.single().second.success(mapOf("phase" to "idle", "version" to 0L))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
+            assertEquals(1, channel.calls.count { it.first == "ttsSnapshot" })
+        } finally { cleanup(service) }
+    }
+    @Test fun oldSpeechButtonAndOldErrorCannotClearTheNextPreparation() {
+        val channel = Channel(); val service = service(channel)
+        try {
+            invoke(service, "speakMessage", "one")
+            val first = get(service, "preparingSpeech") as String
+            invoke(service, "speakMessage", "two")
+            invoke(service, "speakMessage", "one")
+            val latest = get(service, "preparingSpeech") as String
+            assertNotEquals(first, latest)
+            invoke(service, "stopSpeech", "one", null, first)
+            channel.calls.first().second.error("offline", null, null)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(latest, get(service, "preparingSpeech"))
+            invoke(service, "stopSpeech", "one", null, latest)
+            assertNull(get(service, "preparingSpeech"))
+            assertEquals("idle", get(service, "overlayTtsPhase"))
+        } finally { cleanup(service) }
+    }
     @Test fun ttsSnapshotTimeoutContinuesPollingAndIgnoresLatePlayingState() {
         val channel = Channel(); val service = service(channel)
         try {

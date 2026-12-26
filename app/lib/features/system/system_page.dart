@@ -514,7 +514,11 @@ class _SystemPageState extends State<SystemPage> with WidgetsBindingObserver {
               children: [
                 Text('悬浮入口模式', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 4),
-                const Text('桌宠和悬浮球二选一；聊天窗、未读消息和后台大脑共用。桌宠单击互动，双击打开选项。'),
+                Text(switch (s?.overlayPetTouchSupported) {
+                  true => '桌宠和悬浮球二选一，共用聊天窗、未读消息和后台大脑。桌宠单击互动，双击打开选项。',
+                  false => '当前系统的桌宠只能展示。要通过悬浮入口打开聊天，请选悬浮球。',
+                  null => '桌宠和悬浮球二选一，共用聊天窗、未读消息和后台大脑。',
+                }),
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,

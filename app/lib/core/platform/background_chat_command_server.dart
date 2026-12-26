@@ -1,4 +1,5 @@
 import '../tts/native_tts_provider.dart';
+import '../tts/playback_intent.dart';
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -45,6 +46,8 @@ class BackgroundChatCommandServer {
   bool _controllerInitialized = false;
   Future<void>? _initializing;
   int _overlaySendEpoch = 0;
+  ({String id, String request})? _speechRequest;
+  PlaybackIntent? _speechIntent;
 
   void start() {
     _channel.setMethodCallHandler(_handle);
@@ -190,14 +193,20 @@ class BackgroundChatCommandServer {
         };
       case 'speakMessage':
         final id = _stringArg(call.arguments, 'messageId');
+        final ticket = (id: id, request: _stringArg(call.arguments, 'request_id'));
+        _speechRequest = ticket;
+        _speechIntent = null;
         final message = await db.messageById(id);
-        if (message != null && message.isAssistant) {
+        if (_speechRequest == ticket && message != null && message.isAssistant) {
           final controller = await _ensureController();
           final selected =
               ChatLanguage.tryParse(await db.getSetting('tts_language')) ??
                   ChatLanguage.chinese;
+          if (_speechRequest != ticket) return null;
           await controller.speakMessage(
             message,
+            canStart: () => _speechRequest == ticket,
+            onIntent: (intent) => _speechIntent = intent,
             rememberLanguage: false,
             language: message.hasLanguage(selected)
                 ? selected
@@ -206,8 +215,22 @@ class BackgroundChatCommandServer {
         }
         return null;
       case 'stopSpeech':
-        final controller = await _ensureController();
-        await controller.stopSpeech();
+        final id = _stringArg(call.arguments, 'messageId');
+        final request = _stringArg(call.arguments, 'request_id');
+        if (id.isEmpty) return null;
+        if (request.isNotEmpty) {
+          // A stop can precede the database read or arrive while the native
+          // claim is in flight. Only release this request's own intent.
+          if (_speechRequest != (id: id, request: request)) return null;
+          final intent = _speechIntent;
+          _speechRequest = null;
+          _speechIntent = null;
+          if (intent?.valid == true) await _controller?.ttsPlayback.stop();
+        } else {
+          final controller = _controller;
+          if (controller != null && controller.ttsState.running &&
+              controller.ttsState.ownerId == id) await controller.stopSpeech();
+        }
         return null;
       case 'translateReasoning':
         final id = _stringArg(call.arguments, 'messageId').trim();

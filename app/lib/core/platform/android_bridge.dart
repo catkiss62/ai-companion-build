@@ -72,6 +72,7 @@ class CapabilityStatus {
     required this.overlayRunning,
     required this.overlayEntryMode,
     required this.overlayPetSize,
+    this.overlayPetTouchSupported,
     required this.backgroundBrainReady,
     required this.overlayUserEnabled,
     required this.overlayVisible,
@@ -122,6 +123,7 @@ class CapabilityStatus {
   final bool overlayRunning;
   final String overlayEntryMode;
   final String overlayPetSize;
+  final bool? overlayPetTouchSupported;
   final bool backgroundBrainReady;
   final bool overlayUserEnabled;
   final bool overlayVisible;
@@ -214,6 +216,7 @@ class CapabilityStatus {
       overlayRunning: b('overlayRunning'),
       overlayEntryMode: map['overlayEntryMode'] as String? ?? 'bubble',
       overlayPetSize: map['overlayPetSize'] as String? ?? 'medium',
+      overlayPetTouchSupported: map['overlayPetTouchSupported'] as bool?,
       backgroundBrainReady: b('backgroundBrainReady'),
       overlayUserEnabled: b('overlayUserEnabled'),
       overlayVisible: b('overlayVisible'),

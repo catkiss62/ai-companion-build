@@ -2436,6 +2436,8 @@ class ChatController extends ChangeNotifier {
     ChatMessage message, {
     ChatLanguage language = ChatLanguage.chinese,
     bool rememberLanguage = true,
+    bool Function()? canStart,
+    void Function(PlaybackIntent)? onIntent,
   }) async {
     if (!message.isAssistant) return;
     if (message.id == incompleteReplyDraft?.id &&
@@ -2449,7 +2451,10 @@ class ChatController extends ChangeNotifier {
           generation != ttsPlayback.generation) return;
       projected = cached;
     }
+    // The overlay may have cancelled while a cached translation was read.
+    if (canStart?.call() == false) return;
     final playbackIntent = ttsPlayback.createIntent(ownerId: message.id);
+    onIntent?.call(playbackIntent);
     if (language != ChatLanguage.chinese &&
         !_hasPlausibleLanguageVariant(message, language)) {
       try {

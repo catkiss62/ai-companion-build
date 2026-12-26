@@ -50,6 +50,10 @@ class PetAnimationPlayer(
     private var pendingProgram: PetAnimationProgram? = null
     private var pendingCrossfade = true
     private var elapsedMs = 0L
+    private var displayedLayer: PetRenderLayer? = null
+    private var displayedRevision = -1L
+    private var lastFading = false
+    private var playbackEpoch = 0L
     private var previousLayer: PetRenderLayer? = null
     private var crossfadeElapsedMs = CROSSFADE_MS
 
@@ -86,10 +90,14 @@ class PetAnimationPlayer(
 
     fun stop() {
         running = false
+        playbackEpoch++
+        displayedLayer = null
+        previousLayer = null
         handler.removeCallbacks(tick)
     }
 
     fun setPaused(value: Boolean) {
+        if (value) playbackEpoch++
         paused = value
         handler.removeCallbacks(tick)
         if (!value && running) {
@@ -175,8 +183,10 @@ class PetAnimationPlayer(
     }
 
     private fun activateClip(next: PetAnimationClip, crossfade: Boolean) {
-        val prior = currentLayer()
-        val keepPrevious = crossfade &&
+        // Crossfade from the layer actually shown, never block on an outgoing frame.
+        val prior = displayedLayer
+        displayedLayer = null
+        val keepPrevious = crossfade && prior != null &&
             prior.assetId == next.assetId &&
             prior.anchor == next.anchor
         previousLayer = if (keepPrevious) prior else null
@@ -215,7 +225,8 @@ class PetAnimationPlayer(
         if (crossfadeElapsedMs >= CROSSFADE_MS) previousLayer = null
     }
 
-    private fun currentLayer(): PetRenderLayer {
+    private fun emitSnapshot() {
+        if (!running || paused) return
         val count = clip.frames.size
         val duration = clip.durationMs
         var index = if (PetExperimentalClips.isExperimental(clip.actionId) && duration != null) {
@@ -226,19 +237,37 @@ class PetAnimationPlayer(
             (elapsedMs / maxOf(1L, clip.frameDurationMs)).toInt()
         }
         index = if (clip.loop) index % count else minOf(count - 1, index)
-        return PetRenderLayer(
-            bitmap = cache.get(clip.frames[index]),
-            actionId = clip.actionId,
-            assetId = clip.assetId,
-            frameIndex = index,
-            anchor = clip.anchor,
-            phase = phase,
-            mirrored = clip.mirrored,
-        )
+        val prior = displayedLayer
+        if (prior != null && prior.frameIndex == index && displayedRevision == cache.revision) {
+            if (!PetDisplayPolicy.holdFrame(clip.effect, true, previousLayer != null || lastFading)) {
+                publish(prior)
+            }
+            return
+        }
+        val requested = clip
+        val epoch = playbackEpoch
+        cache.request(requested.frames[index]) { bitmap ->
+            // A cache hit from a later tick or a different action takes precedence.
+            if (!running || paused || playbackEpoch != epoch ||
+                clip !== requested || displayedLayer !== prior) return@request
+            val layer = PetRenderLayer(
+                bitmap = bitmap,
+                actionId = requested.actionId,
+                assetId = requested.assetId,
+                frameIndex = index,
+                anchor = requested.anchor,
+                phase = phase,
+                mirrored = requested.mirrored,
+            )
+            displayedLayer = layer
+            displayedRevision = cache.revision
+            publish(layer)
+        }
     }
 
-    private fun emitSnapshot() {
+    private fun publish(layer: PetRenderLayer) {
         val previous = previousLayer
+        lastFading = previous != null
         val ratio = if (previous == null || CROSSFADE_MS <= 0L) {
             1f
         } else {
@@ -247,7 +276,7 @@ class PetAnimationPlayer(
         val smooth = ratio * ratio * (3f - 2f * ratio)
         onSnapshot(
             PetRenderSnapshot(
-                current = currentLayer(),
+                current = layer,
                 previous = previous,
                 currentOpacity = if (previous == null) 1f else smooth,
                 previousOpacity = if (previous == null) 0f else 1f - smooth,

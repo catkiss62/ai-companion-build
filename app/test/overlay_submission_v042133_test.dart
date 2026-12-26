@@ -10,7 +10,9 @@ import 'package:ai_companion_localfirst/core/database/brain_work_fence.dart';
 import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
 import 'package:ai_companion_localfirst/core/platform/notification_reply_inbox.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/models/chat_language_variant.dart';
 import 'package:ai_companion_localfirst/core/platform/background_chat_command_server.dart';
+import 'package:ai_companion_localfirst/core/tts/playback_intent.dart';
 import 'package:ai_companion_localfirst/features/chat/chat_controller.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_request.dart';
 import 'package:ai_companion_localfirst/widgets/immersive_lobby_controls.dart';
@@ -18,6 +20,25 @@ import 'package:ai_companion_localfirst/widgets/immersive_lobby_controls.dart';
 class _Chat extends ChatController {
   _Chat(AppDatabase db) : super(db: db, externalRecoveryOrchestrator: true);
   @override Future<void> initialize() async {}
+}
+
+class _DelayedSpeech extends _Chat {
+  _DelayedSpeech(super.db);
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  final spoken = <String>[];
+
+  @override
+  Future<void> speakMessage(ChatMessage message, {
+    ChatLanguage language = ChatLanguage.chinese,
+    bool rememberLanguage = true,
+    bool Function()? canStart,
+    void Function(PlaybackIntent)? onIntent,
+  }) async {
+    if (!entered.isCompleted) entered.complete();
+    await release.future;
+    if (canStart?.call() == true) spoken.add(message.id);
+  }
 }
 
 class _DurableAccept extends _Chat {
@@ -54,6 +75,40 @@ void main() {
       codec.encodeMethodCall(MethodCall('sendMessage', {'text': '消息', 'request_id': id})),
       (ByteData? bytes) { reply.complete(codec.decodeEnvelope(bytes!) as Map); });
     return reply.future;
+  }
+
+  for (final cancelCurrent in [true, false]) {
+    test('overlay speech cancellation targets only the pending request ($cancelCurrent)', () async {
+      final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      final chat = _DelayedSpeech(db);
+      messenger.setMockMethodCallHandler(channel, (_) async => true);
+      messenger.setMockMethodCallHandler(const MethodChannel('ai_companion/system'), (_) async => null);
+      Future<void> command(String method, String request) async {
+        final done = Completer<void>();
+        await messenger.handlePlatformMessage(channel.name,
+          codec.encodeMethodCall(MethodCall(method, {'messageId': 'repeat', 'request_id': request})),
+          (ByteData? bytes) { codec.decodeEnvelope(bytes!); done.complete(); });
+        await done.future;
+      }
+      try {
+        await db.insertMessage(ChatMessage(id: 'repeat', role: 'assistant',
+            content: '测试朗读', createdAt: DateTime.now()));
+        BackgroundChatCommandServer(db: db, controller: chat).start();
+        final preparing = command('speakMessage', 'current');
+        await chat.entered.future.timeout(const Duration(seconds: 3));
+        await command('stopSpeech', cancelCurrent ? 'current' : 'previous');
+        chat.release.complete();
+        await preparing;
+        expect(chat.spoken, cancelCurrent ? isEmpty : equals(['repeat']));
+      } finally {
+        if (!chat.release.isCompleted) chat.release.complete();
+        channel.setMethodCallHandler(null);
+        messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(const MethodChannel('ai_companion/system'), null);
+        chat.dispose();
+        await db.closeForTesting();
+      }
+    });
   }
 
   test('bridge acknowledges the durable turn while full reply remains unfinished', () async {

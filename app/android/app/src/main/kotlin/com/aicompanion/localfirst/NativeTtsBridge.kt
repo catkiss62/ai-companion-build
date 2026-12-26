@@ -17,6 +17,7 @@ class NativeTtsBridge(
     private val exportOnly: Boolean = false,
 ) {
     private val hostId = java.util.UUID.randomUUID().toString()
+    fun ownsSpeechHost(host: Any?): Boolean = hostId == host
     private val engine = NativeTtsEngine.shared(context.applicationContext)
 
     // Dart submits all sentence generation requests immediately, but the

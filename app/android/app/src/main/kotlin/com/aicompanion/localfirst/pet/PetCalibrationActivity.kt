@@ -37,6 +37,7 @@ class PetCalibrationActivity : Activity() {
     private var compare = true
     private var frameIndex = 0
     private var previewStartedAtMs = 0L
+    private var active = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -166,41 +167,55 @@ class PetCalibrationActivity : Activity() {
     }
 
     private fun render() {
-        if (!::frame.isInitialized) return
-        val old = layer("IDLE", 0)
-        val next = layer(selected, frameIndex)
+        if (!active || !::frame.isInitialized) return
+        val requested = selected
+        val height = targetHeight
+        fun draw(old: PetRenderLayer?) {
+            layer(requested, frameIndex) { next ->
+                if (!active || selected != requested || targetHeight != height) return@layer
+                if (old != null) {
+                    frame.setCalibrationComparison(old, next)
+                } else {
+                    frame.setCalibrationComparison(null, null)
+                    frame.showSnapshot(PetRenderSnapshot(
+                        current = next,
+                        previous = null,
+                        currentOpacity = 1f,
+                        previousOpacity = 0f,
+                        elapsedSeconds = 0f,
+                        effect = manifest.requireAction(selected).effect,
+                        selectedSize = next.bitmap.height,
+                        phase = PetAnimationPhase.BODY,
+                    ))
+                }
+            }
+        }
         if (compare) {
-            frame.setCalibrationComparison(old, next)
-        } else {
-            frame.setCalibrationComparison(null, null)
-            frame.showSnapshot(PetRenderSnapshot(
-                current = next,
-                previous = null,
-                currentOpacity = 1f,
-                previousOpacity = 0f,
-                elapsedSeconds = 0f,
-                effect = manifest.requireAction(selected).effect,
-                selectedSize = next.bitmap.height,
+            layer("IDLE", 0) { old ->
+                if (active && selected == requested && targetHeight == height) draw(old)
+            }
+        } else draw(null)
+    }
+
+    private fun layer(id: String, index: Int, ready: (PetRenderLayer) -> Unit) {
+        val clip = manifest.clipFor(id, targetHeight, "down")
+        val position = index % clip.frames.size
+        cache.request(clip.frames[position]) { bitmap ->
+            ready(PetRenderLayer(
+                bitmap = bitmap,
+                actionId = id,
+                assetId = clip.assetId,
+                frameIndex = position,
+                anchor = clip.anchor,
                 phase = PetAnimationPhase.BODY,
+                mirrored = clip.mirrored,
             ))
         }
     }
 
-    private fun layer(id: String, index: Int): PetRenderLayer {
-        val clip = manifest.clipFor(id, targetHeight, "down")
-        return PetRenderLayer(
-            bitmap = cache.get(clip.frames[index % clip.frames.size]),
-            actionId = id,
-            assetId = clip.assetId,
-            frameIndex = index % clip.frames.size,
-            anchor = clip.anchor,
-            phase = PetAnimationPhase.BODY,
-            mirrored = clip.mirrored,
-        )
-    }
-
     override fun onResume() {
         super.onResume()
+        active = true
         if (::frame.isInitialized) {
             previewStartedAtMs = SystemClock.uptimeMillis()
             handler.post(tick)
@@ -208,6 +223,7 @@ class PetCalibrationActivity : Activity() {
     }
 
     override fun onPause() {
+        active = false
         handler.removeCallbacks(tick)
         super.onPause()
     }

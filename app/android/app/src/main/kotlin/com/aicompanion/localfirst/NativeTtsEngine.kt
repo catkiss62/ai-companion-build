@@ -71,6 +71,11 @@ class NativeTtsEngine private constructor(context: Context) {
         if (lease != null && lease != speechGeneration) return
         stop()
     }
+    // A button may belong to a foreground or background FlutterEngine.
+    // Check inside the same lock that transfers playback to the next owner.
+    @Synchronized fun stopOverlaySpeech(lease: Long, messageId: String) {
+        if (lease == speechGeneration && PlaybackSessionRegistry.ownsSpeech(lease, messageId)) stop()
+    }
     @Synchronized fun controlPlayback(lease: Long?, action: () -> Unit) {
         requirePlaybackOwner(lease)
         action()

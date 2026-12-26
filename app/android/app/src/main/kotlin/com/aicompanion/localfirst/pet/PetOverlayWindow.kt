@@ -66,6 +66,8 @@ class PetOverlayWindow(
     private var touchRegionStatus = "not_attached"
     private var touchInputStatus = "system_rect"
     private var touchSurface: AttachedSurfaceControl? = null
+    private var maskRequest = 0L
+    private var maskPending = false
     private var touchRegionSize: Pair<Int, Int>? = null
     private var logicalWindowPx = 0
     private var visualPaddingX = 0
@@ -317,8 +319,6 @@ class PetOverlayWindow(
         petView.setExperimentalCalibration(calibration)
         petView.setOverflowGeometry(windowPx, paddingX, paddingY)
         frameCache.setExperimentalColors(calibration.gamma, calibration.saturation, calibration.blackPoint, calibration.whitePoint)
-        installStandingReference(petView, manifest, frameCache, size)
-
         val animation = PetAnimationPlayer(
             manifest = manifest,
             cache = frameCache,
@@ -349,6 +349,7 @@ class PetOverlayWindow(
             badge = unread
             cache = frameCache
             player = animation
+            installStandingReference(petView, manifest, frameCache, size)
             container.post { applyStandingTouchRegion(container) }
             animation.start()
             val autonomyStartedAtMs = SystemClock.uptimeMillis()
@@ -375,8 +376,12 @@ class PetOverlayWindow(
     }
 
     fun setVisible(visible: Boolean) {
-        root?.visibility = if (visible) View.VISIBLE else View.GONE
+        val view = root ?: return
+        if ((view.visibility == View.VISIBLE) == visible) return
+        view.visibility = if (visible) View.VISIBLE else View.GONE
         player?.setPaused(!visible)
+        handler.removeCallbacks(autonomyTick)
+        handler.removeCallbacks(physicsTick)
         if (!visible) {
             // Screen-off/system hiding removes the autonomous movement tick. Reset
             // its looping WALKING/STROLLING program as well, otherwise unlock
@@ -385,6 +390,11 @@ class PetOverlayWindow(
             closeOptions(resumeMotion = false)
         } else {
             val resumedAtMs = SystemClock.uptimeMillis()
+            handler.postDelayed(autonomyTick, AUTONOMY_TICK_MS)
+            if (physics.active) {
+                physicsLastAtMs = resumedAtMs
+                handler.post(physicsTick)
+            }
             scheduleNextAmbient(resumedAtMs)
             scheduleNextBlink(resumedAtMs)
             reconcileConversationAction("pet_visible")
@@ -1103,7 +1113,8 @@ class PetOverlayWindow(
                 desired,
                 reason = reason,
                 force = true,
-                immediate = false,
+                // A standalone utterance may be shorter than the thinking exit clip.
+                immediate = desired == "TALKING" || current == "TALKING",
             )
         }
     }
@@ -1263,16 +1274,25 @@ class PetOverlayWindow(
     private fun installStandingReference(
         view: PetFrameView, manifest: PetSkinManifest, frameCache: PetFrameCache, size: String,
     ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         val clip = manifest.clipFor("IDLE", assetHeight(size), "down")
-        view.setStandingReference(PetRenderLayer(
-            bitmap = frameCache.get(clip.frames.first()),
-            actionId = "IDLE", assetId = clip.assetId, frameIndex = 0,
-            anchor = clip.anchor, phase = PetAnimationPhase.BODY, mirrored = false,
-        ))
+        val request = ++maskRequest
+        maskPending = true
+        frameCache.request(clip.frames.first(), mask = true) { bitmap ->
+            if (maskRequest != request || cache !== frameCache) return@request
+            view.setStandingReference(PetRenderLayer(
+                bitmap = bitmap,
+                actionId = "IDLE", assetId = clip.assetId, frameIndex = 0,
+                anchor = clip.anchor, phase = PetAnimationPhase.BODY, mirrored = false,
+            ))
+            maskPending = false
+            val container = root ?: return@request
+            container.post { applyStandingTouchRegion(container) }
+        }
     }
 
     private fun applyStandingTouchRegion(view: View, retries: Int = 2, force: Boolean = false) {
-        if (root !== view || !view.isAttachedToWindow) return
+        if (root !== view || !view.isAttachedToWindow || maskPending) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             disableUnmaskedInput("api_below_33")
             return

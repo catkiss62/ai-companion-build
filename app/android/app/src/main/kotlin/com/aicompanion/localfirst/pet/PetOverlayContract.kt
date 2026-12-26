@@ -134,3 +134,48 @@ object PetConversationPolicy {
         else -> null
     }
 }
+
+/** A delayed health check must not bring back an entry while the screen is off. */
+object PetDisplayPolicy {
+    fun canShow(screenOff: Boolean, interactive: Boolean, deviceLocked: Boolean, keyguard: Boolean): Boolean =
+        !screenOff && interactive && !deviceLocked && !keyguard
+
+    // A still experimental pose needs no redraw between source frames.
+    // Standard idle breathing, decorations and the last fade frame must advance.
+    fun holdFrame(effect: String, sameFrame: Boolean, fading: Boolean): Boolean =
+        sameFrame && !fading && effect == "experimental_idle"
+}
+
+/** UI-thread admission for one outstanding decode and a replaceable hit-mask request. */
+internal class PetFrameGate {
+    private var busy = false
+    private var nextMask: (() -> Unit)? = null
+    private var released = false
+
+    fun begin(mask: Boolean, load: () -> Unit) {
+        if (released) return
+        if (busy) {
+            if (mask) nextMask = { begin(true, load) }
+            return
+        }
+        busy = true
+        load()
+    }
+
+    // If levels changed in flight, retry the mask only when no newer size is waiting.
+    fun retryMaskIfCurrent(load: () -> Unit) {
+        if (!released && nextMask == null) nextMask = load
+    }
+
+    fun complete() {
+        busy = false
+        val next = nextMask
+        nextMask = null
+        next?.invoke()
+    }
+
+    fun release() {
+        released = true
+        nextMask = null
+    }
+}

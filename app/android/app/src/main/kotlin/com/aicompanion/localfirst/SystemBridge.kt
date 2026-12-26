@@ -1486,6 +1486,7 @@ class SystemBridge(
             put("overlayRunning", OverlayBubbleService.running)
             put("overlayEntryMode", OverlayBubbleService.entryMode(activity))
             put("overlayPetSize", OverlayBubbleService.petSize(activity))
+            put("overlayPetTouchSupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
             put("backgroundBrainReady", OverlayBubbleService.backgroundBrainReady)
             put("screenInteractive", power.isInteractive)
             put("deviceLocked", keyguard.isDeviceLocked)

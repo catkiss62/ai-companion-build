@@ -51,6 +51,7 @@ import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 import com.aicompanion.localfirst.pet.PetConversationPolicy
+import com.aicompanion.localfirst.pet.PetDisplayPolicy
 import com.aicompanion.localfirst.pet.PetOverlayWindow
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
@@ -179,6 +180,9 @@ class OverlayBubbleService : Service() {
     private var petAutonomyPollEpoch = 0
     private var overlayTtsPhase = "idle"
     private var overlayTtsMessageId = ""
+    private var overlayTtsLease: Long? = null
+    private var preparingSpeech: String? = null
+    private var speechBeforePreparation: Long? = null
     private var appGenerationActive = false
     private var appGenerationPhase = "idle"
     private var appTtsPhase = "idle"
@@ -217,6 +221,15 @@ class OverlayBubbleService : Service() {
     private var coverWindowMutationInProgress = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val playbackChanged: () -> Unit = {
+        // Read the latest ownership on the UI thread, never replay a queued
+        // event from a previous speaker or a destroyed overlay.
+        mainHandler.post {
+            if (lifetime.alive && (chatExpanded || petOverlayWindow != null)) {
+                syncNativeSpeech()
+            }
+        }
+    }
     private var stateReceiverRegistered = false
     private var destroyReason = "service_destroyed"
 
@@ -305,6 +318,21 @@ class OverlayBubbleService : Service() {
         return false
     }
 
+    private var screenOff = false
+
+    private fun screenReady(): Boolean {
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        return PetDisplayPolicy.canShow(
+            screenOff, getSystemService(PowerManager::class.java).isInteractive,
+            keyguard.isDeviceLocked, keyguard.isKeyguardLocked,
+        )
+    }
+
+    private fun hideEntryForScreen() {
+        petOverlayWindow?.setVisible(false) ?: run { bubbleRoot?.visibility = View.GONE }
+        CompanionRuntimeState.setOverlayVisible(false)
+    }
+
     private val deviceStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
@@ -339,6 +367,7 @@ class OverlayBubbleService : Service() {
 
             when (action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    screenOff = true
                     CurrentAppResolver.clearTrackedApp(
                         this@OverlayBubbleService,
                         "screen_off_broadcast",
@@ -346,27 +375,36 @@ class OverlayBubbleService : Service() {
                     pendingShowAfterUnlock = false
                     closeBubbleOptions()
                     collapseChatOverlay("screen_off")
-                    petOverlayWindow?.setVisible(false) ?: run {
-                        bubbleRoot?.visibility = View.GONE
-                    }
+                    hideEntryForScreen()
                 }
                 Intent.ACTION_SCREEN_ON -> {
-                    if (keyguard.isDeviceLocked) {
+                    screenOff = false
+                    if (!screenReady()) {
                         closeBubbleOptions()
-                        petOverlayWindow?.setVisible(false) ?: run {
-                            bubbleRoot?.visibility = View.GONE
+                        hideEntryForScreen()
+                    } else if (!CompanionRuntimeState.isOverlaySystemCoverActive() &&
+                        permissionProbe.checks == 0 && !chatExpanded) {
+                        // Some devices without a lock screen never emit USER_PRESENT.
+                        if (pendingShowAfterUnlock) {
+                            pendingShowAfterUnlock = false
+                            showChatOverlay("screen_on_pending")
+                        } else {
+                            ensureOverlayHealth("screen_on")
                         }
                     }
                 }
                 Intent.ACTION_USER_PRESENT -> {
-                    if (pendingShowAfterUnlock) {
+                    if (power.isInteractive) screenOff = false
+                    val allowEntry = screenReady() && permissionProbe.checks == 0 &&
+                        !CompanionRuntimeState.isOverlaySystemCoverActive()
+                    if (allowEntry && pendingShowAfterUnlock) {
                         pendingShowAfterUnlock = false
                         showChatOverlay("unlock_pending")
-                    } else if (!chatExpanded) {
+                    } else if (allowEntry && !chatExpanded) {
                         petOverlayWindow?.setVisible(true) ?: run {
                             bubbleRoot?.visibility = View.VISIBLE
                         }
-                        CompanionRuntimeState.setOverlayVisible(true)
+                        CompanionRuntimeState.setOverlayVisible(bubbleRoot != null)
                         updateOverlayTouchHealth()
                     }
                     if (CompanionRuntimeState.overlayInputSuspect &&
@@ -424,6 +462,8 @@ class OverlayBubbleService : Service() {
             stopSelf()
             return
         }
+        PlaybackSessionRegistry.observeSpeech(playbackChanged)
+        syncNativeSpeech()
         registerDeviceStateReceiver()
         startBackgroundBrain()
         mainHandler.postDelayed(permissionWatch, PERMISSION_WATCH_MS)
@@ -640,6 +680,7 @@ class OverlayBubbleService : Service() {
 
     override fun onDestroy() {
         chatDiagnostics?.stopping(destroyReason, chatInputMode, submissionLogExecutor)
+        PlaybackSessionRegistry.removeSpeechObserver(playbackChanged)
         lifetime.destroy()
         mainHandler.removeCallbacksAndMessages(null)
         thumbnailExecutor.shutdownNow()
@@ -772,8 +813,7 @@ class OverlayBubbleService : Service() {
         return runCatching {
             bubbleRoot = container
             windowManager.addView(container, bubbleParams)
-            val keyguard = getSystemService(KeyguardManager::class.java)
-            container.visibility = if (keyguard.isDeviceLocked) View.GONE else View.VISIBLE
+            container.visibility = if (screenReady()) View.VISIBLE else View.GONE
             CompanionRuntimeState.setOverlayVisible(container.visibility == View.VISIBLE)
             setUnread(readUnread())
             updateOverlayTouchHealth()
@@ -819,11 +859,11 @@ class OverlayBubbleService : Service() {
         bubbleRoot = host.root
         bubbleParams = requireNotNull(host.params)
         badge = host.badge
-        val keyguard = getSystemService(KeyguardManager::class.java)
-        host.setVisible(!keyguard.isDeviceLocked)
+        val visible = screenReady()
+        host.setVisible(visible)
         updatePetConversationCue()
         if (backgroundBrainReady) beginPetAutonomyPolling()
-        CompanionRuntimeState.setOverlayVisible(!keyguard.isDeviceLocked)
+        CompanionRuntimeState.setOverlayVisible(visible)
         setUnread(readUnread())
         updateOverlayTouchHealth()
         return true
@@ -1130,8 +1170,7 @@ class OverlayBubbleService : Service() {
             chatHealthRecoveryAttempts = 0
             chatRemovalAttempts = 0
         }
-        val keyguard = getSystemService(KeyguardManager::class.java)
-        if (keyguard.isDeviceLocked) {
+        if (!screenReady()) {
             pendingShowAfterUnlock = true
             NativeEventStore.addDeviceEvent(
                 this,
@@ -1190,8 +1229,7 @@ class OverlayBubbleService : Service() {
         hideKeyboard()
         exitChatInputMode(updateWindow = false)
         removeChatWindow()
-        val keyguard = getSystemService(KeyguardManager::class.java)
-        val visible = !keyguard.isDeviceLocked
+        val visible = screenReady()
         petOverlayWindow?.setVisible(visible) ?: run {
             bubbleRoot?.visibility = if (visible) View.VISIBLE else View.GONE
         }
@@ -1243,7 +1281,7 @@ class OverlayBubbleService : Service() {
                 exitChatInputMode()
                 return@post
             }
-            petOverlayWindow?.setVisible(true)
+            petOverlayWindow?.setVisible(screenReady())
         }
     }
 
@@ -1267,13 +1305,13 @@ class OverlayBubbleService : Service() {
             params.flags = readModeFlags()
             runCatching { windowManager.updateViewLayout(root, params) }
             .onFailure { logChatWindowFailure("update", it) }
-            petOverlayWindow?.setVisible(true)
+            petOverlayWindow?.setVisible(screenReady())
         }
     }
 
     private fun keepPetAboveChat(reason: String) {
         val pet = petOverlayWindow ?: return
-        pet.setVisible(true)
+        pet.setVisible(screenReady())
         if (!pet.bringToFront()) {
             NativeEventStore.addDeviceEvent(
                 this,
@@ -1837,8 +1875,35 @@ class OverlayBubbleService : Service() {
         ttsPollEpoch++
     }
 
+    private fun syncNativeSpeech(): Boolean {
+        val native = PlaybackSessionRegistry.snapshot()
+        if ((native["version"] as Long) == 0L) return false
+        val phase = native["phase"] as String
+        val messageId = if (phase == "idle") "" else native["message_id"] as String
+        val lease = if (phase == "idle") null else native["lease"] as Long
+        val request = preparingSpeech
+        if (request != null) {
+            val fromOverlay = backgroundTtsBridge?.ownsSpeechHost(native["host"]) == true
+            if (lease == null || lease == speechBeforePreparation ||
+                (fromOverlay && messageId != overlayTtsMessageId)) {
+                // The previous audio or an earlier tap can still drain during lookup.
+                updatePetConversationCue()
+                return true
+            }
+            if (!fromOverlay) {
+                // Another engine has taken over. Cancel only the pending lookup.
+                cancelBackgroundSpeech(overlayTtsMessageId, request)
+            }
+        }
+        applyTtsState(phase, messageId, lease)
+        return true
+    }
+
     private fun pollTtsState(epoch: Int) {
         if (epoch != ttsPollEpoch || !shouldPollTts()) return
+        // Once the shared registry is active, its change notifications cover
+        // playback by every engine, even without a background channel.
+        if (syncNativeSpeech()) return
         if (PetConversationPolicy.appSpeechLeaseExpired(
                 appTtsPhase, appTtsUpdatedAtMs, SystemClock.uptimeMillis())) {
             // The foreground controller disappeared without its final idle event.
@@ -1863,16 +1928,15 @@ class OverlayBubbleService : Service() {
                         }
                         if (!lifetime.alive) return@post
                         if (epoch != ttsPollEpoch || !shouldPollTts()) return@post
-                        val localPlayback = PlaybackSessionRegistry.snapshot()
-                        val map = if ((localPlayback["version"] as? Long ?: 0L) > 0L) localPlayback else result as? Map<*, *>
+                        if (syncNativeSpeech()) return@post
+                        val map = result as? Map<*, *>
                         val phase = map?.get("phase") as? String ?: "idle"
                         val messageId = map?.get("message_id") as? String ?: ""
-                        if (phase != overlayTtsPhase || messageId != overlayTtsMessageId) {
-                            overlayTtsPhase = phase
-                            overlayTtsMessageId = messageId
-                            chatAdapter?.notifyDataSetChanged()
-                            updatePetConversationCue()
-                        }
+                        if (preparingSpeech == null) applyTtsState(phase, messageId)
+                        // Even before the first claim a native idle snapshot
+                        // means the registry will notify us on start.
+                        if (map?.containsKey("version") == true && phase == "idle" &&
+                            appTtsPhase != "playing") return@post
                         scheduleTtsPoll(epoch)
                     }
                 }
@@ -1968,52 +2032,69 @@ class OverlayBubbleService : Service() {
     }
 
     private fun speakMessage(messageId: String) {
-        if (overlayTtsMessageId == messageId) {
-            when (overlayTtsPhase) {
-                "playing" -> {
-                    stopSpeech()
-                    return
-                }
-                "synthesizing" -> {
-                    stopSpeech()
-                    return
-                }
+        val channel = backgroundCommands ?: return
+        if (!lifetime.alive || (overlayTtsMessageId == messageId && overlayTtsPhase != "idle")) return
+        val request = java.util.UUID.randomUUID().toString()
+        speechBeforePreparation = PlaybackSessionRegistry.activeSpeech()
+        applyTtsState("synthesizing", messageId, request = request)
+        fun finish() {
+            mainHandler.post {
+                if (lifetime.alive && preparingSpeech == request) finishSpeechPreparation()
             }
         }
-        applyTtsState("synthesizing", messageId)
-        backgroundCommands?.invokeMethod(
-            "speakMessage",
-            mapOf("messageId" to messageId),
-            object : MethodChannel.Result {
-                override fun success(result: Any?) = Unit
-                override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
-                    mainHandler.post {
-                        if (!lifetime.alive) return@post
-                        applyTtsState("idle", "")
-                    }
-                }
-                override fun notImplemented() {
-                    mainHandler.post {
-                        if (!lifetime.alive) return@post
-                        applyTtsState("idle", "")
-                    }
-                }
-            },
-        ) ?: applyTtsState("idle", "")
+        try {
+            channel.invokeMethod(
+                "speakMessage",
+                mapOf("messageId" to messageId, "request_id" to request),
+                object : MethodChannel.Result {
+                    override fun success(result: Any?) = finish()
+                    override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) = finish()
+                    override fun notImplemented() = finish()
+                },
+            )
+        } catch (_: Exception) {
+            finish()
+        }
     }
 
-    private fun stopSpeech() {
-        applyTtsState("idle", "")
-        backgroundCommands?.invokeMethod("stopSpeech", null)
+    private fun finishSpeechPreparation() {
+        preparingSpeech = null
+        if (!syncNativeSpeech()) applyTtsState("idle", "")
     }
 
-    private fun applyTtsState(phase: String, messageId: String) {
-        if (phase == overlayTtsPhase && messageId == overlayTtsMessageId) return
+    private fun stopSpeech(messageId: String, lease: Long?, request: String?) {
+        if (!lifetime.alive || messageId.isBlank() || messageId != overlayTtsMessageId ||
+            overlayTtsPhase == "idle") return
+        if (lease != null) {
+            if (lease != overlayTtsLease) return
+            NativeTtsEngine.shared(applicationContext).stopOverlaySpeech(lease, messageId)
+            syncNativeSpeech()
+            return
+        }
+        if (request != preparingSpeech || overlayTtsLease != null) return
+        if (request == null && syncNativeSpeech()) return
+        cancelBackgroundSpeech(messageId, request)
+        finishSpeechPreparation()
+    }
+
+    private fun cancelBackgroundSpeech(messageId: String, request: String?) {
+        runCatching {
+            backgroundCommands?.invokeMethod("stopSpeech",
+                mapOf("messageId" to messageId, "request_id" to request))
+        }
+    }
+
+    private fun applyTtsState(
+        phase: String, messageId: String, lease: Long? = null, request: String? = null,
+    ) {
+        if (phase == overlayTtsPhase && messageId == overlayTtsMessageId &&
+            lease == overlayTtsLease && request == preparingSpeech) return
         overlayTtsPhase = phase
         overlayTtsMessageId = messageId
+        overlayTtsLease = lease
+        preparingSpeech = request
         chatAdapter?.notifyDataSetChanged()
         updatePetConversationCue()
-        if (phase != "idle" && petOverlayWindow != null) beginTtsPolling()
     }
 
     private fun updatePetConversationCue() {
@@ -2757,9 +2838,7 @@ class OverlayBubbleService : Service() {
                 return@postDelayed
             }
 
-            val keyguard = getSystemService(KeyguardManager::class.java)
-            val power = getSystemService(PowerManager::class.java)
-            if (chatExpanded || keyguard.isDeviceLocked || !power.isInteractive) {
+            if (chatExpanded || !screenReady()) {
                 // Sleeping/locked time is not a failed input rebind attempt.
                 // Defer without consuming the three real recovery attempts;
                 // ACTION_USER_PRESENT or the bounded suspect watchdog resumes it.
@@ -2852,9 +2931,12 @@ class OverlayBubbleService : Service() {
 
     private fun ensureOverlayHealth(reason: String, rebuildInputChannel: Boolean = false) {
         if (!lifetime.alive || !Settings.canDrawOverlays(this)) return
-        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (!screenReady()) {
+            hideEntryForScreen()
+            return
+        }
         if (chatExpanded) {
-            if (!ownsChatRoot(chatRoot) && !keyguard.isDeviceLocked &&
+            if (!ownsChatRoot(chatRoot) &&
                 chatHealthRecoveryAttempts < 3) {
                 chatHealthRecoveryAttempts++
                 val draft = chatInput?.text?.toString().orEmpty()
@@ -2909,7 +2991,7 @@ class OverlayBubbleService : Service() {
                 repaired = true
             }
             attachedBubble.isEnabled = true
-            val visible = !keyguard.isDeviceLocked
+            val visible = screenReady()
             petOverlayWindow?.setVisible(visible) ?: run {
                 attachedBubble.visibility = if (visible) View.VISIBLE else View.GONE
             }
@@ -2978,6 +3060,7 @@ class OverlayBubbleService : Service() {
         startupCommands = null
         backgroundCommands?.setMethodCallHandler(null)
         backgroundCommands = null
+        if (lifetime.alive && preparingSpeech != null) finishSpeechPreparation()
     }
 
     private fun probeMissingBackgroundBrain() {
@@ -3762,6 +3845,7 @@ class OverlayBubbleService : Service() {
             val binding = listOf(message, imageRevisions, showDate, expandedReasoning.contains(message.id),
                 collapsedTools.contains(message.id), translatingReasoning.contains(message.id),
                 reasoningTranslationErrors[message.id], overlayTtsPhase, overlayTtsMessageId,
+                overlayTtsLease, preparingSpeech,
                 streamingAssistantMessageId, dialogueTintColor(), screenBounds().first)
             if (convertView is LinearLayout && convertView.tag == binding) return convertView
             val outer = (convertView as? LinearLayout ?: LinearLayout(this@OverlayBubbleService)).apply {
@@ -3955,11 +4039,11 @@ class OverlayBubbleService : Service() {
                     gravity = Gravity.END
                 }
                 val streaming = message.id == STREAMING_MESSAGE_ID
-                val ownsSpeech = overlayTtsMessageId.isNotEmpty() &&
-                    overlayTtsMessageId == if (streaming) streamingAssistantMessageId else message.id
+                val speechId = if (streaming) streamingAssistantMessageId else message.id
+                val ownsSpeech = overlayTtsMessageId.isNotEmpty() && overlayTtsMessageId == speechId
                 val speechPhase = if (ownsSpeech) overlayTtsPhase else "idle"
                 if (!streaming || speechPhase != "idle") {
-                    actions.addView(speechAction(message.id, speechPhase, streaming))
+                    actions.addView(speechAction(speechId, speechPhase, streaming))
                 }
                 bubble.addView(actions)
             }
@@ -4180,7 +4264,9 @@ class OverlayBubbleService : Service() {
                     setTextColor(Color.rgb(212, 187, 252))
                 }
                 addView(glyph, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-                setOnClickListener { stopSpeech() }
+                val lease = overlayTtsLease
+                val request = preparingSpeech
+                setOnClickListener { stopSpeech(messageId, lease, request) }
             } else {
                 val speaker = android.widget.ImageView(context).apply {
                     setImageResource(R.drawable.ic_volume_up_outlined)
@@ -4215,9 +4301,7 @@ class OverlayBubbleService : Service() {
             ) return
             if (visibility != View.VISIBLE) {
                 if (!lifetime.alive || chatExpanded) return
-                val power = getSystemService(PowerManager::class.java)
-                val keyguard = getSystemService(KeyguardManager::class.java)
-                if (!power.isInteractive || keyguard.isDeviceLocked) return
+                if (!screenReady()) return
                 visibilityWasSuppressed = true
                 // Keep this root attached until it becomes visible again. This
                 // is the fallback exit signal on devices where Accessibility
@@ -4231,8 +4315,7 @@ class OverlayBubbleService : Service() {
             if (!visibilityWasSuppressed) return
             visibilityWasSuppressed = false
             if (!lifetime.alive || chatExpanded) return
-            val keyguard = getSystemService(KeyguardManager::class.java)
-            if (!keyguard.isDeviceLocked) {
+            if (screenReady()) {
                 handleSystemCoverExited("window_visibility_restored")
             }
         }

@@ -95,7 +95,14 @@ for token in [
 assert 'smallButton("停语音")' not in overlay
 speech_action = overlay[overlay.index("private fun speechAction("):overlay.index("private fun proactiveIntentLabel")]
 assert 'phase == "synthesizing" || phase == "playing"' in speech_action
-assert 'setOnClickListener { stopSpeech() }' in speech_action
+assert 'setOnClickListener { stopSpeech(messageId, lease, request) }' in speech_action
+assert 'val lease = overlayTtsLease' in speech_action
+assert 'val request = preparingSpeech' in speech_action
+assert 'PlaybackSessionRegistry.observeSpeech(playbackChanged)' in overlay
+assert 'PlaybackSessionRegistry.removeSpeechObserver(playbackChanged)' in overlay
+assert 'stopOverlaySpeech(lease, messageId)' in overlay
+poll = overlay[overlay.index("private fun pollTtsState("):overlay.index("private fun scheduleTtsPoll(")]
+assert poll.index('if (syncNativeSpeech()) return') < poll.index('invokeOverlayRead(')
 assert (ROOT / "android/app/src/main/res/drawable/ic_volume_up_outlined.xml").is_file()
 
 tests = read("test/tts_playback_queue_test.dart")

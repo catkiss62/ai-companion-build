@@ -7,6 +7,17 @@ object PlaybackSessionRegistry {
     private var message = ""
     private var phase = "idle"
     private var version = 0L
+    // The overlay only posts a main-thread refresh. Never run rendering or
+    // audio work here, since playback can advance on a worker thread.
+    private var observer: (() -> Unit)? = null
+    @Synchronized fun observeSpeech(listener: () -> Unit) { observer = listener }
+    @Synchronized fun removeSpeechObserver(listener: () -> Unit) {
+        if (observer === listener) observer = null
+    }
+    private fun changed() {
+        version++
+        observer?.invoke()
+    }
     private var cue = 0L
     private var cueHost = ""
     private var cueParent: Long? = null
@@ -25,12 +36,14 @@ object PlaybackSessionRegistry {
     }
     @Synchronized fun claim(value: Long, hostId: String, messageId: String) {
         cue++; cancelCue?.invoke(); cancelCue = null
-        lease = value; host = hostId; message = messageId; phase = "synthesizing"; version++
+        lease = value; host = hostId; message = messageId; phase = "synthesizing"
+        changed()
     }
     @Synchronized fun invalidate(value: Long) {
         if (lease != value) return
-        lease = -1L; phase = "idle"; version++
+        lease = -1L; phase = "idle"
         if (cueParent == value) { cue++; cancelCue?.invoke(); cancelCue = null }
+        changed()
     }
     // Compare the same local waveform without changing the saved motion setting.
     @Synchronized fun motionAudition(owner: Long?): Int =
@@ -44,7 +57,11 @@ object PlaybackSessionRegistry {
     @Synchronized fun matches(value: Long): Boolean = value == lease
     @Synchronized fun current(value: Long): Boolean = value == lease && phase != "idle"
     @Synchronized fun activeSpeech(): Long? = lease.takeIf { it >= 0 && phase != "idle" }
-    @Synchronized fun phase(value: Long, next: String) { if (value == lease) { phase = next; version++ } }
+    @Synchronized fun ownsSpeech(value: Long, messageId: String): Boolean =
+        value >= 0 && value == lease && phase != "idle" && messageId.isNotBlank() && message == messageId
+    @Synchronized fun phase(value: Long, next: String) {
+        if (value == lease && next != phase) { phase = next; changed() }
+    }
     @Synchronized fun ownsHost(hostId: String): Long? = if (host == hostId && phase != "idle") lease else null
     @Synchronized fun snapshot(): Map<String, Any> = mapOf("lease" to lease, "host" to host,
         "message_id" to message, "phase" to phase, "version" to version)
