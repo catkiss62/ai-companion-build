@@ -51,6 +51,7 @@ jobs:
         run: >-
           flutter test --no-pub --timeout 120s --reporter expanded
           test/r22_reply_presentation_test.dart test/generation_presentation_policy_test.dart test/caicai_stage_editor_test.dart
+          test/deepseek_stage3_v042159_test.dart
           test/deepseek_presentation_owner_v042157_test.dart test/speech_presentation_owner_v042121_test.dart
           test/overlay_submission_v042133_test.dart test/caicai_live2d_stage_test.dart
           test/dual_live2d_profiles_v042154_test.dart test/live2d_settings_page_test.dart

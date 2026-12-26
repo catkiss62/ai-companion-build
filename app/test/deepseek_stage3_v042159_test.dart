@@ -120,7 +120,16 @@ void main() {
       final calls=<Map>[];
       CaicaiLive2DService.acceptProfile({'profile':'deepseek-avatar','profile_generation':77});
       CaicaiLive2DService.editor.value={'mode':'head'};
-      messenger.setMockMethodCallHandler(channel,(call) async {calls.add(call.arguments as Map);return true;});
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final args = call.arguments as Map;
+        calls.add(args);
+        // The native preview returns editState(), while finishEdit returns true.
+        if (args['method'] == 'previewHeadBox') {
+          expect(args['arguments'], hasLength(4));
+          return {'headRect': args['arguments']};
+        }
+        return args['method'] == 'finishEdit';
+      });
       await tester.pumpWidget(const MaterialApp(home:Scaffold(body:CaicaiStageEditor(mode:'head',initial:{
         'scale':1.0,'headRect':[.2,.1,.7,.35],
       }))));
@@ -130,6 +139,7 @@ void main() {
         expect(c['profile'],'deepseek-avatar');expect(c['profile_generation'],77);
       }
       await tester.tap(find.text(save?'确认':'取消'));await tester.pumpAndSettle();
+      expect(calls.where((c) => c['method'] == 'finishEdit'), hasLength(1));
       expect(calls.last['method'],'finishEdit');expect(calls.last['arguments'],save);
       expect(CaicaiLive2DService.editor.value,isNull);
     });
