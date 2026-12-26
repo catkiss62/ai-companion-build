@@ -534,14 +534,15 @@ class _TransferPageState extends State<TransferPage> {
 
   String _imageRestoreSummary(SnapshotMetadata metadata) {
     final total = metadata.externalImageCount;
-    final missing = metadata.previewOnlyCount;
-    if (missing == 0) {
-      return total > 0 ? '轻量备份中的 $total 张生图都已找到原图。' : '';
-    }
+    final missing = metadata.unresolvedImageCount;
+    final previous = metadata.previewOnlyCount - missing;
     return [
-      if (total > 0) '轻量备份有 $total 张生图需要从本机找回原图。',
-      '本次恢复仍有 $missing 张图只有预览，可能包括旧备份中已缺原图的记录。',
-    ].join();
+      if (total > 0 && missing == 0) '轻量备份中的 $total 张生图都已找到原图。',
+      if (missing > 0) '轻量备份中的 $total 张生图有 $missing 张未找到原图，继续恢复将只保留预览。'
+          '如有原图片库，建议先取消，在「图片库与轻量备份」中重新授权原目录后再恢复。',
+      if (previous > 0) '有 $previous 张图在保存这份备份前就已缺少原图。'
+          '如需原图，请使用更早的完整备份，或使用原轻量备份和对应图片库。',
+    ].join('\n');
   }
 
   Future<bool> _confirmBackupRestore(SnapshotMetadata metadata) async {
@@ -561,7 +562,6 @@ class _TransferPageState extends State<TransferPage> {
               '\n\n${sameInstallation ? '这是本机创建的备份；恢复成功后本机仍是当前主设备，可以继续正常使用。' : '这份备份来自另一台设备；恢复后本机先保持待机，确认原设备已停用后才能手动接管。'}'
               '\n\n当前本机数据不会与备份自动合并。'
               '${images.isEmpty ? '' : '\n\n$images'}'
-              '${metadata.previewOnlyCount == 0 ? '' : ' 如有原图片库，建议先取消，打开「图片库与轻量备份」，重新授权原目录后再恢复。'}'
               '${metadata.missingMediaWarning.isEmpty ? '' : '\n\n${metadata.missingMediaWarning}'}',
             ),
             actions: [

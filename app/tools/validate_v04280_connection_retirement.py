@@ -283,13 +283,18 @@ APP = Path(__file__).resolve().parents[1]
 # R16.6 reviewed: use the simulation clock for unfinished threads and repair
 # only verified single-source exam timestamps. Schema, production clock,
 # archive, transfer and restore authority are unchanged.
-PROTECTED = {'lib/core/database/app_database.dart': '7436bd32e183ef11fe0a375ea93514bf46d9930a398f9141437043ac7e4587f0', 'lib/core/sync/snapshot_service.dart': 'fb510ff50f5a4160ecc4fb377696a5b3bfcd22937d5f20de37d21305080a3244', 'lib/core/sync/snapshot_restore_coordinator.dart': 'e1a898c31fd7e16586909d7b7abb5e0951e47b02287517d4bbebb622877bcf0f', 'lib/core/sync/snapshot_cache_janitor.dart': '9e9dc7e44747f184b9359565512906ef24cb88666ac7c6456a92a9dfbd5f1d9b', 'android/app/src/main/kotlin/com/aicompanion/localfirst/NativeEventStore.kt': '6cead2621c92ab42701dbe3e7081089e4a37648abb63fb2f96b1bad90f221002', 'android/app/src/main/kotlin/com/aicompanion/localfirst/ManualSnapshotCrypto.kt': '3497404b13f2c388a276545db6342d16a44d8c17e18e2318dabfb84248a5dc84', 'android/app/src/main/kotlin/com/aicompanion/localfirst/PortableCompanionState.kt': '0a70c9c0e1f214d4f111aadfcf39f4f403c0b5758c40923b0e5233bac4070eff'}
+PROTECTED = {'lib/core/database/app_database.dart': '7436bd32e183ef11fe0a375ea93514bf46d9930a398f9141437043ac7e4587f0', 'lib/core/sync/snapshot_service.dart': 'b99f729165da3891fd54de7abad57ffea7c5a3c9598ae8566ab26d760f58b210', 'lib/core/sync/snapshot_restore_coordinator.dart': 'e1a898c31fd7e16586909d7b7abb5e0951e47b02287517d4bbebb622877bcf0f', 'lib/core/sync/snapshot_cache_janitor.dart': '9e9dc7e44747f184b9359565512906ef24cb88666ac7c6456a92a9dfbd5f1d9b', 'android/app/src/main/kotlin/com/aicompanion/localfirst/NativeEventStore.kt': '6cead2621c92ab42701dbe3e7081089e4a37648abb63fb2f96b1bad90f221002', 'android/app/src/main/kotlin/com/aicompanion/localfirst/ManualSnapshotCrypto.kt': '3497404b13f2c388a276545db6342d16a44d8c17e18e2318dabfb84248a5dc84', 'android/app/src/main/kotlin/com/aicompanion/localfirst/PortableCompanionState.kt': '0a70c9c0e1f214d4f111aadfcf39f4f403c0b5758c40923b0e5233bac4070eff'}
 # +384 reviewed: additive QQ schema63 note source ranges and edit revision, with
 # old-source token compatibility; no encryption/restore-journal/transfer-owner changes.
 # QQ raw/note migration, cross-month cleanup and existing restore CI cover it.
 PROTECTED['lib/core/fishbowl/island_keepsakes.dart'] = '4b88601628703a3f8bb3f695dbca6a561e98284db1a19e7fc2ee179db1d31873'
 PROTECTED['lib/core/sync/device_takeover.dart'] = '503a8c5c8d0a59fa42c6506717a7530e253c9c531645b0f94d2ecbebb29fb0cd'
 PROTECTED['lib/core/database/manual_transfer.dart'] = '1db72d439a00cf256dd98b16ae40ca76ae633396af3dd6a108d33baa6e32ca68'
+# R16.7 review: v7 remains the default and sole takeover writer. Only a
+# regular backup with verified preview substitutions uses v8. Pin both the
+# coordinator and its external-original projection. The device registry,
+# URI grants and deletion rights never become portable.
+PROTECTED['lib/core/sync/generated_image_snapshot.dart'] = '177011c2c5464539451566e723723c62f4d841a9fc489299f545c734b93161af'
 for path, digest in PROTECTED.items():
     assert hashlib.sha256((APP / path).read_bytes()).hexdigest() == digest, path
 native = APP / 'android/app/src/main/kotlin/com/aicompanion/localfirst'

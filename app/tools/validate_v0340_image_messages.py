@@ -106,10 +106,8 @@ assert "insertMessageWithAttachments" in controller
 assert "message.promptContent" in history
 assert "!lastUser.expectsReply" in grounding
 
-assert any(
-    token in snapshot
-    for token in ("'protocol_version': 3", "'protocol_version': 4", "'protocol_version': 5", "'protocol_version': 6", "'protocol_version': 7")
-)
+assert "final protocol = previews.isEmpty ? 7 : 8;" in snapshot
+assert "'protocol_version': protocol," in snapshot
 for token in (
     "'attachment_files': attachmentFiles",
     "'missing_attachment_files': missingAttachmentFiles",

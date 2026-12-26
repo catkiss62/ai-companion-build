@@ -288,7 +288,7 @@ class GeneratedImageSnapshot {
 
   // Resolve to a file owned by the *staging* directory. Never edit live
   // blobs or the user's public library, even when the user cancels later.
-  Future<int> expand({
+  Future<({int bytes, int unresolved})> expand({
     required Map backup,
     required Map<String, Map> index,
     required Directory media,
@@ -312,12 +312,22 @@ class GeneratedImageSnapshot {
       }
       final size = info['bytes'] as int;
       if (extra + size > maxExtraBytes) throw const FormatException('本机生图总量超过恢复上限');
-      await space.requireRoom('恢复生图', size * 2, files: 2);
       // An intact private original wins on same-device rollback even if the
       // public copy was moved. Never overwrite it with a smaller preview.
       final local = await storage.fileFor(path);
-      if (await FileSystemEntity.type(local.path, followLinks: false) == FileSystemEntityType.file &&
-          await local.length() == size && await MediaBlobStorage.contentSha256(local) == sha) {
+      final localReady =
+          await FileSystemEntity.type(local.path, followLinks: false) == FileSystemEntityType.file &&
+          await local.length() == size && await MediaBlobStorage.contentSha256(local) == sha;
+      try {
+        await space.requireRoom('恢复生图', localReady ? size : size * 2, files: localReady ? 1 : 2);
+      } on FileSystemException {
+        // A missing image needs no extra storage. Only probe on a shortage,
+        // never silently lose an available original just to make it fit.
+        if (localReady || await library.canReadOriginal(sha)) rethrow;
+        missing.add({'key': '$marker$preview', 'value': sha});
+        continue;
+      }
+      if (localReady) {
         await local.copy(original.path);
       } else {
         await library.copyOriginal(sha, original);
@@ -350,6 +360,6 @@ class GeneratedImageSnapshot {
     if (missing.isNotEmpty) {
       tables['settings'] = [...tables['settings'] as List, ...missing];
     }
-    return extra;
+    return (bytes: extra, unresolved: missing.length);
   }
 }

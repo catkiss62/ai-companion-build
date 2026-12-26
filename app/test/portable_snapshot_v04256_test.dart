@@ -23,6 +23,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:ai_companion_localfirst/core/storage/generated_image_library.dart';
 import 'package:ai_companion_localfirst/core/sync/generated_image_snapshot.dart';
+import 'package:ai_companion_localfirst/core/sync/snapshot_space_guard.dart';
 
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
@@ -162,6 +163,13 @@ class _ExportBarrier extends PortableCompanionStorage {
   }
 }
 
+class _NoOriginalSpace extends SnapshotSpaceGuard {
+  @override
+  Future<void> requireRoom(String stage, int extraBytes, {int files = 0}) async {
+    if (stage == '恢复生图') throw const FileSystemException('insufficient space for original');
+  }
+}
+
 class _LocalImages extends GeneratedImageLibrary {
   _LocalImages(AppDatabase db) : super(db);
   bool verified = true;
@@ -170,6 +178,12 @@ class _LocalImages extends GeneratedImageLibrary {
 
   @override
   Future<bool> verifyCopy(String sha) async => verified;
+
+  @override
+  Future<bool> canReadOriginal(String sha) async {
+    final data = bytes;
+    return data != null && sha256.convert(data).toString() == sha;
+  }
 
   @override
   Future<bool> copyOriginal(String sha, File output) async {
@@ -465,6 +479,57 @@ void main() {
     expect(fallback.metadata.externalImageCount, 0);
     expect((await decode(fallback.filePath)).findFile(ref.originalPath), isNotNull);
     expect(images.reads, 0);
+  });
+
+  test('R16.7 reject disguised light backups before looking up local files', () async {
+    final (images, ref) = await generated();
+    final bundle = await service.exportBackupBundle(lightweight: true);
+    await (await service.attachmentStorage.fileFor(ref.originalPath)).delete();
+    for (final (version, kind) in [(7, 'backup'), (8, 'takeover'), (9, 'backup')]) {
+      final archive = await decode(bundle.filePath);
+      final manifest = object(archive, 'manifest.json');
+      manifest['protocol_version'] = version;
+      manifest['archive_kind'] = kind;
+      final bytes = utf8.encode(jsonEncode(manifest));
+      archive.addFile(ArchiveFile('manifest.json', bytes.length, bytes));
+      final path = p.join(root.path, 'altered-$version.zip');
+      await writeArchive(archive, path);
+      await expectLater(service.restoreBackupBundle(path), throwsFormatException);
+    }
+    expect(images.reads, 0);
+    expect((await db.allMessageAttachments()).single.blobId, ref.blobId);
+  });
+
+  test('R16.7 export charges the restored original against the archive limit', () async {
+    final (images, ref) = await generated();
+    final limited = SnapshotService(db, portableStorage: portable, imageLibrary: images,
+        archiveLimits: SnapshotArchiveLimits(maxBundledFileBytes: ref.byteSize));
+    await expectLater(limited.exportBackupBundle(lightweight: true), throwsFormatException);
+    expect((await db.allMessageAttachments()).single.blobId, ref.blobId);
+    expect(native.busy, isFalse);
+  });
+
+  test('R16.7 low space blocks available originals but not a confirmed missing one', () async {
+    final (images, ref) = await generated();
+    final bundle = await service.exportBackupBundle(lightweight: true);
+    final limited = SnapshotService(db, portableStorage: portable, imageLibrary: images,
+        spaceGuard: _NoOriginalSpace());
+    final file = await service.attachmentStorage.fileFor(ref.originalPath);
+    await expectLater(limited.restoreBackupBundle(bundle.filePath), throwsA(isA<FileSystemException>()));
+    expect(await file.readAsBytes(), images.bytes);
+    await file.delete();
+    await expectLater(limited.restoreBackupBundle(bundle.filePath), throwsA(isA<FileSystemException>()));
+    images.bytes = null;
+    final result = await limited.restoreBackupBundle(bundle.filePath, confirmRestore: (m) async =>
+        m.unresolvedImageCount == 1 && m.previewOnlyCount == 1);
+    expect(result?.imported, isTrue);
+    expect(images.reads, 0);
+    expect((await db.messageById('g'))?.content, '保留文字');
+    await db.setSetting('transfer_lock', '1');
+    final next = await service.exportBackupBundle();
+    expect(next.metadata.protocolVersion, 7);
+    expect(next.metadata.previewOnlyCount, 1);
+    expect(next.metadata.unresolvedImageCount, 0);
   });
 
   test('R16.7 another owner keeps the original and its references', () async {
@@ -1446,6 +1511,7 @@ void main() {
     final outgoing = await db.acquireTransferFreeze(purpose: 'manual_export');
     final bundle = await service.exportBundle();
     final meta = bundle.metadata;
+    expect(meta.protocolVersion, 7);
     expect(meta.sourceGeneration, 12);
     expect(await db.markManualExportSaving(outgoing, meta.snapshotId), isTrue);
     await db.pauseAfterManualTransferExport(

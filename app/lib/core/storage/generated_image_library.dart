@@ -196,13 +196,24 @@ class GeneratedImageLibrary {
       if (!await enabled) return false;
       final uri = await _entry(sha);
       if (uri == null || uri.isEmpty) return false;
-      return await _channel.invokeMethod<bool>('verify', {
-        'sha256': sha, 'uri': uri,
-      }) == true;
+      return await _verify(sha, uri);
     } catch (_) {
       // A lightweight export must keep the original when in doubt.
       return false;
     }
+  }
+
+  Future<bool> _verify(String sha, String? uri) async =>
+      await _channel.invokeMethod<bool>('verify', {
+        'sha256': sha, if (uri != null) 'uri': uri,
+      }) == true;
+
+  // Low-space preflight only. Read access after a reinstall is independent
+  // of the publish switch. A provider error cannot authorize a downgrade.
+  Future<bool> canReadOriginal(String sha) async {
+    if (!_hash.hasMatch(sha)) return false;
+    final uri = await _entry(sha);
+    return uri != '' && await _verify(sha, uri);
   }
 
   /// Copy into private staging only. The caller owns snapshot installation.

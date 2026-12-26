@@ -71,6 +71,7 @@ class SnapshotMetadata {
     this.missingAlbumFiles = 0,
     this.externalImageCount = 0,
     this.previewOnlyCount = 0,
+    this.unresolvedImageCount = 0,
   });
 
   final String snapshotId;
@@ -89,6 +90,7 @@ class SnapshotMetadata {
   final int missingAlbumFiles;
   final int externalImageCount;
   final int previewOnlyCount;
+  final int unresolvedImageCount;
   int get missingLegacyMediaFiles => missingAttachmentFiles + missingAlbumFiles;
   String get missingMediaWarning => missingLegacyMediaFiles == 0 ? '' :
       '备份源中已有 $missingLegacyMediaFiles 个旧图片文件缺失（聊天附件 $missingAttachmentFiles，相册 $missingAlbumFiles；原图与缩略图分别计数），这份备份无法恢复这些文件；其余数据已保留。';
@@ -322,7 +324,10 @@ class SnapshotService {
         // Old readers must reject a light archive rather than silently
         // restoring previews as if they were the original artwork.
         final protocol = previews.isEmpty ? 7 : 8;
-        if (previews.isNotEmpty) GeneratedImageSnapshot.validate(exported);
+        // The restored original and the preview coexist. Check the fully
+        // hydrated size against the same bound as import, even for a tiny ZIP.
+        final originalBytes = previews.isEmpty ? 0 : GeneratedImageSnapshot
+            .validate(exported).values.fold<int>(0, (sum, item) => sum + (item['bytes'] as int));
         final jsonBytes = utf8.encode(jsonEncode(exported));
         _archiveLimits.validateStateBytes(jsonBytes.length);
         final digest = sha256.convert(jsonBytes).toString();
@@ -415,9 +420,9 @@ class SnapshotService {
       _archiveLimits.validatePayload(
         stateBytes: jsonBytes.length,
         manifestBytes: estimatedManifestBytes,
-        bundledFileBytes: estimatedBundledBytes,
-        expandedBytes: expanded,
-        entryCount: estimatedEntries,
+        bundledFileBytes: estimatedBundledBytes + originalBytes,
+        expandedBytes: expanded + originalBytes,
+        entryCount: estimatedEntries + previews.length,
       );
       // Portable files are already staged. Other files and the ZIP coexist
       // until export finishes. Android rechecks the chosen target separately.
@@ -481,9 +486,9 @@ class SnapshotService {
       _archiveLimits.validatePayload(
         stateBytes: jsonBytes.length,
         manifestBytes: manifestBytes.length,
-        bundledFileBytes: bundledBytes,
-        expandedBytes: jsonBytes.length + manifestBytes.length + bundledBytes,
-        entryCount: 2 + attachmentFiles.length + albumFiles.length +
+        bundledFileBytes: bundledBytes + originalBytes,
+        expandedBytes: jsonBytes.length + manifestBytes.length + bundledBytes + originalBytes,
+        entryCount: 2 + attachmentFiles.length + albumFiles.length + previews.length +
             mediaFiles.length + portable.hashes.length,
       );
       await spaceGuard.requireRoom(
@@ -1264,17 +1269,25 @@ class SnapshotService {
         }
         final createdAt = DateTime.tryParse(manifest['created_at'] as String? ?? '')?.toUtc();
         if (createdAt == null) throw const FormatException('状态包创建时间无效');
-        var extraBytes = 0, external = 0;
+        var extraBytes = 0, external = 0, unresolved = 0;
         if (protocolVersion == 8) {
           final index = GeneratedImageSnapshot.validate(backup);
           external = index.length;
           if (resolveGeneratedImages) {
             final hashes = Map<String, String>.from(manifest['media_files'] as Map);
-            extraBytes = await _images.expand(
+            final resolved = await _images.expand(
               backup: backup, index: index, media: Directory(p.join(target.path, 'media')),
               hashes: hashes,
               maxExtraBytes: _archiveLimits.maxBundledFileBytes -
                   (attachmentSize + albumSize + mediaSize + portableSize),
+            );
+            extraBytes = resolved.bytes;
+            unresolved = resolved.unresolved;
+            _archiveLimits.validatePayload(
+              stateBytes: stateSize, manifestBytes: manifestSize,
+              bundledFileBytes: attachmentSize + albumSize + mediaSize + portableSize + extraBytes,
+              expandedBytes: totalExpanded + extraBytes,
+              entryCount: seen.length + external - unresolved,
             );
             _validateMediaReferences(backup, hashes);
             _requireCompleteMediaDeclaration(_expectedMediaPaths(backup), hashes.keys, const []);
@@ -1296,6 +1309,7 @@ class SnapshotService {
             protocolVersion: protocolVersion,
             archiveKind: archiveKind,
             externalImageCount: external,
+            unresolvedImageCount: unresolved,
             previewOnlyCount: GeneratedImageSnapshot.previewCount(backup['tables'] as Map),
             missingAttachmentFiles: (manifest['missing_attachment_files'] as List? ?? const []).toSet().length,
             missingAlbumFiles: (manifest['missing_album_files'] as List? ?? const []).toSet().length,
@@ -1304,7 +1318,7 @@ class SnapshotService {
           target,
           stagedBytes: attachmentSize + albumSize + mediaSize + extraBytes,
           portableBytes: portableSize,
-          entries: seen.length + external,
+          entries: seen.length + external - unresolved,
         );
       }
 
