@@ -26,16 +26,26 @@ class SnapshotCacheJanitor {
     );
   }
 
+  // The OS (or a concurrent cleanup) may remove a temporary directory
+  // between exists() and the first asynchronous directory listing. Only the
+  // best-effort scan can fail silently, never an actual backup read/write.
+  static Stream<FileSystemEntity> _entries(Directory root) async* {
+    try {
+      if (await root.exists()) yield* root.list(followLinks: false);
+    } on FileSystemException {
+      return;
+    }
+  }
+
   static Future<int> cleanDirectory(
     Directory root, {
     Set<String> activePaths = const <String>{},
     DateTime? now,
   }) async {
-    if (!await root.exists()) return 0;
     final instant = now ?? DateTime.now();
     final protected = activePaths.map(_canonical).toSet();
     var removed = 0;
-    await for (final entity in root.list(followLinks: false)) {
+    await for (final entity in _entries(root)) {
       final name = p.basename(entity.path);
       if (!_knownPrefixes.any(name.startsWith)) continue;
       final canonical = _canonical(entity.path);

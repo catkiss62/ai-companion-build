@@ -3,7 +3,26 @@ import 'dart:io';
 import 'package:ai_companion_localfirst/core/sync/snapshot_cache_janitor.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _RemovedDuringListing implements Directory {
+  bool scanned = false;
+  @override
+  Future<bool> exists() async => true;
+  @override
+  Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) async* {
+    scanned = true;
+    throw const FileSystemException('cache disappeared');
+  }
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
+  test('a disappearing cache directory does not interrupt the backup page', () async {
+    final vanished = _RemovedDuringListing();
+    expect(await SnapshotCacheJanitor.cleanDirectory(vanished), 0);
+    expect(vanished.scanned, isTrue);
+  });
+
   test('removes only stale known snapshot artifacts', () async {
     final root = await Directory.systemTemp.createTemp('snapshot_janitor_test_');
     addTearDown(() async {

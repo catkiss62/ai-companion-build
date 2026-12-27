@@ -537,7 +537,12 @@ void _backupPageTests() {
     addTearDown(tester.view.resetDevicePixelRatio);
     // Only the database-backed setup needs real IO. Keep the sheet animation,
     // geometry and assertions on the widget tester's own clock.
-    await tester.runAsync(() => show(tester));
+    await tester.runAsync(() async {
+      await show(tester);
+      // Wait for the initial page read before the test removes its temp DB.
+      await db.transferPageState();
+    });
+    await tester.pumpAndSettle();
     Rect button(String text) => tester.getRect(find.ancestor(
       of: find.text(text),
       matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
