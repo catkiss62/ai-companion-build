@@ -44,7 +44,7 @@ assert any(
         "buildLabel = 'v0.41.33+172'",
     )
 )
-assert "final protocol = previews.isEmpty ? 7 : 8;" in snapshot
+assert "final protocol = songs.sizes.isNotEmpty ? 9 : (previews.isEmpty ? 7 : 8);" in snapshot
 assert "protocolVersion: protocol," in snapshot
 
 for token in (

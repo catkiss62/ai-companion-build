@@ -27,14 +27,14 @@ class _RealDeviceCheckpointPageState extends State<RealDeviceCheckpointPage> {
   PreflightSnapshot? quick;
   PreflightSnapshot? deep;
   bool busy = false;
-  String note = '建议先只在手机上完成 1～6，再使用手机和平板完成第 7 项。';
+  String note = '建议先运行快速自检，再按需要测试语音、权限和后台状态。';
 
   Future<void> _runPreflight({required bool deepMode}) async {
     if (busy) return;
     setState(() {
       busy = true;
       note = deepMode
-          ? '正在执行深度自检：校验 37 项 TTS 黄金负载并初始化 JNI/MNN…'
+          ? '正在校验本地语音资源并初始化语音引擎…'
           : '正在执行快速自检…';
     });
     try {
@@ -64,48 +64,41 @@ class _RealDeviceCheckpointPageState extends State<RealDeviceCheckpointPage> {
     if (busy) return;
     setState(() {
       busy = true;
-      note = '正在执行 TTS 分阶段诊断：会真正初始化并生成一段 WAV，但不会播放声音…';
+      note = '正在合成一段测试录音，不会播放声音…';
     });
     try {
       final result = await tts.diagnose();
       if (!mounted) return;
-      final labels = result.diagnosticTrace.map(_ttsStageLabel).join(' → ');
+      final stage = _ttsStageLabel(result.diagnosticStage);
       setState(() {
         if (result.diagnosticOk) {
-          note = 'TTS 分阶段诊断通过。$labels\n生成 WAV：${result.wavBytes} bytes。下一步再做实际发声。';
+          note = '已生成 ${result.wavBytes} 字节的 WAV 测试录音。可继续播放测试语音。';
         } else {
-          final stage = result.diagnosticStage.isEmpty
-              ? '尚未进入可识别阶段'
-              : _ttsStageLabel(result.diagnosticStage);
           final detail = result.detail.isEmpty ? '没有返回额外错误文本' : result.detail;
-          note = 'TTS 分阶段诊断失败。最后通过：$stage\n$detail'
-              '${labels.isEmpty ? '' : '\n阶段：$labels'}';
+          note = '语音合成诊断失败，当前阶段为「$stage」。\n$detail';
         }
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => note = 'TTS 分阶段诊断没有完成：$e');
+      setState(() => note = '语音合成诊断没有完成。\n$e');
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
   String _ttsStageLabel(String stage) => switch (stage) {
-        'artifact_integrity' => '黄金资源',
-        'legacy_classloader' => 'Legacy ClassLoader',
-        'engine_class' => 'LocalTTSEngine 类',
-        'engine_instance' => 'Engine 实例',
-        'initialize_signature' => 'initialize 签名',
-        'coroutine_context' => 'CoroutineContext',
-        'continuation_proxy' => 'Continuation 代理',
-        'initialize_invoked' => 'initialize 调用',
-        'initialize_completed' => 'initialize 完成',
-        'engine_ready' => 'JNI/MNN Ready',
-        'generate_signature' => 'generateTTS 签名',
-        'generateTTS_invoked' => 'generateTTS 调用',
-        'generateTTS_completed' => 'generateTTS 完成',
-        'wav_bytes' => 'WAV 字节',
-        'wav_header' => 'RIFF/WAVE 校验',
+        '' => '未返回阶段',
+        'not_initialized' => '尚未初始化',
+        'packaged_asset_check' => '安装资源检查',
+        'service_created' => '语音服务已创建',
+        'artifacts_verified' => '语音资源校验通过',
+        'child_process_unavailable' => '语音进程不可用',
+        'configure_runtime' => '配置语音引擎',
+        'runtime_configured' => '语音引擎配置完成',
+        'generation_cancelled' => '合成已取消',
+        'generate_failed' => '合成失败',
+        'operation_failed' => '语音服务操作失败',
+        'wav_ready' => '录音已生成',
         _ => stage,
       };
 
@@ -178,7 +171,7 @@ class _RealDeviceCheckpointPageState extends State<RealDeviceCheckpointPage> {
         Text('第一次综合真机验收', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 6),
         Text(
-          '这是长期运行 Checkpoint 的测试顺序。先确认单机底层，再测试双设备顶号；任何一项失败都优先保存诊断报告，不需要盲试多个 APK。',
+          '在本机逐项检查运行状态。遇到异常时，可到页面底部打开自检并保存诊断报告。',
           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -199,7 +192,7 @@ class _RealDeviceCheckpointPageState extends State<RealDeviceCheckpointPage> {
         _StepCard(
           number: 1,
           title: '快速自检',
-          detail: '先检查数据库、Active Brain、权限、后台、Nearby 条件、音频路由和 TTS 文件是否可见。',
+          detail: '检查数据库、主设备状态、权限、后台、音频输出和本地语音资源。',
           status: quick == null
               ? '未执行'
               : quickReady
@@ -211,7 +204,7 @@ class _RealDeviceCheckpointPageState extends State<RealDeviceCheckpointPage> {
         _StepCard(
           number: 2,
           title: '深度 TTS 自检',
-          detail: '逐项核对 MejuTTS 黄金资源，并真正初始化 JNI/MNN；此步骤仍不会发声。',
+          detail: '校验本地语音资源并初始化 Genie-TTS 语音引擎，不播放声音。',
           status: deep == null
               ? '未执行'
               : deepReady
@@ -222,16 +215,16 @@ class _RealDeviceCheckpointPageState extends State<RealDeviceCheckpointPage> {
         ),
         _StepCard(
           number: 3,
-          title: 'TTS 分阶段桥接诊断',
-          detail: '真实走 Legacy ClassLoader → CoroutineContext/Continuation → initialize → JNI/MNN → generateTTS → WAV 校验，但不播放声音。失败时会直接显示最后通过的阶段。',
+          title: 'TTS 合成诊断',
+          detail: '通过独立语音进程合成一段 WAV 录音，不播放声音。失败时查看语音服务返回的阶段和错误信息。',
           status: '建议先执行',
-          actionLabel: '运行分阶段诊断',
+          actionLabel: '运行合成诊断',
           onPressed: busy ? null : _diagnoseTtsBridge,
         ),
         _StepCard(
           number: 4,
-          title: '本地 TTS 真正发声',
-          detail: '固定测试句会经过和聊天完全相同的朗读预处理；重点听音色、首句等待、断句，以及“拖肯”的肯、“地铺 C 咳”的铺/咳是否轻读。',
+          title: '本地语音试听',
+          detail: '使用聊天朗读的语音处理流程播放固定测试句，检查音色、首句等待、发音和断句。',
           status: '需要人工听感',
           actionLabel: '播放测试语音',
           secondaryLabel: '停止',
@@ -255,14 +248,6 @@ class _RealDeviceCheckpointPageState extends State<RealDeviceCheckpointPage> {
           status: '需要真机',
           actionLabel: '打开系统状态',
           onPressed: () => Navigator.of(context).pushNamed('/system'),
-        ),
-        _StepCard(
-          number: 7,
-          title: '手机 ↔ 平板顶号接管',
-          detail: '只有前六项在手机上稳定后再做。验证 Nearby 发现、状态传输、旧设备先 standby、新设备再 Active，以及断线/迟到 ACK 不产生双 Active Brain。',
-          status: '需要两台 Android',
-          actionLabel: '打开设备接管',
-          onPressed: () => Navigator.of(context).pushNamed('/transfer'),
         ),
         Card(
           child: Padding(

@@ -294,7 +294,7 @@ APP = Path(__file__).resolve().parents[1]
 # excluded from both export and import. Keep custom presets, repair missing
 # defaults, and filter disabled device evidence. No ownership, transfer,
 # encryption or schema-version changes. See r23_startup and r23_awareness.
-PROTECTED = {'lib/core/database/app_database.dart': '63e76d4763b985171ca636786890f4c510b2a17b63d5b9a79f798f561085a43f', 'lib/core/sync/snapshot_service.dart': 'b99f729165da3891fd54de7abad57ffea7c5a3c9598ae8566ab26d760f58b210', 'lib/core/sync/snapshot_restore_coordinator.dart': 'e1a898c31fd7e16586909d7b7abb5e0951e47b02287517d4bbebb622877bcf0f', 'lib/core/sync/snapshot_cache_janitor.dart': '9e9dc7e44747f184b9359565512906ef24cb88666ac7c6456a92a9dfbd5f1d9b', 'android/app/src/main/kotlin/com/aicompanion/localfirst/NativeEventStore.kt': '6cead2621c92ab42701dbe3e7081089e4a37648abb63fb2f96b1bad90f221002', 'android/app/src/main/kotlin/com/aicompanion/localfirst/ManualSnapshotCrypto.kt': '3497404b13f2c388a276545db6342d16a44d8c17e18e2318dabfb84248a5dc84', 'android/app/src/main/kotlin/com/aicompanion/localfirst/PortableCompanionState.kt': '0a70c9c0e1f214d4f111aadfcf39f4f403c0b5758c40923b0e5233bac4070eff'}
+PROTECTED = {'lib/core/database/app_database.dart': '63e76d4763b985171ca636786890f4c510b2a17b63d5b9a79f798f561085a43f', 'lib/core/sync/snapshot_service.dart': '8fa40b1b860994fbdcb48e99328ad6cf77d5420d7551e03c0fcb05dee75e9711', 'lib/core/sync/snapshot_restore_coordinator.dart': 'c96cc58d458de00a31319f1ae981e91d79203e3f4413503d1fe3b48675ff109a', 'lib/core/sync/snapshot_cache_janitor.dart': '9e9dc7e44747f184b9359565512906ef24cb88666ac7c6456a92a9dfbd5f1d9b', 'android/app/src/main/kotlin/com/aicompanion/localfirst/NativeEventStore.kt': '6cead2621c92ab42701dbe3e7081089e4a37648abb63fb2f96b1bad90f221002', 'android/app/src/main/kotlin/com/aicompanion/localfirst/ManualSnapshotCrypto.kt': '3497404b13f2c388a276545db6342d16a44d8c17e18e2318dabfb84248a5dc84', 'android/app/src/main/kotlin/com/aicompanion/localfirst/PortableCompanionState.kt': '0a70c9c0e1f214d4f111aadfcf39f4f403c0b5758c40923b0e5233bac4070eff'}
 # +384 reviewed: additive QQ schema63 note source ranges and edit revision, with
 # old-source token compatibility; no encryption/restore-journal/transfer-owner changes.
 # QQ raw/note migration, cross-month cleanup and existing restore CI cover it.
@@ -309,7 +309,13 @@ PROTECTED['lib/core/database/manual_transfer.dart'] = '1db72d439a00cf256dd98b16a
 # under the +625 single device switch, with binding checks and verified copies.
 # Other owners keep the original. Imports require no publish permission.
 # v7, schema 67 and device takeover are unchanged. See portable_snapshot_v04256.
-PROTECTED['lib/core/sync/generated_image_snapshot.dart'] = 'dfec7adce5d794df47b87aae4d5a69b6a3e0aa468398f05e9253a3dcf56a66a1'
+PROTECTED['lib/core/sync/generated_image_snapshot.dart'] = '69ae9e8e6d575ffd537269abab1cae8e682ecfa660161fe436d694ec3eb47af7'
+# R26.5 reviewed: regular v9 bundles only, checked WAVs, per-take rollback.
+# No takeover/authority changes. Older v7/v8 readers and restore journals
+# retain their existing paths. Pin the new staging code as well.
+PROTECTED['lib/core/sync/song_snapshot.dart'] = 'eb8891c97230fe8a786bef75923bae39858d112eb3de641dd8e5be9f854f7bc4'
+PROTECTED['lib/core/storage/snapshot_song_install.dart'] = 'e956933c0777e5eadb4edc5a6b3ec18f783f4a39b65653fb8d1389936de9c327'
+PROTECTED['lib/core/storage/snapshot_restore_journal.dart'] = '41ad354a9ff7e84722a5b84cc3cfe8c41524d7267ec8b58d98d759c46320fd61'
 for path, digest in PROTECTED.items():
     assert hashlib.sha256((APP / path).read_bytes()).hexdigest() == digest, path
 native = APP / 'android/app/src/main/kotlin/com/aicompanion/localfirst'

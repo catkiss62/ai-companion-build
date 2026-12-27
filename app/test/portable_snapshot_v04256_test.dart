@@ -1,3 +1,8 @@
+import 'package:ai_companion_localfirst/features/singing/singing_service.dart';
+import 'package:ai_companion_localfirst/core/storage/snapshot_song_install.dart';
+import 'package:ai_companion_localfirst/core/storage/snapshot_restore_journal.dart';
+import 'package:flutter/services.dart' show MethodChannel;
+import 'support/singing_wave.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_photo_library.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_keepsakes.dart';
 import 'package:ai_companion_localfirst/features/video/video_records.dart';
@@ -504,6 +509,178 @@ void main() {
     }
   });
 
+  final wav = testSingingWave();
+  final wavSha = sha256.convert(wav).toString();
+  Future<File> saveTake(int i, {bool legacy = false, bool write = true}) async {
+    final request = 'r265-take-$i';
+    final job = SingingJob(
+      id: SingingJob.idForRequest(request), requestId: request,
+      attempt: '12345678-1234-4321-8123-123456789ab$i', scope: 'source',
+      title: '备份测试', aCappella: true, createdAt: i,
+      status: 'completed', durationMs: 100, outputSha256: legacy ? '' : wavSha,
+    );
+    await db.setSetting('singing_record_v1:${job.id}', jsonEncode(job.toMap()));
+    final take = File(p.join(root.path, 'support', 'singing', 'songs',
+        '${job.id}.${job.attempt}.wav'));
+    if (write) {
+      await take.parent.create(recursive: true);
+      await take.writeAsBytes(wav);
+    }
+    return take;
+  }
+
+  test('R26.5 offline full restore on a new device includes originals and deduplicated WAVs', () async {
+    final (images, ref) = await generated();
+    final first = await saveTake(1);
+    final second = await saveTake(2, legacy: true);
+    final bundle = await service.exportBackupBundle();
+    expect(bundle.metadata.protocolVersion, 9);
+    expect(bundle.metadata.bundledSongCount, 2);
+    expect(bundle.metadata.missingSongCount, 0);
+    expect(bundle.metadata.includedImageCount, 1);
+    final archive = await decode(bundle.filePath);
+    expect(archive.files.where((e) => e.name.startsWith('songs/')).length, 1);
+    expect(archive.findFile('songs/$wavSha.wav')!.content, wav);
+    expect(archive.findFile(ref.originalPath), isNotNull);
+    if (ref.thumbnailPath != ref.originalPath) {
+      expect(archive.findFile(ref.thumbnailPath), isNull);
+    }
+    final target = await Directory(p.join(root.path, 'blank')).create();
+    await Directory(p.join(target.path, 'temp')).create();
+    PathProviderPlatform.instance = _Paths(target);
+    final other = await AppDatabase.createForTesting(databaseFactoryFfi,
+        path: p.join(target.path, 'blank.db'));
+    try {
+      await other.ensureDeviceId();
+      await other.setSetting('transfer_lock', '1');
+      await other.setSetting('active_brain', '0');
+      final fresh = SnapshotService(other, portableStorage: PortableCompanionStorage(
+        native: _Native(Directory(p.join(target.path, 'native', 'current'))),
+        secure: secure, stickers: StickerPackStorage(db: other),
+        stickerDirectory: Directory(p.join(target.path, 'support', 'sticker_packs')),
+      ));
+      final result = await fresh.restoreBackupBundle(bundle.filePath,
+        allowLineageReplacement: true, reviewLocalFiles: (_, rows) async {
+          expect(rows, isEmpty);
+          return LegacyResourceMode.keepDevice;
+        });
+      expect(result?.imported, true);
+      for (final old in [first, second]) {
+        final name = p.basename(old.path);
+        final restored = File(p.join(target.path, 'support', 'singing', 'songs', name));
+        expect(await restored.readAsBytes(), wav);
+        expect(await other.getSetting('singing_record_v1:${name.split('.').first}'), contains(wavSha));
+      }
+      final album = (await other.companionAlbumItems()).single;
+      expect(album.blobId, ref.blobId);
+      expect(await (await fresh.attachmentStorage.fileFor(album.originalPath)).readAsBytes(), images.bytes);
+      expect(await (await fresh.attachmentStorage.fileFor(album.thumbnailPath)).exists(), true);
+      expect((await other.allMessageAttachments()).single.thumbnailPath, album.thumbnailPath);
+    } finally {
+      await other.closeForTesting();
+      PathProviderPlatform.instance = _Paths(root);
+    }
+  });
+
+  test('R26.5 expanded take count and size must fit even if the archive deduplicates WAVs', () async {
+    await saveTake(1);
+    await saveTake(2);
+    final limited = SnapshotService(db, portableStorage: portable,
+        archiveLimits: SnapshotArchiveLimits(maxBundledFileBytes: wav.length + 1));
+    await expectLater(limited.exportBackupBundle(), throwsFormatException);
+    expect(native.busy, isFalse);
+  });
+
+  test('R26.5 unavailable takes are explicit and a granted library supplies missing WAV', () async {
+    await saveTake(1, write: false);
+    final missing = await service.exportBackupBundle();
+    expect(missing.metadata.missingSongCount, 1);
+    expect(missing.metadata.bundledSongCount, 0);
+    const channel = MethodChannel('ai_companion/song_library');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.arguments['sha256'], wavSha);
+      if (call.method == 'verify') return true;
+      expect(call.method, 'copyTo');
+      await File(call.arguments['path'] as String).writeAsBytes(wav);
+      return true;
+    });
+    try {
+      final light = await service.exportBackupBundle(lightweight: true);
+      expect(light.metadata.librarySongCount, 1);
+      expect(light.metadata.bundledSongCount, 0);
+      expect((await decode(light.filePath)).findFile('songs/$wavSha.wav'), isNull);
+      final full = await service.exportBackupBundle();
+      expect(full.metadata.bundledSongCount, 1);
+      expect(full.metadata.missingSongCount, 0);
+      expect((await decode(full.filePath)).findFile('songs/$wavSha.wav')!.content, wav);
+    } finally {
+      messenger.setMockMethodCallHandler(channel, null);
+    }
+  });
+
+  test('R26.5 invalid audio and unrelated archive entries are rejected before activation', () async {
+    final take = await saveTake(1);
+    final bundle = await service.exportBackupBundle();
+    for (final variant in ['missing', 'damaged', 'extra', 'wrong protocol']) {
+      final zip = await decode(bundle.filePath);
+      final name = 'songs/$wavSha.wav';
+      if (variant == 'missing') zip.removeFile(zip.findFile(name)!);
+      if (variant == 'damaged') zip.addFile(ArchiveFile(name, wav.length, testSingingWave()..[50] = 7));
+      if (variant == 'extra') zip.addFile(ArchiveFile('songs/other.wav', wav.length, wav));
+      if (variant == 'wrong protocol') {
+        final manifest = object(zip, 'manifest.json')..['protocol_version'] = 7;
+        final data = utf8.encode(jsonEncode(manifest));
+        zip.addFile(ArchiveFile('manifest.json', data.length, data));
+      }
+      final broken = p.join(root.path, 'broken.aibackup');
+      await writeArchive(zip, broken);
+      await expectLater(service.restoreBackupBundle(broken), throwsFormatException);
+      expect(await take.readAsBytes(), wav);
+    }
+  });
+
+  test('R26.5 rollback removes only added takes and refuses to overwrite conflicts', () async {
+    final kept = await saveTake(1);
+    final missing = await saveTake(2);
+    final full = await service.exportBackupBundle();
+    await missing.delete();
+    await expectLater(service.restoreBackupBundle(full.filePath, onStage: (stage) async {
+      if (stage == 'database') {
+        expect(await missing.readAsBytes(), wav);
+        throw StateError('injected database failure');
+      }
+    }), throwsStateError);
+    expect(await kept.readAsBytes(), wav);
+    expect(await missing.exists(), false);
+    await missing.writeAsBytes([1, 2, 3]);
+    await db.setSetting('transfer_lock', '1');
+    await expectLater(service.restoreBackupBundle(full.filePath), throwsA(isA<FileSystemException>()));
+    expect(await missing.readAsBytes(), [1, 2, 3]);
+    expect(await kept.readAsBytes(), wav);
+  });
+
+  test('R26.5 interrupted recording promotion replays journal on both sides of commit', () async {
+    final file = await saveTake(1, write: false);
+    final support = Directory(p.join(root.path, 'support'));
+    final src = await Directory(p.join(root.path, 'archive')).create();
+    await File(p.join(src.path, '$wavSha.wav')).writeAsBytes(wav);
+    const id = '12345678-1234-4321-8123-123456789abb';
+    final journal = SnapshotRestoreJournal(support);
+    for (final committed in [false, true]) {
+      final plan = (await SnapshotSongInstall.prepare(support, id, src, {
+        p.basename(file.path): wavSha,
+      }))!;
+      await journal.write({'version': 1, 'id': id, 'swaps': [], 'new_songs': plan.pending});
+      await plan.activate();
+      final record = (await journal.read())!;
+      await journal.recoverDirectories(record, committed: committed);
+      await journal.recoverDirectories(record, committed: committed);
+      expect(await file.exists(), committed);
+      await journal.clear();
+    }
+  });
+
   test('R16.7 complete default and unverified originals remain portable', () async {
     final (images, ref) = await generated();
     final complete = await service.exportBackupBundle();
@@ -668,6 +845,7 @@ void main() {
 
   test('R16.7 mismatched public bytes leave a verified preview, never a broken message', () async {
     final (images, ref) = await generated();
+    final originalBytes = images.bytes!;
     final bundle = await service.exportBackupBundle(lightweight: true);
     final state = object(await decode(bundle.filePath), 'state.json');
     final index = state[GeneratedImageSnapshot.indexKey] as Map;
@@ -690,6 +868,27 @@ void main() {
     final previewFile = await service.attachmentStorage.fileFor(restored.originalPath);
     expect(sha256.convert(await previewFile.readAsBytes()).toString(), preview);
     expect((await db.messageById('g'))?.content, '保留文字');
+
+    // A grant made after import must be enough. No need to roll back the
+    // conversation or enable publication to the shared Downloads directory.
+    images.libraryOn = false;
+    await db.setSetting('after_preview_restore', 'keep');
+    expect((await images.checkAndRecover()).missing, 1);
+    expect((await db.allMessageAttachments()).single.blobId, preview);
+    images.bytes = originalBytes;
+    expect(await images.checkAndRecover(), (copies: null, found: 1, missing: 0));
+    expect(await db.getSetting('after_preview_restore'), 'keep');
+    expect(await db.getSetting('generated_preview_v1:$preview'), isNull);
+    expect(await db.getSetting('illustration_diary_media:d'), ref.blobId);
+    final repaired = (await db.allMessageAttachments()).single;
+    expect(repaired.blobId, ref.blobId);
+    expect((await db.companionAlbumItems()).single.originalPath, repaired.originalPath);
+    expect(await (await service.attachmentStorage.fileFor(repaired.originalPath)).readAsBytes(), originalBytes);
+    expect(await images.checkAndRecover(), (copies: null, found: 0, missing: 0));
+    await db.setSetting('transfer_lock', '1');
+    final full = await service.exportBackupBundle();
+    expect(full.metadata.previewOnlyCount, 0);
+    expect((await decode(full.filePath)).findFile(ref.originalPath), isNotNull);
   });
 
   test('island ZIP restores repeated chat-only photos from one original', () async {

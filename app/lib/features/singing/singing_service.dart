@@ -22,12 +22,10 @@ import 'song_title_match.dart';
 import 'singing_wave.dart';
 import 'singing_models.dart';
 import 'song_source.dart';
-import 'song_cloud_store.dart';
 
 export 'singing_models.dart';
 
 part 'singing_catalog.dart';
-part 'song_backup.dart';
 part 'song_library.dart';
 
 class SingingService extends ChangeNotifier with WidgetsBindingObserver {
@@ -37,17 +35,13 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     Future<Directory> Function()? cacheDirectory,
     SongSource? source,
     SongChorusSource? chorus,
-    SongCloudStore Function(String)? cloudStore,
-  }) : _cloudStore = cloudStore ?? ((token) => SongCloudStore(token)),
-       _db = database ?? AppDatabase.instance,
+  }) : _db = database ?? AppDatabase.instance,
        _support = supportDirectory ?? getApplicationSupportDirectory,
        _temp = cacheDirectory ?? getTemporaryDirectory,
        _source = source ?? SongSource(),
        _chorus = chorus ?? SongChorusSource();
 
   static final instance = SingingService();
-  final SongCloudStore Function(String) _cloudStore;
-  late final cloud = SongBackup._(this);
   late final library = SongLibrary._(this);
   static const _channel = MethodChannel('com.aicompanion.localfirst/singing');
   static const _prefix = 'singing_record_v1:';
@@ -55,6 +49,9 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   static const _uuidName = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
   static final _finishedName = RegExp(
     '^' + _uuidName + r'\.' + _uuidName + r'\.wav$',
+  );
+  static final _libraryStageName = RegExp(
+    '^' + _uuidName + r'\.' + _uuidName + r'\.wav\.' + _uuidName + r'\.local$',
   );
   static const _missingModel = '请先在「能力 → 唱歌记录」导入歌声模型包，再重试。';
   static const _devicePaused = '本机已待机或正在交接。请在当前主设备重试。';
@@ -182,14 +179,12 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     await _restoreAccepted();
     if (identical(this, instance)) {
       ensureSingingChatDelivery(this);
-      cloud._attach();
     }
   }
 
   void _restored(String scope) {
     if (_closed || _scope == scope) return;
     _epoch++;
-    cloud._cancel();
     library._cancel();
     _scope = scope;
     _jobs.clear();
@@ -229,7 +224,6 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     if (!_closed) await _restoreAccepted();
     if (!_closed && identical(this, instance)) {
       ensureSingingChatDelivery(this);
-      cloud._schedule();
     }
   }
 
@@ -379,13 +373,24 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
         _needsReconcile = true;
       }
     }
-    // Backups carry an index, never the WAV. Another snapshot can still own
-    // a finished take. Only DB rows populate _jobs, never files on disk.
+    // A different snapshot can still own a finished take. Only DB rows
+    // populate _jobs, never files on disk.
+    final staleBefore = DateTime.now().subtract(const Duration(hours: 1));
     await for (final entry in _songs.list(followLinks: false)) {
       if (epoch != _epoch || _closed) return;
-      if (entry is File && !_finishedName.hasMatch(entry.uri.pathSegments.last)) {
-        await _discard(entry);
+      if (entry is! File) continue;
+      final name = entry.uri.pathSegments.last;
+      if (_finishedName.hasMatch(name)) continue;
+      // Another engine can be staging a verified Downloads copy for an
+      // export or restore. The owner cleans up in finally. Collect only stale
+      // leftovers here, without affecting renderer .part recovery.
+      if (_libraryStageName.hasMatch(name)) {
+        final stat = await entry.stat();
+        if (stat.type != FileSystemEntityType.file || stat.modified.isAfter(staleBefore)) {
+          continue;
+        }
       }
+      await _discard(entry);
     }
     for (final entry in await _cache.list(followLinks: false).toList()) {
       if (epoch != _epoch || _closed) return;
@@ -394,7 +399,6 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     if (epoch == _epoch && !_closed) await _cleanCheckpoints();
     if (epoch == _epoch && !_closed) {
       notifyListeners();
-      cloud._schedule();
       library._schedule();
     }
   }
@@ -503,10 +507,9 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
     return false;
   }
 
-  void _refreshRecording(SingingJob job, {bool syncLibrary = true}) {
+  void _refreshRecording(SingingJob job) {
     _jobs[job.id] = job;
     notifyListeners();
-    if (syncLibrary) library._schedule();
   }
 
   Future<void> _beginModelOperation() async {
@@ -1522,7 +1525,6 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
       );
       if (!kept) await _discard(out);
       if (kept) {
-        cloud._schedule();
         library._schedule();
       }
     } catch (e) {
@@ -1607,7 +1609,6 @@ class SingingService extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _closed = true;
-    cloud.dispose();
     library.dispose();
     _expireCache?.cancel();
     if (_restores != null) WidgetsBinding.instance.removeObserver(this);

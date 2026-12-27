@@ -31,6 +31,25 @@ class PortableBackupZipVerifierTest {
     }
 
     @Test
+    fun onlyContentAddressedSongPathsPass() = withTempDirectory { directory ->
+        val archive = File(directory, "local.aibackup")
+        val digest = "a".repeat(64)
+        fun make(name: String) = writeZip(archive, listOf(
+            Entry("state.json", "{}".toByteArray()),
+            Entry("manifest.json", "{}".toByteArray()),
+            Entry(name, ByteArray(128)),
+        ))
+        make("songs/$digest.wav")
+        assertEquals(3, PortableBackupZipVerifier.verify(archive).entryCount)
+        for (path in listOf("songs/old.wav", "songs/$digest.mp3", "songs/../$digest.wav")) {
+            make(path)
+            assertThrows(IllegalArgumentException::class.java) {
+                PortableBackupZipVerifier.verify(archive)
+            }
+        }
+    }
+
+    @Test
     fun manifestLimitMatchesDartAndStillRejectsOneByteOver() = withTempDirectory { directory ->
         val limit = 32 * 1024 * 1024
         val archive = File(directory, "media.aibackup")

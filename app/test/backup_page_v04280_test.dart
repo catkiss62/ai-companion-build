@@ -7,11 +7,13 @@ import 'package:ai_companion_localfirst/core/storage/portable_companion_storage.
 import 'package:ai_companion_localfirst/core/storage/shared_media_lock.dart';
 import 'package:ai_companion_localfirst/core/storage/snapshot_restore_journal.dart';
 import 'package:ai_companion_localfirst/core/sync/snapshot_restore_coordinator.dart';
+import 'package:ai_companion_localfirst/core/sync/snapshot_service.dart';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_models.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_request.dart';
+import 'package:ai_companion_localfirst/features/transfer/backup_media_summary.dart';
 import 'package:ai_companion_localfirst/features/transfer/transfer_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -40,7 +42,57 @@ void main() {
   group('device event privacy', registerR04DeviceEventCases);
   group('post-turn handoff', registerR03PostTurnCases);
   group('calendar restore', registerR03CalendarCases);
+  group('local backup results', _mediaResults);
   group('backup page', _backupPageTests);
+}
+
+void _mediaResults() {
+  SnapshotMetadata sample({required bool light, int missing = 0}) {
+    return SnapshotMetadata(
+      snapshotId: 'test',
+      lineageId: 'test',
+      sourceDeviceId: 'test',
+      sourceGeneration: 1,
+      targetActivationGeneration: 2,
+      stateSha256: 'hash',
+      stateBytes: 100,
+      schemaVersion: 67,
+      createdAt: DateTime.utc(2026),
+      protocolVersion: 8,
+      archiveKind: SnapshotArchiveKind.backup,
+      lightweight: light,
+      imageCount: 3,
+      libraryImageCount: 2,
+      includedImageCount: light ? 1 : 3,
+      externalImageCount: light ? 2 : 0,
+      songCount: 4,
+      librarySongCount: light ? 4 - missing : 1,
+      missingSongCount: missing,
+      bundledSongCount: light ? 0 : 4 - missing,
+    );
+  }
+
+  test('light export distinguishes original fallbacks from unverified audio', () {
+    final report = backupMediaSummary(sample(light: true, missing: 1));
+    expect(report.details, contains('图片库已核实 2/3 张'));
+    expect(report.details, contains('1 张原图随包保存'));
+    expect(report.details, contains('2 张图随包保存预览'));
+    expect(report.details, contains('歌曲库已核实 3/4 首'));
+    expect(report.details, contains('仅保存歌曲记录'));
+    expect(report.warning, contains('1 首录音没有核实到歌曲库副本'));
+    expect(backupMediaSummary(sample(light: true)).warning, isEmpty);
+  });
+
+  test('full export counts bundled recordings even with no library match', () {
+    final report = backupMediaSummary(sample(light: false));
+    expect(report.details, contains('3 张原图随包保存'));
+    expect(report.details, contains('歌曲库已核实 1/4 首'));
+    expect(report.details, contains('随包保存 4 首录音'));
+    expect(report.warning, isEmpty);
+    final incomplete = backupMediaSummary(sample(light: false, missing: 2));
+    expect(incomplete.warning, contains('2 首录音未能随包保存'));
+    expect(incomplete.details, contains('随包保存 2 首录音'));
+  });
 }
 
 void _backupPageTests() {
@@ -274,10 +326,11 @@ void _backupPageTests() {
     await tester.runAsync(() async {
       await db.enterLocalStandby();
       await show(tester, standby: true);
-      for (final title in ['保存备份', '恢复备份']) {
+      for (final title in ['轻量备份', '恢复备份', '保存完整存档', '图片库与歌曲库']) {
         await tester.tap(find.text(title));
       }
       await tester.pumpAndSettle();
+      expect(find.text('本地歌曲库'), findsNothing);
       expect(calls, isNot(contains('openPlainBackup')));
       expect(calls, isNot(contains('savePlainBackup')));
       expect(await db.getSetting('transfer_lock'), '0');
@@ -431,7 +484,7 @@ void _backupPageTests() {
     await tester.runAsync(() async {
       await stageSong('running');
       await show(tester);
-      await tester.tap(find.text('保存备份'));
+      await tester.tap(find.text('保存完整存档'));
       await waitForUi(tester, find.textContaining('本次未开始备份'));
       await tester.pumpAndSettle();
       expect(calls, isNot(contains('savePlainBackup')));
@@ -448,7 +501,7 @@ void _backupPageTests() {
       final title = find.text('备份与恢复');
       expect(tester.widget<Text>(title).style,
           Theme.of(tester.element(title)).textTheme.headlineSmall);
-      final save = find.text('保存备份');
+      final save = find.text('轻量备份');
       final restore = find.text('恢复备份');
       final saveAt = tester.getTopLeft(save);
       final restoreAt = tester.getTopLeft(restore);
@@ -476,11 +529,42 @@ void _backupPageTests() {
     });
   });
 
+  testWidgets('two export sizes share one restore and one local library menu',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(340, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.runAsync(() async {
+      await show(tester);
+      Rect button(String text) => tester.getRect(find.ancestor(
+        of: find.text(text),
+        matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
+      ));
+      final light = button('轻量备份');
+      final restore = button('恢复备份');
+      final full = button('保存完整存档');
+      expect(light.top, restore.top);
+      expect(full.top, greaterThan(light.bottom));
+      expect(full.left, light.left);
+      expect(full.right, restore.right);
+      expect(find.text('保存备份'), findsNothing);
+      expect(find.text('图片库与轻量备份'), findsNothing);
+      await tester.tap(find.text('图片库与歌曲库'));
+      await tester.pumpAndSettle();
+      expect(find.text('Download/小鲸鱼图片库/'), findsOneWidget);
+      expect(find.text('Download/小鲸鱼歌曲库/'), findsOneWidget);
+      expect(find.textContaining('云端'), findsNothing);
+      expect(calls, isNot(contains('savePlainBackup')));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
   testWidgets('backup entry retains file restore and never starts nearby', (tester) async {
     await tester.runAsync(() async {
       await show(tester);
       expect(find.textContaining('备份会自动校验'), findsOneWidget);
-      expect(find.text('保存备份'), findsOneWidget);
+      expect(find.text('轻量备份'), findsOneWidget);
+      expect(find.text('保存完整存档'), findsOneWidget);
       expect(find.text('恢复备份'), findsOneWidget);
       expect(find.text('恢复旧版文件夹备份'), findsNothing);
       await tester.ensureVisible(find.text('旧版备份与换机'));

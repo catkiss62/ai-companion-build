@@ -15,6 +15,33 @@ class SongLibrary extends ChangeNotifier {
   bool busy = false;
   String message = '';
 
+  /// Read-only backup probes do not start the singer or its automatic
+  /// publishing queue. Android only searches our Downloads rows and the
+  /// previously authorized directory, even after automatic saving is off.
+  static Future<bool> verifyForBackup(SingingJob job) => _readForBackup(job);
+
+  /// The caller owns the unique .wav.<uuid>.local staging file and must
+  /// validate it against the record before committing it, then clean it up.
+  static Future<bool> copyForBackup(SingingJob job, File target) =>
+      _readForBackup(job, target);
+
+  static Future<bool> _readForBackup(SingingJob job, [File? target]) async {
+    if (!job.hasRecordingKey) return false;
+    try {
+      return await _channel.invokeMethod<bool>(
+        target == null ? 'verify' : 'copyTo',
+        {
+          'sha256': job.outputSha256,
+          if (target != null) 'path': target.path,
+        },
+      ) == true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   Future<bool> get supported async {
     try {
       return await _channel.invokeMethod<bool>('supported') == true;
@@ -135,7 +162,7 @@ class SongLibrary extends ChangeNotifier {
       final ok = await _songs._save(updated, _songs._scope, workFence: owner,
           guard: (txn) => _allowed(txn, card, generation, token));
       if (!ok || !_active(generation)) return null;
-      _songs._refreshRecording(updated, syncLibrary: false);
+      _songs._refreshRecording(updated);
       return updated;
     });
   }
@@ -156,7 +183,7 @@ class SongLibrary extends ChangeNotifier {
         final db = await _songs._db.database;
         final restored = await db.transaction((txn) async {
           if (!await _allowed(txn, card, generation, token)) return false;
-          // A different archive or cloud download can own this path. Do not
+          // A different archive can own this path. Do not
           // overwrite any existing entry, including a dangling symlink.
           if (await FileSystemEntity.type(file.path, followLinks: false) !=
               FileSystemEntityType.notFound || !_active(generation)) {
@@ -168,7 +195,7 @@ class SongLibrary extends ChangeNotifier {
         if (!restored || !_active(generation)) return false;
         final live = _songs.byId(card.id);
         if (live == null || !_matches(live, card)) return false;
-        _songs._refreshRecording(live.update(outputPath: file.path), syncLibrary: false);
+        _songs._refreshRecording(live.update(outputPath: file.path));
         return true;
       });
     } finally {
@@ -248,7 +275,7 @@ class SongLibrary extends ChangeNotifier {
         }
       }
       result = '已核对或补存 $saved 首，找回 $recovered 首。'
-          '${failed == 0 ? "" : "另有 $failed 首未完成，请检查目录授权、空间或云端备份。"}'
+          '${failed == 0 ? "" : "另有 $failed 首未完成，请检查目录授权、空间和录音文件。"}'
           '${indexed == 0 ? "" : "已补齐 $indexed 首旧录音的校验信息，请重新导出存档。"}';
     } catch (e) {
       result = '歌曲库核对中断，可稍后重新补存。';

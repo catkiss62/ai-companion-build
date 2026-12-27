@@ -163,7 +163,7 @@ class DataAdvancedDomainPage extends StatelessWidget {
           _DomainEntry(
             icon: Icons.swap_horiz_rounded,
             title: '备份与恢复',
-            subtitle: '让同一个她换到另一台设备继续',
+            subtitle: '轻量备份、完整存档和本地图片库与歌曲库',
             onTap: () => Navigator.of(context).pushNamed('/transfer'),
           ),
           _DomainEntry(
@@ -199,7 +199,7 @@ class DataAdvancedDomainPage extends StatelessWidget {
           _DomainEntry(
             icon: Icons.fact_check_outlined,
             title: '综合验收',
-            subtitle: '开发阶段的真实设备检查点',
+            subtitle: '检查本地语音、设备感知、悬浮窗和后台运行',
             onTap: () => Navigator.of(context).pushNamed('/checkpoint'),
           ),
         ],

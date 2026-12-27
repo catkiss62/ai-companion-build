@@ -26,6 +26,7 @@ import 'snapshot_restore_coordinator.dart';
 import 'snapshot_archive_limits.dart';
 import 'snapshot_space_guard.dart';
 import 'generated_image_snapshot.dart';
+import 'song_snapshot.dart';
 import '../storage/generated_image_library.dart';
 
 enum SnapshotArchiveKind {
@@ -72,6 +73,14 @@ class SnapshotMetadata {
     this.externalImageCount = 0,
     this.previewOnlyCount = 0,
     this.unresolvedImageCount = 0,
+    this.bundledSongCount = 0,
+    this.missingSongCount = 0,
+    this.librarySongCount = 0,
+    this.songCount = 0,
+    this.libraryImageCount = 0,
+    this.imageCount = 0,
+    this.includedImageCount = 0,
+    this.lightweight = false,
   });
 
   final String snapshotId;
@@ -91,6 +100,14 @@ class SnapshotMetadata {
   final int externalImageCount;
   final int previewOnlyCount;
   final int unresolvedImageCount;
+  final int bundledSongCount;
+  final int missingSongCount;
+  final int librarySongCount;
+  final int songCount;
+  final int libraryImageCount;
+  final int imageCount;
+  final int includedImageCount;
+  final bool lightweight;
   int get missingLegacyMediaFiles => missingAttachmentFiles + missingAlbumFiles;
   String get missingMediaWarning => missingLegacyMediaFiles == 0 ? '' :
       '备份源中已有 $missingLegacyMediaFiles 个旧图片文件缺失（聊天附件 $missingAttachmentFiles，相册 $missingAlbumFiles；原图与缩略图分别计数），这份备份无法恢复这些文件；其余数据已保留。';
@@ -166,6 +183,7 @@ class _ValidatedSnapshot {
     this.metadata,
     this.backup,
     this.workDirectory, {
+    this.songs,
     required this.stagedBytes,
     required this.portableBytes,
     required this.entries,
@@ -173,6 +191,7 @@ class _ValidatedSnapshot {
   final SnapshotMetadata metadata;
   final Map<String, dynamic> backup;
   final Directory workDirectory;
+  final SongSnapshot? songs;
   final int stagedBytes;
   final int portableBytes;
   final int entries;
@@ -318,12 +337,20 @@ class SnapshotService {
           nativeSnapshot,
         );
         exported['portable_state'] = portable.state;
+        final songs = SongSnapshot();
+        final images = _images;
+        if (!isTakeover) {
+          await songs.export(exported, work, spaceGuard, _archiveLimits,
+              lightweight: lightweight);
+          await images.verifyLibrary(tables);
+        }
         final previews = lightweight && !isTakeover
-            ? await _images.compact(exported, work)
+            ? await images.compact(exported, work)
             : const <String, File>{};
+        if (!isTakeover) await images.omitRebuildable(exported);
         // Old readers must reject a light archive rather than silently
         // restoring previews as if they were the original artwork.
-        final protocol = previews.isEmpty ? 7 : 8;
+        final protocol = songs.sizes.isNotEmpty ? 9 : (previews.isEmpty ? 7 : 8);
         // The restored original and the preview coexist. Check the fully
         // hydrated size against the same bound as import, even for a tiny ZIP.
         final originalBytes = previews.isEmpty ? 0 : GeneratedImageSnapshot
@@ -355,7 +382,7 @@ class SnapshotService {
       final paths = _expectedAttachmentPaths(exported);
       final albumPaths = _expectedAlbumPaths(exported);
       final mediaPaths = _expectedMediaPaths(exported);
-      _archiveLimits.validateEntryCount(2 + mediaPaths.length + portable.hashes.length);
+      _archiveLimits.validateEntryCount(2 + mediaPaths.length + portable.hashes.length + songs.sizes.length);
       final attachmentRoot = await attachmentStorage.rootDirectory;
       final albumRoot = await albumStorage.rootDirectory;
       final mediaRoot = await blobStorage.rootDirectory;
@@ -401,6 +428,7 @@ class SnapshotService {
         'media_bytes': expectedMediaBytes,
         'portable_files': portable.hashes,
         'portable_bytes': portable.bytes,
+        if (songs.sizes.isNotEmpty) 'song_bytes': songs.bytes,
         'encryption': archiveKind.manifestEncryption,
         'zip_layout': 'files_only',
       };
@@ -413,22 +441,24 @@ class SnapshotService {
         mediaPaths,
       ]);
       final estimatedBundledBytes =
-          attachmentInfo.bytes + albumInfo.bytes + expectedMediaBytes + portable.bytes;
+          attachmentInfo.bytes + albumInfo.bytes + expectedMediaBytes + portable.bytes + songs.bytes;
       final estimatedEntries = 2 + paths.length - missingAttachmentFiles.length +
-          albumPaths.length - missingAlbumFiles.length + mediaPaths.length + portable.hashes.length;
+          albumPaths.length - missingAlbumFiles.length + mediaPaths.length + portable.hashes.length + songs.sizes.length;
       final expanded = jsonBytes.length + estimatedManifestBytes + estimatedBundledBytes;
+      // A single archived WAV can expand into multiple immutable take names.
+      final restoredExtra = originalBytes + songs.installBytes - songs.bytes;
       _archiveLimits.validatePayload(
         stateBytes: jsonBytes.length,
         manifestBytes: estimatedManifestBytes,
-        bundledFileBytes: estimatedBundledBytes + originalBytes,
-        expandedBytes: expanded + originalBytes,
-        entryCount: estimatedEntries + previews.length,
+        bundledFileBytes: estimatedBundledBytes + restoredExtra,
+        expandedBytes: expanded + restoredExtra,
+        entryCount: estimatedEntries + previews.length + songs.included - songs.sizes.length,
       );
       // Portable files are already staged. Other files and the ZIP coexist
       // until export finishes. Android rechecks the chosen target separately.
       await spaceGuard.requireRoom(
-        '生成备份', expanded - portable.bytes + SnapshotSpaceGuard.zipEstimate(expanded, estimatedEntries),
-        files: estimatedEntries - portable.hashes.length,
+        '生成备份', expanded - portable.bytes - songs.bytes + SnapshotSpaceGuard.zipEstimate(expanded, estimatedEntries),
+        files: estimatedEntries - portable.hashes.length - songs.sizes.length,
       );
       await stateFile.writeAsBytes(jsonBytes, flush: true);
       var attachmentBytes = 0;
@@ -482,14 +512,14 @@ class SnapshotService {
       // Apply the same reference checks as restore to the actual copied bytes.
       _validateMediaReferences(exported, mediaFiles);
       final manifestBytes = JsonUtf8Encoder().convert(manifest);
-      final bundledBytes = attachmentBytes + albumBytes + mediaBytes + portable.bytes;
+      final bundledBytes = attachmentBytes + albumBytes + mediaBytes + portable.bytes + songs.bytes;
       _archiveLimits.validatePayload(
         stateBytes: jsonBytes.length,
         manifestBytes: manifestBytes.length,
-        bundledFileBytes: bundledBytes + originalBytes,
-        expandedBytes: jsonBytes.length + manifestBytes.length + bundledBytes + originalBytes,
+        bundledFileBytes: bundledBytes + restoredExtra,
+        expandedBytes: jsonBytes.length + manifestBytes.length + bundledBytes + restoredExtra,
         entryCount: 2 + attachmentFiles.length + albumFiles.length + previews.length +
-            mediaFiles.length + portable.hashes.length,
+            mediaFiles.length + portable.hashes.length + songs.included,
       );
       await spaceGuard.requireRoom(
         '压缩备份',
@@ -542,6 +572,10 @@ class SnapshotService {
               'portable/$relative',
             );
           }
+        for (final hash in songs.sizes.keys) {
+          final name = SongSnapshot.archiveName(hash);
+          await encoder.addFile(File(p.join(work.path, name)), name);
+        }
         await encoder.close();
         _archiveLimits.validateArchiveBytes(await File(zipPath).length());
       } catch (_) {
@@ -564,6 +598,14 @@ class SnapshotService {
           createdAt: now,
           protocolVersion: protocol,
           externalImageCount: previews.length,
+          lightweight: lightweight,
+          songCount: songs.total,
+          bundledSongCount: songs.included,
+          librarySongCount: songs.verified,
+          missingSongCount: songs.total - (lightweight ? songs.verified : songs.included),
+          imageCount: images.eligibleCount,
+          libraryImageCount: images.verifiedCount,
+          includedImageCount: images.eligibleCount - previews.length,
           previewOnlyCount: GeneratedImageSnapshot.previewCount(tables),
           archiveKind: archiveKind,
           missingAttachmentFiles: missingAttachmentFiles.length,
@@ -598,7 +640,8 @@ class SnapshotService {
     final tables = validated.backup['tables'] as Map;
     final rows = (tables['settings'] as List).where((row) =>
         row is Map && row['key'] is String &&
-        (row['key'] as String).startsWith('singing_record_v1:'));
+        (row['key'] as String).startsWith('singing_record_v1:') &&
+        validated.songs?.contains(row['key']) != true);
     final preview = await portableStorage.previewLegacyResources(
         validated.backup['portable_state']);
     return (resources: preview, recordings: rows);
@@ -921,7 +964,7 @@ class SnapshotService {
     await spaceGuard.requireRoom(
       '准备恢复',
       validated.stagedBytes + portableBytes + local.bytes + stateBytes + journalBytes,
-      files: validated.entries + local.files,
+      files: validated.entries + local.files + (validated.songs?.included ?? 0),
     );
     await onStage?.call('attachments');
     final attachments = await attachmentStorage.prepareSnapshotInstall(
@@ -945,7 +988,9 @@ class SnapshotService {
         );
         try {
           await onStage?.call('portable');
-          final portable = validated.metadata.protocolVersion >= 7
+          final songs = await validated.songs?.prepare(validated.workDirectory, transactionId);
+          try {
+            final portable = validated.metadata.protocolVersion >= 7
               ? await portableStorage.prepare(
                   Directory(p.join(validated.workDirectory.path, 'portable')),
                   validated.backup['portable_state'],
@@ -953,7 +998,11 @@ class SnapshotService {
                   legacyMode: legacyMode,
                 )
               : null;
-          return SnapshotInstallPlan([attachments, album, media], portable: portable);
+            return SnapshotInstallPlan([attachments, album, media], portable: portable, songs: songs);
+          } catch (_) {
+            await songs?.discard();
+            rethrow;
+          }
         } catch (_) {
           await media.rollback();
           rethrow;
@@ -1046,6 +1095,8 @@ class SnapshotService {
       var albumSize = 0;
       var mediaSize = 0;
       var portableSize = 0;
+      var songSize = 0;
+      final recordings = <String, int>{};
       var totalExpanded = 0;
       final directoryEntries = <String>[];
       const legacyDirectoryEntries = <String>{
@@ -1081,12 +1132,13 @@ class SnapshotService {
         final isAlbum = name.startsWith('album/');
         final isMedia = name.startsWith('media/');
         final isPortable = name.startsWith('portable/');
+        final isSong = name.startsWith('songs/');
         if (name != 'state.json' &&
             name != 'manifest.json' &&
             !isAttachment &&
             !isAlbum &&
             !isMedia &&
-            !isPortable) {
+            !isPortable && !isSong) {
           throw FormatException('状态包含意外文件：$name');
         }
         if (isAttachment && !isDirectoryEntry) {
@@ -1115,6 +1167,10 @@ class SnapshotService {
         _archiveLimits.validateEntryCount(seen.length);
         final size = entry.size;
         if (size < 0) throw const FormatException('状态包文件大小异常');
+        if (isSong) {
+          recordings[SongSnapshot.checkedName(name, size)] = size;
+          songSize += size;
+        }
         totalExpanded += size;
         if (name == 'state.json') stateSize = size;
         if (name == 'manifest.json') manifestSize = size;
@@ -1129,7 +1185,7 @@ class SnapshotService {
       _archiveLimits.validatePayload(
         stateBytes: stateSize,
         manifestBytes: manifestSize,
-        bundledFileBytes: attachmentSize + albumSize + mediaSize + portableSize,
+        bundledFileBytes: attachmentSize + albumSize + mediaSize + portableSize + songSize,
         expandedBytes: totalExpanded,
         entryCount: seen.length,
       );
@@ -1179,7 +1235,7 @@ class SnapshotService {
       }
 
       final protocolVersion = (manifest['protocol_version'] as num?)?.toInt() ?? 1;
-      if (protocolVersion < 1 || protocolVersion > 8) {
+      if (protocolVersion < 1 || protocolVersion > 9) {
         throw FormatException('状态包协议版本不受支持：$protocolVersion');
       }
       final archiveKind = protocolVersion >= 5
@@ -1188,6 +1244,23 @@ class SnapshotService {
       if ((protocolVersion == 8) != backup.containsKey(GeneratedImageSnapshot.indexKey) ||
           protocolVersion == 8 && archiveKind != SnapshotArchiveKind.backup) {
         throw const FormatException('轻量图片索引与备份类型不一致');
+      }
+      SongSnapshot? songs;
+      if (protocolVersion == 9) {
+        if (archiveKind != SnapshotArchiveKind.backup || recordings.isEmpty) {
+          throw const FormatException('录音清单只能用于完整备份');
+        }
+        songs = SongSnapshot();
+        await songs.validate(backup, manifest, recordings, target, _archiveLimits);
+        _archiveLimits.validatePayload(
+          stateBytes: stateSize, manifestBytes: manifestSize,
+          bundledFileBytes: attachmentSize + albumSize + mediaSize + portableSize + songs.installBytes,
+          expandedBytes: totalExpanded - songSize + songs.installBytes,
+          entryCount: seen.length - recordings.length + songs.included,
+        );
+      } else if (recordings.isNotEmpty || manifest.containsKey('song_bytes') ||
+          backup.containsKey(SongSnapshot.indexKey)) {
+        throw const FormatException('旧版或轻量存档不能携带独立录音附件');
       }
       if (protocolVersion >= 7) {
         await PortableCompanionStorage.validatePayload(
@@ -1270,22 +1343,25 @@ class SnapshotService {
         final createdAt = DateTime.tryParse(manifest['created_at'] as String? ?? '')?.toUtc();
         if (createdAt == null) throw const FormatException('状态包创建时间无效');
         var extraBytes = 0, external = 0, unresolved = 0;
+        Map<String, String>? derivedHashes;
+        var derivedFiles = 0;
         if (protocolVersion == 8) {
           final index = GeneratedImageSnapshot.validate(backup);
           external = index.length;
           if (resolveGeneratedImages) {
             final hashes = Map<String, String>.from(manifest['media_files'] as Map);
+            derivedHashes = hashes;
             final resolved = await _images.expand(
               backup: backup, index: index, media: Directory(p.join(target.path, 'media')),
               hashes: hashes,
               maxExtraBytes: _archiveLimits.maxBundledFileBytes -
-                  (attachmentSize + albumSize + mediaSize + portableSize),
+                  (attachmentSize + albumSize + mediaSize + portableSize + songSize),
             );
             extraBytes = resolved.bytes;
             unresolved = resolved.unresolved;
             _archiveLimits.validatePayload(
               stateBytes: stateSize, manifestBytes: manifestSize,
-              bundledFileBytes: attachmentSize + albumSize + mediaSize + portableSize + extraBytes,
+              bundledFileBytes: attachmentSize + albumSize + mediaSize + portableSize + songSize + extraBytes,
               expandedBytes: totalExpanded + extraBytes,
               entryCount: seen.length + external - unresolved,
             );
@@ -1293,6 +1369,22 @@ class SnapshotService {
             _requireCompleteMediaDeclaration(_expectedMediaPaths(backup), hashes.keys, const []);
             backup.remove(GeneratedImageSnapshot.indexKey);
           }
+        }
+        if (resolveGeneratedImages && archiveKind == SnapshotArchiveKind.backup &&
+            protocolVersion >= 7 && backup.containsKey(GeneratedImageSnapshot.thumbnailKey)) {
+          final hashes = derivedHashes ?? Map<String, String>.from(manifest['media_files'] as Map);
+          final used = attachmentSize + albumSize + mediaSize + portableSize +
+              (songs?.installBytes ?? 0) + extraBytes;
+          final count = seen.length + external - unresolved + (songs?.included ?? 0) - recordings.length;
+          final room = _archiveLimits.maxBundledFileBytes - used;
+          final expandedRoom = _archiveLimits.maxExpandedBytes - used - stateSize - manifestSize;
+          final derived = await GeneratedImageSnapshot.rebuild(backup, target, hashes,
+              maxBytes: room < expandedRoom ? room : expandedRoom,
+              maxFiles: _archiveLimits.maxArchiveEntries - count);
+          derivedFiles = derived.files;
+          extraBytes += derived.bytes;
+          _validateMediaReferences(backup, hashes);
+          _requireCompleteMediaDeclaration(_expectedMediaPaths(backup), hashes.keys, const []);
         }
         retainTarget = true;
         return _ValidatedSnapshot(
@@ -1308,6 +1400,10 @@ class SnapshotService {
             createdAt: createdAt,
             protocolVersion: protocolVersion,
             archiveKind: archiveKind,
+            lightweight: protocolVersion == 8,
+            bundledSongCount: songs?.included ?? 0,
+            songCount: songs?.total ?? 0,
+            missingSongCount: (songs?.total ?? 0) - (songs?.included ?? 0),
             externalImageCount: external,
             unresolvedImageCount: unresolved,
             previewOnlyCount: GeneratedImageSnapshot.previewCount(backup['tables'] as Map),
@@ -1316,9 +1412,10 @@ class SnapshotService {
           ),
           backup,
           target,
-          stagedBytes: attachmentSize + albumSize + mediaSize + extraBytes,
+          songs: songs,
+          stagedBytes: attachmentSize + albumSize + mediaSize + extraBytes + (songs?.installBytes ?? 0),
           portableBytes: portableSize,
-          entries: seen.length + external - unresolved,
+          entries: seen.length + external - unresolved + derivedFiles,
         );
       }
 

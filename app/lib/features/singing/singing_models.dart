@@ -30,7 +30,7 @@ class SingingJob {
     this.error = '',
     this.outputPath = '',
     this.outputSha256 = '',
-    this.cloudSha256 = '',
+    this.previouslyUploaded = false,
     this.sourceTitle = '',
     this.recordingTitle = '',
     this.artist = '',
@@ -60,12 +60,14 @@ class SingingJob {
       error,
       outputPath,
       outputSha256,
-      cloudSha256,
       sourceTitle,
       recordingTitle,
       artist,
       provider,
       pageUrl;
+  // Read-only hint for a missing take in a legacy archive. It grants no
+  // access, never makes a take playable, and is not written to new records.
+  final bool previouslyUploaded;
   final bool aCappella, isPreview;
   final double progress;
   final int createdAt, durationMs, segmentStartMs, segmentEndMs;
@@ -121,7 +123,6 @@ class SingingJob {
           (status == 'completed' && !playable && !hasRecordingKey));
   bool get hasRecordingKey => status == 'completed' &&
       RegExp(r'^[0-9a-f]{64}$').hasMatch(outputSha256);
-  bool get backedUp => hasRecordingKey && cloudSha256 == outputSha256;
   bool get playable => status == 'completed' && outputPath.isNotEmpty;
 
   static String idForRequest(String requestId) => const Uuid().v5(
@@ -213,8 +214,9 @@ class SingingJob {
           ? '$songsPath/$id.$attempt.wav'
           : '',
       outputSha256: done ? m['outputSha256'] as String? ?? '' : '',
-      cloudSha256: done && m['cloudSha256'] == m['outputSha256']
-          ? m['cloudSha256'] as String? ?? '' : '',
+      previouslyUploaded: done && m['outputSha256'] is String &&
+          RegExp(r'^[0-9a-f]{64}$').hasMatch(m['outputSha256'] as String) &&
+          m['cloudSha256'] == m['outputSha256'],
     );
   }
 
@@ -242,7 +244,6 @@ class SingingJob {
     'status': status,
     if (status == 'completed' && outputSha256.isNotEmpty)
       'outputSha256': outputSha256,
-    if (backedUp) 'cloudSha256': cloudSha256,
     'stage': stage,
     'progress': progress,
     'error': error,
@@ -277,7 +278,6 @@ class SingingJob {
     String? error,
     String? outputPath,
     String? outputSha256,
-    String? cloudSha256,
     String? sourceTitle,
     String? recordingTitle,
     String? artist,
@@ -315,8 +315,9 @@ class SingingJob {
     progress: progress ?? this.progress,
     error: error ?? this.error,
     outputPath: outputPath ?? this.outputPath,
-    cloudSha256: cloudSha256 ??
-        (attempt == null || attempt == this.attempt ? this.cloudSha256 : ''),
+    previouslyUploaded: previouslyUploaded &&
+        (attempt == null || attempt == this.attempt) &&
+        (outputSha256 == null || outputSha256 == this.outputSha256),
     outputSha256: outputSha256 ??
         (attempt == null || attempt == this.attempt ? this.outputSha256 : ''),
     recordingTitle: recordingTitle ?? this.recordingTitle,

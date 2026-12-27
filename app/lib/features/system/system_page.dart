@@ -472,7 +472,7 @@ class _SystemPageState extends State<SystemPage> with WidgetsBindingObserver {
           child: ListTile(
             leading: const Icon(Icons.fact_check_outlined),
             title: const Text('第一次综合真机验收'),
-            subtitle: const Text('按顺序验证 TTS、权限/感知、后台/悬浮和手机↔平板顶号'),
+            subtitle: const Text('按顺序验证本地语音、感知权限、悬浮窗和后台运行'),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => Navigator.of(context).pushNamed('/checkpoint'),
           ),
@@ -482,7 +482,7 @@ class _SystemPageState extends State<SystemPage> with WidgetsBindingObserver {
           child: ListTile(
             leading: const Icon(Icons.health_and_safety_outlined),
             title: const Text('真机测试前自检'),
-            subtitle: const Text('检查权限、后台、Active Brain、Nearby 与本地 TTS。可保存完整诊断，可能含对话。'),
+            subtitle: const Text('检查权限、后台、主设备状态与本地语音。可保存完整诊断，可能含对话。'),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => Navigator.of(context).pushNamed('/preflight'),
           ),

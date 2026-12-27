@@ -40,22 +40,23 @@ void main() {
     database: db,
     supportDirectory: () async => root,
     cacheDirectory: () async => Directory('${root.path}/cache'),
-    cloudStore: (_) => throw StateError('No network allowed'),
   );
 
   File file(SingingJob card) =>
       File('${root.path}/singing/songs/${card.id}.${card.attempt}.wav');
 
-  Future<SingingJob> add(int i, String hash, {bool cloud = false}) async {
+  Future<SingingJob> add(int i, String hash, {bool legacyUpload = false}) async {
     final request = 'r21-song-$i';
     final card = SingingJob(
       id: SingingJob.idForRequest(request), requestId: request,
       attempt: '12345678-1234-4321-8123-123456789ab$i', scope: 'source',
       title: '同一首歌', aCappella: true, createdAt: 1700000000000 - i,
       status: 'completed', durationMs: 100, outputSha256: hash,
-      cloudSha256: cloud ? hash : '',
     );
-    await db.setSetting('singing_record_v1:${card.id}', jsonEncode(card.toMap()));
+    await db.setSetting('singing_record_v1:${card.id}', jsonEncode({
+      ...card.toMap(),
+      if (legacyUpload) 'cloudSha256': hash,
+    }));
     return card;
   }
 
@@ -109,7 +110,7 @@ void main() {
     expect(writes, isEmpty);
     await library.setEnabled(true);
     expect(writes, [digest]);
-    expect(service.byId(card.id)!.backedUp, isFalse);
+    expect(service.byId(card.id)!.previouslyUploaded, isFalse);
     final current = await db.exportAll();
     expect(jsonEncode(current), isNot(contains('content://songs/')));
     expect(current['tables'] as Map, isNot(contains('device_song_library_v1')));
@@ -123,7 +124,7 @@ void main() {
     await _until(() => (service.byId(card.id)?.playable ?? false) && !library.busy);
     expect(reads, [digest]);
     expect(await file(card).readAsBytes(), wave);
-    expect(service.byId(card.id)!.backedUp, isFalse);
+    expect(service.byId(card.id)!.previouslyUploaded, isFalse);
     await db.setSetting('active_brain', '1');
     await service.deleteRecord(card.id);
     await library.sync();
@@ -131,6 +132,20 @@ void main() {
     expect(await file(card).exists(), isFalse);
     expect(shared[digest], wave);
     expect(reads, [digest]);
+  });
+
+  test('cold cleanup leaves another engine’s live library staging file alone', () async {
+    final card = await add(0, digest);
+    final path = file(card).path;
+    final live = await File('$path.${card.attempt}.local').writeAsBytes(wave);
+    final stale = await File('$path.${card.id}.local').writeAsBytes(other);
+    await stale.setLastModified(DateTime.now().subtract(const Duration(days: 1)));
+    final orphan = await File('$path.partial.local').writeAsBytes(other);
+    await service.initialize();
+    expect(await live.readAsBytes(), wave);
+    expect(await stale.exists(), isFalse);
+    expect(await orphan.exists(), isFalse);
+    expect(service.byId(card.id)!.playable, isFalse);
   });
 
   test('auto-backfills a new take on open, skips a saved one and repairs on demand', () async {
@@ -155,9 +170,9 @@ void main() {
     expect(shared[digest], wave);
   });
 
-  test('one corrupt WAV does not block a namesake or change cloud provenance', () async {
+  test('one corrupt WAV does not block a namesake with a legacy upload hint', () async {
     final bad = await add(0, digest);
-    final good = await add(1, alternate, cloud: true);
+    final good = await add(1, alternate, legacyUpload: true);
     final noKey = await add(2, '');
     shared[digest] = other;
     shared[alternate] = other;
@@ -166,7 +181,8 @@ void main() {
     expect(reads, [digest, alternate]);
     expect(service.byId(bad.id)!.playable, isFalse);
     expect(service.byId(good.id)!.playable, isTrue);
-    expect(service.byId(good.id)!.backedUp, isTrue);
+    expect(service.byId(good.id)!.previouslyUploaded, isTrue);
+    expect(service.byId(good.id)!.toMap(), isNot(contains('cloudSha256')));
     expect(service.byId(noKey.id)!.playable, isFalse);
     expect(await file(bad).exists(), isFalse);
     expect(await file(good).readAsBytes(), other);
@@ -181,7 +197,7 @@ void main() {
     expect(writes, [digest]);
     final raw = await db.getSetting('singing_record_v1:${card.id}');
     expect(jsonDecode(raw!)['outputSha256'], digest);
-    expect(service.byId(card.id)!.backedUp, isFalse);
+    expect(service.byId(card.id)!.previouslyUploaded, isFalse);
     expect(service.library.message, contains('重新导出'));
   });
 

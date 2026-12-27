@@ -13,10 +13,12 @@ import '../phone/calendar_reminder_store.dart';
 import '../storage/portable_companion_storage.dart';
 import '../storage/snapshot_directory_swap.dart';
 import '../storage/snapshot_restore_journal.dart';
+import '../storage/snapshot_song_install.dart';
 import '../storage/shared_media_lock.dart';
 
 class SnapshotInstallPlan {
-  SnapshotInstallPlan(this.directories, {this.portable});
+  SnapshotInstallPlan(this.directories, {this.portable, this.songs});
+  final SnapshotSongInstall? songs;
   final List<PreparedDirectorySwap> directories;
   final PreparedPortableState? portable;
   Iterable<PreparedDirectorySwap> get allDirectories sync* {
@@ -32,6 +34,7 @@ class SnapshotInstallPlan {
     }
     if (portable != null) await onStage?.call('preferences');
     await portable?.activate(onStage: onStage);
+    await songs?.activate();
   }
 
   Future<void> rollback() async {
@@ -236,6 +239,7 @@ class SnapshotRestoreCoordinator {
         'freezeOwner': await db.getSetting('transfer_lock_owner') ?? '',
         'swaps': plan.allDirectories.map((item) => item.recoveryRecord).toList(),
         'portable': plan.portable?.recoveryRecord,
+        if (plan.songs != null) 'new_songs': plan.songs!.pending,
       };
       var warning = '';
       try {

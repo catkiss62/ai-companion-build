@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/database/brain_work_fence.dart';
 import 'package:ai_companion_localfirst/core/storage/generated_image_library.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
@@ -31,6 +33,7 @@ void main() {
   final copies = <String, List<int>>{};
   final repairedUris = <String, String>{};
   final fail = <String>{};
+  bool switchOnCopy = false;
 
   setUp(() async {
     calls.clear();
@@ -38,6 +41,7 @@ void main() {
     copies.clear();
     repairedUris.clear();
     fail.clear();
+    switchOnCopy = false;
     final old = PathProviderPlatform.instance;
     root = await Directory.systemTemp.createTemp('generated_library_');
     PathProviderPlatform.instance = _Paths(root.path);
@@ -75,6 +79,7 @@ void main() {
         case 'verify':
           return copies[id] != null && sha256.convert(copies[id]!).toString() == id;
         case 'copyTo':
+          if (switchOnCopy) await db.setSetting('runtime_state_epoch_v1', 'new-state');
           if (!copies.containsKey(id)) return false;
           await File(args!['path'] as String).writeAsBytes(copies[id]!);
           return true;
@@ -130,6 +135,135 @@ void main() {
     });
   }
 
+  final originalPng = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAgAAAAACCAAAAAALRDsEAAAAFUlEQVR4nGNYOQpGNGAYaAeMgoEFAPdYpB8AjDj+AAAAAElFTkSuQmCC',
+  );
+  final original = sha256.convert(originalPng).toString();
+  Future<String> previewOnly({String source = 'user_requested_web'}) async {
+    final bytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAQAAAAABCAAAAAAUMi+rAAAADElEQVR4nGNYOcIBANptqQFD1Q1iAAAAAElFTkSuQmCC',
+    );
+    final id = sha256.convert(bytes).toString();
+    final path = 'originals/$id.png';
+    final file = File('${root.path}/media_blobs/$path');
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes(bytes);
+    await sql.insert('media_blobs', {
+      'id': id, 'original_path': path, 'thumbnail_path': path,
+      'original_sha256': id, 'thumbnail_sha256': id, 'mime_type': 'image/png',
+      'byte_size': bytes.length, 'width': 256, 'height': 1, 'created_at': 1,
+    });
+    await db.setSetting('generated_preview_v1:$id', original);
+    await album(id, source: source);
+    await sql.update('companion_album_candidates', {
+      'thumbnail_path': 'media/$path', 'user_comment': 'keep',
+    }, where: 'id=?', whereArgs: [id]);
+    return id;
+  }
+
+  test('manual recovery is read-only when publishing is off and updates all references', () async {
+    final preview = await previewOnly();
+    await message(preview);
+    await db.setSetting('illustration_diary_media:1', preview);
+    await db.setSetting('illustration_job:2', jsonEncode({'blob_id': preview, 'other': 3}));
+    expect(await library.enabled, isFalse);
+    expect((await library.checkAndRecover()).missing, 1);
+    copies[original] = [1,2,3];
+    expect((await library.checkAndRecover()).missing, 1);
+    expect(await db.getSetting('generated_preview_v1:$preview'), original);
+    expect(await db.mediaBlobById(original), isNull);
+    copies[original] = originalPng;
+    expect(await library.pickDirectory(), isTrue);
+    expect(await library.checkAndRecover(), (copies: null, found: 1, missing: 0));
+    expect(await library.enabled, isFalse);
+    expect(calls, isNot(contains('ensure')));
+    expect(calls, isNot(contains('repair')));
+    final restored = (await db.mediaBlobById(original))!;
+    expect(restored.width, 512);
+    expect(restored.height, 2);
+    expect(restored.albumRefCount, 1);
+    expect(restored.messageRefCount, 1);
+    expect(restored.thumbnailSha256, preview);
+    expect(await db.mediaBlobById(preview), isNull);
+    expect(await db.getSetting('generated_preview_v1:$preview'), isNull);
+    expect(await db.getSetting('illustration_diary_media:1'), original);
+    expect(jsonDecode((await db.getSetting('illustration_job:2'))!),
+        {'blob_id': original, 'other': 3});
+    final item = (await sql.query('companion_album_candidates')).single;
+    expect(item['user_comment'], 'keep');
+    expect(item['content_sha256'], preview);
+    expect(item['original_content_sha256'], original);
+    expect(item['original_path'], 'media/originals/$original.png');
+    final attachment = (await sql.query('message_attachments')).single;
+    expect(attachment['blob_id'], original);
+    expect(attachment['thumbnail_path'], 'media/thumbnails/$preview.png');
+    expect(await library.checkAndRecover(), (copies: null, found: 0, missing: 0));
+    expect(copies.keys, [original]);
+  });
+
+  test('preview recovery refuses suppressed or newly protected images', () async {
+    final preview = await previewOnly();
+    copies[original] = originalPng;
+    await library.setEnabled(true);
+    await sql.insert('device_generated_library_v1', {'sha': original, 'uri': ''});
+    final skipped = await library.checkAndRecover();
+    expect(skipped.found, 0);
+    expect(skipped.missing, 1);
+    expect(calls, isNot(contains('copyTo')));
+    expect(calls, isNot(contains('repair')));
+    await sql.delete('device_generated_library_v1', where: 'sha=?', whereArgs: [original]);
+    await db.setSetting('creative_media_v1:work:$preview', preview);
+    expect((await library.checkAndRecover()).found, 0);
+    expect(calls, isNot(contains('copyTo')));
+    expect(await db.getSetting('generated_preview_v1:$preview'), original);
+    expect(await db.mediaBlobById(original), isNull);
+    expect((await sql.query('companion_album_candidates')).single['blob_id'], preview);
+    expect(copies, {original: originalPng});
+  });
+
+  test('save changes and failed transactions leave previews retriable', () async {
+    final preview = await previewOnly(source: 'generated_illustration');
+    await message(preview);
+    copies[original] = originalPng;
+    switchOnCopy = true;
+    await expectLater(library.checkAndRecover(), throwsA(isA<BrainWorkInvalidated>()));
+    expect(await db.mediaBlobById(original), isNull);
+    expect(await db.getSetting('generated_preview_v1:$preview'), original);
+    switchOnCopy = false;
+    await sql.execute('''CREATE TRIGGER fail_promotion BEFORE UPDATE OF blob_id
+      ON companion_album_candidates BEGIN SELECT RAISE(ABORT, 'interrupted'); END''');
+    expect((await library.checkAndRecover()).missing, 1);
+    expect(await db.mediaBlobById(original), isNull);
+    expect((await sql.query('message_attachments')).single['blob_id'], preview);
+    expect(await db.getSetting('generated_preview_v1:$preview'), original);
+    await sql.execute('DROP TRIGGER fail_promotion');
+    await library.setEnabled(true);
+    final result = await library.checkAndRecover();
+    expect(result.found, 1);
+    expect(result.copies, (total: 1, saved: 1, repaired: 0, failed: 0));
+    expect(await library.verifyCopy(original), isTrue);
+  });
+
+  test('a verified original already in another message is reused exactly once', () async {
+    final preview = await previewOnly();
+    final path = 'originals/$original.png';
+    await File('${root.path}/media_blobs/$path').writeAsBytes(originalPng);
+    await sql.insert('media_blobs', {
+      'id': original, 'original_path': path, 'thumbnail_path': path,
+      'original_sha256': original, 'thumbnail_sha256': original, 'mime_type': 'image/png',
+      'byte_size': originalPng.length, 'width': 512, 'height': 2, 'created_at': 2,
+    });
+    await message(original);
+    expect((await library.checkAndRecover()).found, 1);
+    expect(calls, isNot(contains('copyTo')));
+    expect(await db.mediaBlobById(preview), isNull);
+    final shared = (await db.allMediaBlobs()).single;
+    expect(shared.id, original);
+    expect(shared.albumRefCount, 1);
+    expect(shared.messageRefCount, 1);
+    expect((await sql.query('companion_album_candidates')).single['blob_id'], original);
+  });
+
   test('one switch backs up generated and collected originals once per digest', () async {
     final generated = await blob(20);
     await album(generated);
@@ -159,6 +293,7 @@ void main() {
     await library.resumeBackfill();
     expect(copies.keys, unorderedEquals(expected.where((id) => !fail.contains(id))));
     fail.clear();
+    switchOnCopy = false;
     await db.setSetting('illustration_diary_media:also', expected[3]);
     expect(await library.sync(verify: true), (total: 5, saved: 5, repaired: 1, failed: 0));
     expect(copies.keys, unorderedEquals(expected));
@@ -257,6 +392,7 @@ void main() {
     expect(await library.sync(), (total: 3, saved: 2, repaired: 0, failed: 1));
     expect(copies.keys, unorderedEquals([drawing, diary]));
     fail.clear();
+    switchOnCopy = false;
     expect(await library.sync(), (total: 3, saved: 3, repaired: 0, failed: 0));
     expect(copies.keys, unorderedEquals([chat, drawing, diary]));
     expect(calls.where((s) => s == 'ensure'), hasLength(4));
@@ -297,6 +433,7 @@ void main() {
     expect(copies.keys, unorderedEquals([generated, collected]));
     expect(calls, ['repair', 'repair', 'repair']);
     fail.clear();
+    switchOnCopy = false;
     expect(await library.sync(verify: true), (total: 3, saved: 3, repaired: 1, failed: 0));
     final firstUris = Map.of(repairedUris);
     expect(await library.sync(verify: true), (total: 3, saved: 3, repaired: 0, failed: 0));

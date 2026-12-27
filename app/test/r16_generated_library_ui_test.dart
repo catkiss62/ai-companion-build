@@ -9,6 +9,7 @@ class _Library extends Fake implements GeneratedImageLibrary {
   bool on = false;
   int selected = 0;
   int scans = 0;
+  int recoveries = 0;
   bool fail = false;
 
   @override
@@ -24,11 +25,14 @@ class _Library extends Fake implements GeneratedImageLibrary {
   }
 
   @override
-  Future<ImageLibrarySync> sync({bool verify = false}) async {
-    if (verify) scans++;
-    return scans == 1
+  Future<ImageLibraryCheck> checkAndRecover() async {
+    recoveries++;
+    if (!on) return (copies: null, found: 2, missing: 1);
+    scans++;
+    final result = scans == 1
         ? (total: 3, saved: 2, repaired: 1, failed: 1)
         : (total: 3, saved: 3, repaired: 0, failed: 0);
+    return (copies: result, found: 0, missing: 0);
   }
 
   @override
@@ -68,11 +72,11 @@ void main() {
     expect(find.textContaining('共享目录'), findsOneWidget);
     expect(library.scans, 0);
     expect(library.selected, 0);
-    await tester.scrollUntilVisible(
-      find.text('保存轻量备份'), 100, scrollable: find.byType(Scrollable).first,
-    );
-    final save = tester.widget<FilledButton>(find.widgetWithText(FilledButton, '保存轻量备份'));
-    expect(save.onPressed, isNull);
+    expect(find.text('保存轻量备份'), findsNothing);
+    await _tap(tester, '核对并找回原图');
+    expect(library.recoveries, 1);
+    expect(find.textContaining('找回 2 张原图'), findsOneWidget);
+    expect(find.textContaining('1 张只有预览'), findsOneWidget);
     await _tap(tester, '重新选择图片库目录');
     expect(library.selected, 1);
     expect(library.on, isFalse);
@@ -94,14 +98,12 @@ void main() {
     expect(library.on, isTrue);
     expect(tester.widget<SwitchListTile>(tile).value, isTrue);
     expect(find.textContaining('补存已有图片'), findsOneWidget);
-    expect(find.textContaining('当前或更新版本恢复'), findsOneWidget);
-    await tester.tap(find.text('核对并补存'));
-    await tester.pumpAndSettle();
+    expect(find.text('保存轻量备份'), findsNothing);
+    await _tap(tester, '核对、补存并找回');
     expect(find.textContaining('去重后共 3 张，已有 1 张，本次补存 1 张'), findsOneWidget);
     expect(find.textContaining('有 1 张未核实'), findsOneWidget);
     expect(library.scans, 1);
-    await tester.tap(find.text('核对并补存'));
-    await tester.pumpAndSettle();
+    await _tap(tester, '核对、补存并找回');
     expect(find.textContaining('已有 3 张，本次补存 0 张'), findsOneWidget);
     expect(find.textContaining('未核实'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -118,13 +120,12 @@ void main() {
     expect(library.on, isFalse);
     expect(tester.widget<SwitchListTile>(tile).value, isFalse);
     expect(find.textContaining('现有图片库副本仍保留'), findsOneWidget);
-    expect(tester.widget<OutlinedButton>(
-      find.widgetWithText(OutlinedButton, '核对并补存'),
-    ).onPressed, isNull);
+    expect(find.text('核对、补存并找回'), findsNothing);
+    expect(find.text('核对并找回原图'), findsOneWidget);
     expect(library.scans, 0);
   });
 
-  testWidgets('switch failure is recoverable and only the explicit action requests a light export', (tester) async {
+  testWidgets('switch failure is recoverable and leaving the page never exports', (tester) async {
     final library = _Library()..fail = true;
     bool? requested;
     await tester.pumpWidget(MaterialApp(
@@ -151,13 +152,15 @@ void main() {
     await tester.tap(find.text('自动保存相册原图'));
     await tester.pumpAndSettle();
     expect(library.on, isTrue);
-    await tester.tap(find.text('核对并补存'));
-    await tester.pumpAndSettle();
+    await _tap(tester, '核对、补存并找回');
     expect(library.scans, 1);
     expect(find.textContaining('有 1 张未核实'), findsOneWidget);
     expect(requested, isNull);
-    await _tap(tester, '保存轻量备份');
-    expect(requested, isTrue);
+    expect(find.text('保存轻量备份'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('打开'), findsOneWidget);
+    expect(requested, isNull);
     expect(tester.takeException(), isNull);
   });
 

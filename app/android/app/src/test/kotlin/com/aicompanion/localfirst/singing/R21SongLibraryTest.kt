@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore.MediaColumns as Col
 import com.aicompanion.localfirst.DownloadLibrary
 import com.aicompanion.localfirst.GeneratedImageLibrary
+import com.aicompanion.localfirst.RetiredSongUpload
 import com.aicompanion.localfirst.SongLibraryFiles
 import java.io.File
 import java.nio.ByteBuffer
@@ -144,7 +145,9 @@ class R21SongLibraryTest {
         val data = bytes(envelope = true)
         val hash = sha(data)
         file.writeBytes(data)
+        assertFalse(songs.verify(hash, null))
         val uri = songs.ensure(file.path, hash, "../歌名\r\n/*?:第二版")
+        assertTrue(songs.verify(hash, null))
         assertEquals(uri, songs.ensure(file.path, hash, "另一个标题"))
         val row = store.rows.values.single()
         assertArrayEquals(data, row.file.readBytes())
@@ -164,6 +167,7 @@ class R21SongLibraryTest {
         assertFalse(songs.copyTo(recovered.path, hash, uri))
         assertArrayEquals(data, recovered.readBytes())
         row.file.writeBytes(data.also { it[99] = 1 })
+        assertFalse(songs.verify(hash, uri))
         val bad = staging()
         assertFalse(songs.copyTo(bad.path, hash, uri))
         assertFalse(bad.exists())
@@ -258,7 +262,7 @@ class R21SongLibraryTest {
     @Test fun songBridgeHasNoDeleteOperationEvenOnTheForegroundEngine() {
         for (foreground in listOf(false, true)) {
             assertFalse(DownloadLibrary.SONGS.accepts("remove", foreground))
-            assertFalse(DownloadLibrary.SONGS.accepts("verify", foreground))
+            assertEquals(foreground, DownloadLibrary.SONGS.accepts("verify", foreground))
             assertFalse(DownloadLibrary.SONGS.accepts("repair", foreground))
             assertTrue(DownloadLibrary.SONGS.accepts("copyTo", foreground))
             assertTrue(DownloadLibrary.SONGS.accepts("ensure", foreground))
@@ -269,6 +273,25 @@ class R21SongLibraryTest {
         }
         assertNotEquals(DownloadLibrary.IMAGES.picker, DownloadLibrary.SONGS.picker)
         assertNotEquals(DownloadLibrary.IMAGES.preferences, DownloadLibrary.SONGS.preferences)
+    }
+
+    @Test fun retiredUploadCleanupIsLocalAndLeavesOtherSettingsAndRecordingsAlone() {
+        val token = File(context.noBackupFilesDir, "song_backup_token")
+        token.writeBytes(byteArrayOf(1, 2, 3))
+        val library = context.getSharedPreferences("song_library_v1", Context.MODE_PRIVATE)
+        library.edit().putString("readOnlyTree", "test-directory").commit()
+        context.getSharedPreferences("song_backup_policy", Context.MODE_PRIVATE)
+            .edit().putBoolean("auto", true).commit()
+        val wave = bytes(envelope = false)
+        file.writeBytes(wave)
+        val removed = mutableListOf<String>()
+        repeat(2) { RetiredSongUpload.clearLocalSettings(context) { removed.add(it) } }
+        assertEquals(listOf("little_whale.song_backup.v1"), removed)
+        assertFalse(token.exists())
+        assertFalse(context.getSharedPreferences("song_backup_policy", Context.MODE_PRIVATE)
+            .contains("auto"))
+        assertEquals("test-directory", library.getString("readOnlyTree", null))
+        assertArrayEquals(wave, file.readBytes())
     }
 
     @Test fun deterministicMatchingRequiresAnExactHashAndOneSafeFilename() {

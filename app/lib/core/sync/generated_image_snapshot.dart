@@ -134,15 +134,36 @@ class GeneratedImageSnapshot {
     }
   }
 
+  Set<String>? _candidates;
+  final _verified = <String>{};
+  int get eligibleCount => _candidates?.length ?? 0;
+  int get verifiedCount => _verified.length;
+
+  // This object is scoped to one frozen export. Do not carry verification
+  // results, including successful ones, between two saves.
+  Future<void> verifyLibrary(Map tables) async {
+    _verified.clear();
+    final candidates = _eligible(tables);
+    _candidates = candidates;
+    if (candidates.isEmpty) return;
+    try {
+      if (!await library.enabled) return;
+    } catch (_) {
+      return;
+    }
+    for (final hash in candidates) {
+      try {
+        if (await library.verifyCopy(hash)) _verified.add(hash);
+      } catch (_) {
+        // Keep the private original if external access cannot be confirmed.
+      }
+    }
+  }
+
   Future<Map<String, File>> compact(Map<String, dynamic> backup, Directory work) async {
     final tables = backup['tables'] as Map;
-    try {
-      if (!await library.enabled) return {};
-    } catch (_) {
-      // Keep every original if this device's backup preference is unavailable.
-      return {};
-    }
-    final eligible = _eligible(tables);
+    if (_candidates == null) await verifyLibrary(tables);
+    final eligible = _verified;
     if (eligible.isEmpty) return {};
     final blobs = _rows(tables, 'media_blobs');
     final occupied = {for (final b in blobs) b['id']};
@@ -172,13 +193,6 @@ class GeneratedImageSnapshot {
           b['original_path'] != 'originals/$id.${_extensions[mime]}' ||
           size is! int || size <= 0 || size > _limit ||
           !_validSize(b['width'], b['height'])) continue;
-      // A stale registry, missing authorization or changed copy simply keeps
-      // the full original. Never trust a previous verification timestamp.
-      try {
-        if (!await library.verifyCopy(id)) continue;
-      } catch (_) {
-        continue;
-      }
       final source = await storage.fileFor(b['original_path'] as String);
       if (await source.length() != size) continue;
       // Light export must not conceal a missing or mismatched shared preview
@@ -213,6 +227,86 @@ class GeneratedImageSnapshot {
       _replace(tables, replacements);
     }
     return files;
+  }
+
+  // The on-disk graph remains complete even for older readers: use the
+  // validated original as its own preview, exactly like island photos.
+  // Only change the private export projection. Never drop a light preview,
+  // a shared/protected owner's image, or the sole surviving copy.
+  static const thumbnailKey = 'rebuild_album_thumbnails_v1';
+
+  Future<void> omitRebuildable(Map backup) async {
+    final tables = backup['tables'] as Map;
+    final candidates = _candidates;
+    if (candidates == null || candidates.isEmpty) return;
+    final used = {for (final a in _rows(tables, 'companion_album_candidates'))
+      a['content_sha256']};
+    final changes = <String, Map<String, Object?>>{};
+    for (final b in _rows(tables, 'media_blobs')) {
+      final id = b['id'], mime = b['mime_type'];
+      if (id is! String || !candidates.contains(id) || !_sha.hasMatch(id) ||
+          used.contains(id) || !_extensions.containsKey(mime) ||
+          b['original_path'] != 'originals/$id.${_extensions[mime]}' ||
+          b['original_sha256'] != id || !_validSize(b['width'], b['height']) ||
+          b['byte_size'] is! int || (b['byte_size'] as int) > _limit ||
+          b['thumbnail_path'] != 'thumbnails/${b['thumbnail_sha256']}.png') continue;
+      final old = await storage.fileFor(b['thumbnail_path'] as String);
+      if (!await old.exists() ||
+          await MediaBlobStorage.contentSha256(old) != b['thumbnail_sha256']) {
+        throw const FormatException('图片预览校验失败，请先检查原存档');
+      }
+      changes[id] = {...Map<String, Object?>.from(b),
+        'thumbnail_path': b['original_path'], 'thumbnail_sha256': id,
+        'thumbnail_byte_size': 0};
+    }
+    if (changes.isEmpty) return;
+    _replace(tables, changes);
+    backup[thumbnailKey] = changes.keys.toList();
+  }
+
+  /// Rebuild one small PNG at a time in the isolated, validated import tree.
+  /// A decoder that cannot resize, or a digest shared with a different owner,
+  /// leaves the original-as-preview representation intact.
+  static Future<({int bytes, int files})> rebuild(
+      Map backup, Directory root, Map<String, String> hashes,
+      {required int maxBytes, required int maxFiles}) async {
+    final ids = backup.remove(thumbnailKey);
+    if (ids is! List || ids.isEmpty) return (bytes: 0, files: 0);
+    final tables = backup['tables'] as Map;
+    final wanted = ids.whereType<String>().toSet().intersection(_eligible(tables));
+    final blobs = _rows(tables, 'media_blobs');
+    final used = <Object?>{
+      for (final b in blobs) ...[b['id'], b['thumbnail_sha256']],
+      for (final a in _rows(tables, 'companion_album_candidates')) a['content_sha256'],
+    };
+    final changes = <String, Map<String, Object?>>{};
+    final out = await Directory(p.join(root.path, 'derived')).create();
+    var extra = 0;
+    for (final b in blobs) {
+      if (changes.length >= maxFiles || extra >= maxBytes) break;
+      final id = b['id'], original = b['original_path'], mime = b['mime_type'];
+      if (id is! String || !wanted.contains(id) || !_sha.hasMatch(id) ||
+          !_extensions.containsKey(mime) ||
+          original != 'originals/$id.${_extensions[mime]}' ||
+          b['thumbnail_path'] != original || hashes[original] != id ||
+          !_validSize(b['width'], b['height'])) continue;
+      final file = File(p.join(root.path, 'media', original as String));
+      if (await file.length() > _limit) continue;
+      final result = await _preview(file, out, id);
+      if (result == null || !used.add(result.id)) continue;
+      final bytes = await result.file.length();
+      final path = 'thumbnails/${result.id}.png';
+      if (extra + bytes > maxBytes || hashes.containsKey(path)) continue;
+      final dest = File(p.join(root.path, 'media', path));
+      await dest.parent.create(recursive: true);
+      await result.file.rename(dest.path);
+      hashes[path] = result.id;
+      changes[id] = {...Map<String, Object?>.from(b),
+        'thumbnail_path': path, 'thumbnail_sha256': result.id, 'thumbnail_byte_size': bytes};
+      extra += bytes;
+    }
+    _replace(tables, changes);
+    return (bytes: extra, files: changes.length);
   }
 
   static bool _validSize(Object? w, Object? h) =>

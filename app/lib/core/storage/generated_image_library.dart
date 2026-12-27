@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -12,13 +14,17 @@ import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../illustration/illustration_job.dart';
 import '../models/companion_album.dart';
+import '../models/media_blob.dart';
 import '../models/room_background_config.dart';
 import 'companion_album_storage.dart';
 import 'media_blob_storage.dart';
 import 'shared_media_lock.dart';
 
+part 'generated_image_recovery.dart';
+
 /// The repaired count includes only copies created by the manual check.
 typedef ImageLibrarySync = ({int total, int saved, int repaired, int failed});
+typedef ImageLibraryCheck = ({ImageLibrarySync? copies, int found, int missing});
 
 enum _CopyResult { ready, repaired, failed }
 
@@ -149,6 +155,22 @@ class GeneratedImageLibrary {
   Future<ImageLibrarySync> sync({bool verify = false}) async {
     final scope = await BrainWorkFence.value(await _db.database, _epoch);
     return _sync(verify, scope);
+  }
+
+  /// Only a deliberate foreground check can promote previews. The directory
+  /// grant allows a read without enabling publication to shared storage.
+  Future<ImageLibraryCheck> checkAndRecover() async {
+    final fence = await _db.captureBrainWorkFence();
+    if (fence == null) throw const BrainWorkInvalidated();
+    final publish = await enabled;
+    final result = await _PreviewRecovery(this, fence).run();
+    final sql = await _db.database;
+    if (!await fence.matches(sql)) throw const BrainWorkInvalidated();
+    final copies = publish && await enabled
+        ? await _sync(true, fence.identity[_epoch]!)
+        : null;
+    if (!await fence.matches(sql)) throw const BrainWorkInvalidated();
+    return (copies: copies, found: result.found, missing: result.missing);
   }
 
   Future<ImageLibrarySync> _sync(bool verify, String scope) async {

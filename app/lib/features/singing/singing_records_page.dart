@@ -8,8 +8,6 @@ import 'package:flutter/services.dart';
 import '../../widgets/microphone_icon.dart';
 import '../../widgets/media_task_progress.dart';
 import 'singing_backdrop.dart';
-import 'song_backup_page.dart';
-import 'song_library_page.dart';
 import 'singing_playback.dart';
 import 'record_disc.dart';
 import 'qq_singing_inbox.dart';
@@ -348,30 +346,6 @@ class _SingingRecordsPageState extends State<SingingRecordsPage> {
                         ),
                       ),
                     ),
-                    Card(
-                      margin: const EdgeInsets.only(bottom: 5),
-                      child: ListTile(
-                        leading: const Icon(Icons.library_music_outlined),
-                        title: const Text('本地歌曲库'),
-                        trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => SongLibraryPage(service: service),
-                          ),
-                        ),
-                      ),
-                    ),
-                    Card(
-                      margin: const EdgeInsets.only(bottom: 5),
-                      child: ListTile(
-                        leading: const Icon(Icons.cloud_sync_outlined),
-                        title: const Text('歌曲云端备份'),
-                        trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(builder: (_) => const SongBackupPage()),
-                        ),
-                      ),
-                    ),
                     QqSingingInbox(singer: service),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 15, 4, 10),
@@ -464,9 +438,10 @@ class _SongTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final status = switch (job.status) {
-      'completed' when job.playable => job.backedUp ? '已备份' : '已生成',
-      'completed' when job.backedUp => '可下载',
-      'completed' when job.hasRecordingKey => '本机缺失 · 可查找备份',
+      'completed' when job.playable => '已生成',
+      'completed' when job.previouslyUploaded =>
+        '本机缺少录音 · 旧版曾标记已上传，请核对本地歌曲库和原备份',
+      'completed' when job.hasRecordingKey => '本机缺少录音 · 请到备份与恢复核对歌曲库',
       'completed' => '本机缺失 · 无校验值',
       'awaiting_segment' => '等待选择片段',
       'awaiting_confirmation' => '等待你确认',
@@ -545,7 +520,7 @@ class _SongTile extends StatelessWidget {
                       if (await _confirm(
                             context,
                             '删除《$title》？',
-                            '将同时移除这条记录与 App 内的录音。下载目录和云端已有的副本会保留。',
+                            '将同时移除这条记录与 App 内的录音。下载目录里的副本会保留。',
                           ) &&
                           context.mounted) {
                         await _perform(
@@ -608,20 +583,6 @@ class _SongTile extends StatelessWidget {
             Wrap(
               spacing: 5,
               children: [
-                if (!canPlay && job.hasRecordingKey)
-                  ListenableBuilder(
-                    listenable: service.cloud,
-                    builder: (_, _) => FilledButton.tonalIcon(
-                      icon: const Icon(Icons.cloud_download_outlined, size: 20),
-                      label: Text(job.backedUp ? '下载歌曲' : '查找并下载'),
-                      onPressed: service.cloud.busy ? null : () async {
-                        final result = await service.cloud.download(job);
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result)));
-                        }
-                      },
-                    ),
-                  ),
                 if (canPlay)
                   FilledButton.tonalIcon(
                     icon: const Icon(Icons.play_arrow_rounded, size: 20),

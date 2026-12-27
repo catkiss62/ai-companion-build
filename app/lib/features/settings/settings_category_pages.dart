@@ -2148,7 +2148,7 @@ class _DeviceDataSettingsPageState extends State<DeviceDataSettingsPage> with In
                   _SettingsRouteCard(
                     icon: Icons.swap_horiz_rounded,
                     title: '备份与恢复',
-                    subtitle: '正常换设备、保存备份或恢复单个 .aibackup 文件',
+                    subtitle: '保存轻量备份或完整存档、恢复备份、管理图片库与歌曲库',
                     onTap: _openTransfer,
                   ),
                   _SettingsRouteCard(
@@ -2229,7 +2229,7 @@ class DiagnosticsDevelopmentSettingsPage extends StatelessWidget {
             _SettingsRouteCard(
               icon: Icons.fact_check_outlined,
               title: '深度自检与综合验收',
-              subtitle: '开发阶段检查 TTS、感知、悬浮与跨设备；可能初始化本地模型',
+              subtitle: '检查语音合成与播放、感知权限和悬浮窗，可能初始化本地模型',
               onTap: () => Navigator.of(context).pushNamed('/checkpoint'),
             ),
             _SettingsRouteCard(

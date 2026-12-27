@@ -143,7 +143,7 @@ for token in (
 assert "attachment.blobId.isNotEmpty" in chat
 assert "adds an independent DB reference without copying bytes" in chat
 for token in (
-    "final protocol = previews.isEmpty ? 7 : 8;",
+    "final protocol = songs.sizes.isNotEmpty ? 9 : (previews.isEmpty ? 7 : 8);",
     "'protocol_version': protocol,",
     "protocolVersion: protocol,",
     "'media_files': mediaFiles",

@@ -1998,12 +1998,12 @@ class PreflightDiagnosticsService {
       final ok = status.available && (!deep || (status.integrityVerified && status.initialized));
       checks.add(PreflightCheck(
         id: 'tts',
-        title: deep ? 'TTS 黄金资源 + JNI/MNN' : 'TTS 安装资源',
+        title: deep ? 'TTS 资源校验与初始化' : 'TTS 安装资源',
         level: ok ? 'pass' : 'fail',
         summary: deep
             ? ok
-                ? '37 项黄金负载校验通过，JNI/MNN 初始化成功；本次未播放声音。'
-                : '黄金校验或 JNI/MNN 初始化未通过。'
+                ? '本地语音资源校验通过，语音引擎初始化成功。本次未播放声音。'
+                : '本地语音资源校验或语音引擎初始化未通过。'
             : status.available
                 ? 'TTS 安装资源存在；子进程与发声状态需在深度自检或试听时确认。'
                 : 'APK 中没有读取到 TTS 安装资源。',

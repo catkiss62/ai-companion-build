@@ -75,7 +75,7 @@ class _SongLibraryPageState extends State<SongLibraryPage> {
                 label: const Text('补存并找回'),
               ),
               const SizedBox(height: 16),
-              const Text('重装或换机后，请先将原歌曲库放回上述位置，授权该文件夹，再开启自动保存。换机还需要导入对应的存档。'),
+              const Text('用轻量或旧版备份换机时，请把歌曲库按原文件名放回上述位置，授权该文件夹并开启自动保存，再恢复对应存档。完整存档中已打包的录音可直接恢复。'),
               OutlinedButton.icon(
                 onPressed: ready ? () => _run(() async {
                   final ok = await library.pickDirectory();

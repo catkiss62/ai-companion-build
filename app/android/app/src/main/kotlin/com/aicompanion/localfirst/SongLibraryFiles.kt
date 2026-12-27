@@ -1,9 +1,44 @@
 package com.aicompanion.localfirst
 
+import android.content.Context
+import android.util.AtomicFile
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.KeyStore
+import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Local upgrade only. Never open the retired credential or contact its issuer. */
+internal object RetiredSongUpload {
+    private val started = AtomicBoolean()
+
+    fun cleanupOnce(app: Context) {
+        if (!started.compareAndSet(false, true)) return
+        ForkJoinPool.commonPool().execute {
+            runCatching {
+                clearLocalSettings(app) { alias ->
+                    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                    if (store.containsAlias(alias)) store.deleteEntry(alias)
+                }
+            } // A failed migration can retry at the next cold start.
+        }
+    }
+
+    internal fun clearLocalSettings(app: Context, removeKey: (String) -> Unit) {
+        val marker = File(app.noBackupFilesDir, "retired_song_upload_v1")
+        if (marker.exists()) return
+        val token = File(app.noBackupFilesDir, "song_backup_token")
+        AtomicFile(token).delete()
+        app.deleteSharedPreferences("song_backup_policy")
+        removeKey("little_whale.song_backup.v1")
+        if (!token.exists() && !File("${token.path}.bak").exists() &&
+            !File("${token.path}.new").exists()) {
+            marker.createNewFile()
+        }
+    }
+}
 
 /** Fixed at bridge registration. The caller never supplies a library or folder. */
 internal enum class DownloadLibrary(
@@ -18,7 +53,7 @@ internal enum class DownloadLibrary(
 
     fun accepts(operation: String, foreground: Boolean): Boolean = when (operation) {
         "ensure" -> true
-        "verify" -> this == IMAGES
+        "verify" -> this == IMAGES || foreground
         "copyTo" -> this == SONGS || foreground
         "repair", "remove" -> this == IMAGES && foreground
         else -> false

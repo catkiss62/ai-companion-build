@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import 'snapshot_directory_swap.dart';
+import 'snapshot_song_install.dart';
 
 /// Private write-ahead record. Never included in an exported state bundle.
 /// SQLite's transaction marker decides rollback versus completion on restart.
@@ -38,7 +39,12 @@ class SnapshotRestoreJournal {
     if (_checked.contains(directory.path) || !await directory.exists()) return;
     try {
       await for (final item in directory.list(followLinks: false)) {
-        if (item is! Directory || !_mediaStage.hasMatch(p.basename(item.path))) continue;
+        if (item is! Directory) continue;
+        if (SnapshotSongInstall.scratchName.hasMatch(p.basename(item.path))) {
+          await item.delete(recursive: true);
+          continue;
+        }
+        if (!_mediaStage.hasMatch(p.basename(item.path))) continue;
         final previous = p.setExtension(item.path, '.previous');
         if (await FileSystemEntity.type(previous, followLinks: false) != FileSystemEntityType.notFound) continue;
         await item.delete(recursive: true);
@@ -65,6 +71,7 @@ class SnapshotRestoreJournal {
   Future<void> recoverDirectories(Map<String, dynamic> record, {
     required bool committed,
   }) async {
+    await SnapshotSongInstall.recover(directory, record, committed);
     final swaps = (record['swaps'] as List).cast<Map>();
     for (final raw in committed ? swaps : swaps.reversed) {
       await PreparedDirectorySwap.recover(Map<String, dynamic>.from(raw),

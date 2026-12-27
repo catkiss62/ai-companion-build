@@ -8,7 +8,6 @@ import 'package:ai_companion_localfirst/core/storage/portable_companion_storage.
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:ai_companion_localfirst/core/sync/snapshot_service.dart';
 import 'package:ai_companion_localfirst/features/singing/singing_service.dart';
-import 'package:ai_companion_localfirst/features/singing/song_cloud_store.dart';
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart' show MethodChannel;
@@ -43,125 +42,15 @@ Uint8List _wave() {
   return bytes;
 }
 
-class _Cloud implements SongCloudStore {
-  final calls = <String>[];
-  final uploads = <String>[];
-  String? broken;
-  bool denied = false;
-  void _check(String digest) {
-    if (denied) throw const SongCloudFailure('权限不足');
-    if (digest == broken) {
-      throw const SongCloudFailure('云端校验失败', invalidRecording: true);
-    }
-  }
-
-  Future<void> Function()? beforePublish;
-  @override
-  Future<void> download(String digest, File destination) async {
-    calls.add(digest);
-    _check(digest);
-    final bytes = _wave();
-    // Same valid header and duration, wrong audio on the first request.
-    if (calls.length == 1) bytes[44] = 1;
-    await destination.writeAsBytes(bytes);
-    await beforePublish?.call();
-  }
-
-  @override
-  Future<void> check() async {}
-  @override
-  void close() {}
-  @override
-  Future<void> upload(String digest, File source) async {
-    expect(digest, sha256.convert(await source.readAsBytes()).toString());
-    uploads.add(digest);
-    _check(digest);
-  }
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
 
-  test('a bad remote asset cannot block later takes or mark a duplicate as '
-      'backed up, and a verified legacy download survives restart', () async {
-    final root = await Directory.systemTemp.createTemp('r125-batch');
-    addTearDown(() => root.delete(recursive: true));
-    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
-    addTearDown(db.closeForTesting);
-    await db.setSetting('active_brain', '1');
-    const channel = MethodChannel('little_whale/song_backup');
-    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (call) async =>
-        call.method == 'readToken' ? 'mock-local-song-credential' : true);
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    final cloud = _Cloud();
-    SingingService open() => SingingService(
-      database: db, cloudStore: (_) => cloud,
-      supportDirectory: () async => root,
-      cacheDirectory: () async => Directory('${root.path}/cache'),
-    );
-    final bad = _wave()..[44] = 5;
-    final broken = sha256.convert(bad).toString();
-    final good = sha256.convert(_wave()).toString();
-    cloud.broken = broken;
-    final dir = await Directory('${root.path}/singing/songs').create(recursive: true);
-    final rows = <SingingJob>[];
-    for (var i = 0; i < 3; i++) {
-      final request = 'r125-batch-$i';
-      final card = SingingJob(
-        id: SingingJob.idForRequest(request), requestId: request,
-        attempt: '12345678-1234-4321-8123-123456789ab$i', scope: 'source',
-        title: 'Take', aCappella: true, createdAt: 1700000000000 - i,
-        status: 'completed', durationMs: 100, outputSha256: i < 2 ? broken : good,
-      );
-      rows.add(card);
-      await db.setSetting('singing_record_v1:${card.id}', jsonEncode(card.toMap()));
-      await File('${dir.path}/${card.id}.${card.attempt}.wav')
-          .writeAsBytes(i < 2 ? bad : _wave());
-    }
-    final source = open();
-    try {
-      await source.initialize();
-      cloud.denied = true;
-      expect(await source.cloud.uploadAll(), contains('权限不足'));
-      expect(cloud.uploads, [broken]);
-      cloud.denied = false;
-      cloud.uploads.clear();
-      expect(await source.cloud.uploadPending(), contains('2 首录音校验失败'));
-      expect(cloud.uploads, [broken, broken, good]);
-      expect(source.jobs.map((j) => j.backedUp), [false, false, true]);
-      for (final job in source.jobs) {
-        await File(job.outputPath).delete();
-      }
-    } finally {
-      source.dispose();
-    }
-    // Simulate the older snapshot exported before the successful upload.
-    final key = 'singing_record_v1:${rows.last.id}';
-    await db.setSetting(key, jsonEncode(rows.last.toMap()));
-    final restored = open();
-    try {
-      await restored.initialize();
-      expect(restored.jobs.last.backedUp, isFalse);
-      expect(await restored.cloud.downloadAll(), contains('2 首录音校验失败'));
-      expect(cloud.calls, [broken, broken, good]);
-      expect(restored.jobs.map((j) => j.playable), [false, false, true]);
-      expect(jsonDecode((await db.getSetting(key))!)['cloudSha256'], good);
-    } finally {
-      restored.dispose();
-    }
-    final reopened = open();
-    addTearDown(reopened.dispose);
-    await reopened.initialize();
-    expect(reopened.jobs.last.backedUp, isTrue);
-    expect(reopened.jobs.last.playable, isTrue);
-    expect(await File(reopened.jobs.last.outputPath).readAsBytes(), orderedEquals(_wave()));
-  });
-
-  test('R12.5 restore a missing take, re-export, reject a wrong WAV and '
-      'recover the original recording with its performance data', () async {
+  // Preserve the legacy round trip, including an original take with no
+  // portable digest and the optional WHL1 performance envelope.
+  test('lightweight exports retain missing songs and recover locally after '
+      'a late directory grant, with no credential lookup', () async {
     final root = await Directory.systemTemp.createTemp('r125-snapshot');
     final previous = PathProviderPlatform.instance;
     PathProviderPlatform.instance = _Paths(root);
@@ -170,18 +59,16 @@ void main() {
       await root.delete(recursive: true);
     });
     await Directory('${root.path}/temp').create();
-    const channel = MethodChannel('little_whale/song_backup');
+    const retired = MethodChannel('little_whale/song_backup');
+    const library = MethodChannel('ai_companion/song_library');
     const secret = 'mock-local-song-credential';
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    bool automatic = false, wifi = false;
-    messenger.setMockMethodCallHandler(channel, (call) async => switch (call.method) {
-      'readToken' => secret,
-      'auto' => automatic,
-      'wifi' => wifi,
-      'wifiOnly' || 'online' => true,
-      _ => null,
+    final retiredCalls = <String>[];
+    messenger.setMockMethodCallHandler(retired, (call) async {
+      retiredCalls.add(call.method);
+      return secret;
     });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    addTearDown(() => messenger.setMockMethodCallHandler(retired, null));
     FlutterSecureStorage.setMockInitialValues({});
     final db = await AppDatabase.createForTesting(databaseFactoryFfi);
     addTearDown(db.closeForTesting);
@@ -216,32 +103,34 @@ void main() {
     await db.setSetting('active_brain', '1');
     await db.setSetting(key, jsonEncode(song.toMap()));
 
-    final cloud = _Cloud();
-    final original = SingingService(database: db, cloudStore: (_) => cloud);
-    try {
-      await original.initialize();
-      expect(original.jobs.single.hasRecordingKey, isFalse);
-      await original.cloud.uploadPending();
-      expect(cloud.uploads, isEmpty);
-      automatic = true;
-      await original.cloud.uploadPending();
-      expect(cloud.uploads, isEmpty);
-      wifi = true;
-      final first = original.cloud.uploadPending();
-      final duplicate = original.cloud.uploadAll();
-      await Future.wait([first, duplicate]);
-      expect(cloud.uploads, [digest]);
-      expect(original.jobs.single.backedUp, isTrue);
-      await original.cloud.uploadPending();
-      expect(cloud.uploads, [digest]);
-      automatic = false;
-    } finally {
-      original.dispose();
-    }
+    var granted = false;
+    var valid = false;
+    final reads = <String>[];
+    messenger.setMockMethodCallHandler(library, (call) async {
+      if (call.method == 'supported') return true;
+      if (call.method == 'pickDirectory') {
+        granted = true;
+        return true;
+      }
+      final hash = call.arguments['sha256'] as String;
+      if (call.method == 'verify') return granted && valid && hash == digest;
+      if (call.method == 'copyTo') {
+        if (!granted) return false;
+        reads.add(hash);
+        final out = File(call.arguments['path'] as String);
+        final copy = Uint8List.fromList(bytes);
+        if (!valid) copy[44] = 1;
+        await out.writeAsBytes(copy);
+        return true;
+      }
+      if (call.method == 'ensure') return 'content://songs/$hash';
+      throw StateError('Unexpected ${call.method}');
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(library, null));
 
     Future<SnapshotBundle> exportAndInspect({required bool hasLocal}) async {
       await db.setSetting('transfer_lock', '1');
-      final bundle = await snapshots.exportBackupBundle();
+      final bundle = await snapshots.exportBackupBundle(lightweight: true);
       final zip = ZipDecoder().decodeBytes(await File(bundle.filePath).readAsBytes());
       expect(zip.files.any((f) => f.name.endsWith('.wav')), isFalse);
       final state = utf8.decode(zip.findFile('state.json')!.content as List<int>);
@@ -258,7 +147,7 @@ void main() {
         expect(data['attempt'], attempt);
         expect(data['status'], 'completed');
         expect(data['outputSha256'], digest);
-        expect(data['cloudSha256'], digest);
+        expect(data, isNot(contains('cloudSha256')));
         inspected = true;
       });
       expect(inspected, isTrue);
@@ -271,7 +160,11 @@ void main() {
     final result = await snapshots.restoreBackupBundle(bundle.filePath);
     expect(result!.imported, isTrue);
     expect(await file.exists(), isFalse);
-    final service = SingingService(database: db, cloudStore: (_) => cloud);
+    final second = await exportAndInspect(hasLocal: false);
+    expect((await snapshots.restoreBackupBundle(second.filePath))!.imported, isTrue);
+    await db.setSetting('active_brain', '1');
+    await db.setSetting('transfer_lock', '0');
+    final service = SingingService(database: db);
     addTearDown(service.dispose);
     await service.initialize();
     final missing = service.jobs.single;
@@ -280,39 +173,19 @@ void main() {
     expect(missing.semitones, 4);
     expect(missing.status, 'completed');
     expect(missing.playable, isFalse);
-    expect(missing.cloudSha256, digest);
-    expect(cloud.calls, isEmpty);
-    final second = await exportAndInspect(hasLocal: false);
-    final reloaded = await snapshots.restoreBackupBundle(second.filePath);
-    expect(reloaded!.imported, isTrue);
-    for (var i = 0; i < 100 && service.jobs.isEmpty; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
-    expect(service.jobs.single.backedUp, isTrue);
-    await db.setSetting('transfer_lock', '0');
+    expect(missing.outputSha256, digest);
+    expect(reads, isEmpty);
 
-    await service.cloud.download(service.jobs.single);
-    expect(cloud.calls, [digest]);
-    expect(await file.exists(), isFalse);
+    expect(await service.library.pickDirectory(), isTrue);
+    await service.library.setEnabled(true);
+    expect(reads, contains(digest));
     expect(service.jobs.single.playable, isFalse);
-    expect(service.jobs.single.outputSha256, digest);
-    await service.cloud.downloadAll();
-    expect(cloud.calls, [digest, digest]);
-    final ready = service.jobs.single;
-    expect(ready.playable, isTrue);
-    await service.cloud.downloadAll();
-    expect(cloud.calls, [digest, digest]);
-    expect(cloud.uploads, [digest]);
-    expect(ready.outputPath, file.path);
-    expect(await file.readAsBytes(), orderedEquals(bytes));
-    expect(await SingingService.recordingDuration(file, ready, refreshDigest: true), 100);
-
-    // Stale in-memory card cannot recreate a song removed by a different engine.
-    await file.delete();
-    cloud.beforePublish = () async { await db.setSetting(key, '{}'); };
-    await service.cloud.download(ready);
-    expect(cloud.calls.length, 3);
     expect(await file.exists(), isFalse);
-    expect(await file.parent.list().where((e) => e.path.endsWith('.download')).isEmpty, isTrue);
+    valid = true;
+    await service.library.sync();
+    expect(service.jobs.single.playable, isTrue);
+    expect(await file.readAsBytes(), bytes);
+    expect(await file.parent.list().where((e) => e.path.endsWith('.local')).length, 0);
+    expect(retiredCalls, isEmpty);
   });
 }

@@ -1,9 +1,30 @@
 import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/diagnostics/preflight_diagnostics.dart';
+import 'package:ai_companion_localfirst/features/system/real_device_checkpoint_page.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('single-device checkpoint keeps actual synthesis and playback probes',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(500, 2800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(body: RealDeviceCheckpointPage()),
+    ));
+    for (final action in const [
+      '运行快速自检', '运行深度自检', '运行合成诊断',
+      '播放测试语音', '读取当前感知', '打开系统状态', '打开自检与诊断报告',
+    ]) {
+      expect(find.text(action), findsOneWidget);
+    }
+    for (final obsolete in const ['平板', '顶号', 'Nearby', 'JNI/MNN', '打开设备接管']) {
+      expect(find.textContaining(obsolete), findsNothing);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   const sentinel = '虚构的灰鲸七点半开花';
   final sample = PreflightSnapshot(
     createdAt: DateTime.utc(2026, 12, 21),

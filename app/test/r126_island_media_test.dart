@@ -97,15 +97,19 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  test('the sole cloud entry and both recovery instructions point to singing records', () {
+  test('record management stays in singing while local libraries move to backups', () {
     String read(String path) => File('lib/features/$path.dart').readAsStringSync();
     final records = read('singing/singing_records_page');
-    expect(records.indexOf('歌曲云端备份'), greaterThan(records.indexOf('导入模型包')));
-    expect(records, contains('SongBackupPage()'));
+    expect(records, contains('导入模型包'));
+    expect(records, isNot(contains('SongLibraryPage')));
+    expect(records, isNot(contains('SongBackupPage')));
     expect(read('more/companion_domains_page'), isNot(contains('SongBackupPage')));
-    for (final path in ['singing/song_backup', 'transfer/transfer_page']) {
-      expect(read(path), contains('唱歌记录 → 歌曲云端备份'));
-      expect(read(path), isNot(contains('数据与高级 → 歌曲云端备份')));
+    expect(read('transfer/transfer_page'), contains('图片库与歌曲库'));
+    for (final path in [
+      'singing/singing_records_page', 'transfer/transfer_page', 'settings/capability_help_page',
+    ]) {
+      expect(read(path), isNot(contains('歌曲云端备份')));
+      expect(read(path), isNot(contains('唱歌记录 → 本地歌曲库')));
     }
   });
 }

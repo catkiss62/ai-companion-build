@@ -207,7 +207,7 @@ void main() {
       await _wait(() => !service.busy && saved.isNotEmpty);
       final card = service.forRequest('library-new-song')!;
       expect(card.playable, isTrue);
-      expect(card.backedUp, isFalse);
+      expect(card.previouslyUploaded, isFalse);
       expect(saved, [card.outputSha256]);
       expect(service.library.busy, isTrue);
     } finally {

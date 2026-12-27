@@ -106,7 +106,7 @@ assert "insertMessageWithAttachments" in controller
 assert "message.promptContent" in history
 assert "!lastUser.expectsReply" in grounding
 
-assert "final protocol = previews.isEmpty ? 7 : 8;" in snapshot
+assert "final protocol = songs.sizes.isNotEmpty ? 9 : (previews.isEmpty ? 7 : 8);" in snapshot
 assert "'protocol_version': protocol," in snapshot
 for token in (
     "'attachment_files': attachmentFiles",

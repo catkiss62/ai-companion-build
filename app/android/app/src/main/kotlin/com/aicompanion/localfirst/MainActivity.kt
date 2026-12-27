@@ -22,7 +22,6 @@ class MainActivity : FlutterActivity() {
     private var singingPlayback: SingingPlayback? = null
     private var generatedImages: GeneratedImageLibraryBridge? = null
     private var songLibrary: GeneratedImageLibraryBridge? = null
-    private var songBackup: SongBackupBridge? = null
     private var nativeFateWheelChannel: MethodChannel? = null
     private var pendingFateWheelResult: MethodChannel.Result? = null
     private var nativeMemoryGalaxyChannel: MethodChannel? = null
@@ -98,7 +97,7 @@ class MainActivity : FlutterActivity() {
         songLibrary = GeneratedImageLibraryBridge(
             applicationContext, flutterEngine.dartExecutor.binaryMessenger, this, DownloadLibrary.SONGS,
         )
-        songBackup = SongBackupBridge(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        RetiredSongUpload.cleanupOnce(applicationContext)
         ChatMemoryExam.bind(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai_companion/task_navigation")
             .setMethodCallHandler { call, result ->
@@ -262,8 +261,6 @@ class MainActivity : FlutterActivity() {
         generatedImages = null
         songLibrary?.dispose()
         songLibrary = null
-        songBackup?.dispose()
-        songBackup = null
         wordSliceHost?.dispose()
         wordSliceHost = null
         CompanionRuntimeState.setImmersiveChatPageVisible(false)

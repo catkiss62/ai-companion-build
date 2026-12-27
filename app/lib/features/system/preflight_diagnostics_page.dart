@@ -41,7 +41,7 @@ class _PreflightDiagnosticsPageState extends State<PreflightDiagnosticsPage> {
     if (busy) return;
     setState(() {
       busy = true;
-      note = deep ? '正在做深度自检：会校验 TTS 黄金资源并初始化 JNI/MNN，但不会播放声音。' : '正在读取本机状态…';
+      note = deep ? '正在校验本地语音资源并初始化语音引擎，不会播放声音。' : '正在读取本机状态…';
     });
     try {
       final result = await service.run(deep: deep);
@@ -133,7 +133,7 @@ class _PreflightDiagnosticsPageState extends State<PreflightDiagnosticsPage> {
         ),
         const SizedBox(height: 8),
         Text(
-          '深度自检会实际执行 37 项 TTS 黄金校验并初始化本地 JNI/MNN；不会合成或播放测试语音。',
+          '深度自检会校验本地语音资源并初始化 Genie-TTS，不会合成或播放测试语音。',
           style: Theme.of(context).textTheme.bodySmall,
         ),
         if (note.isNotEmpty) ...[

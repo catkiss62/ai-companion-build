@@ -115,12 +115,14 @@ object PortableBackupZipVerifier {
         return Summary(entryCount = entryCount, expandedBytes = expandedBytes)
     }
 
+    private val recording = Regex("""songs/[0-9a-f]{64}[.]wav""")
+
     private fun isAllowedFileName(name: String): Boolean =
         name == "state.json" ||
             name == "manifest.json" ||
             name.startsWith("attachments/") ||
             name.startsWith("album/") ||
-            name.startsWith("media/") ||
+            name.startsWith("media/") || recording.matches(name) ||
             name.startsWith("portable/live2d/") || name.startsWith("portable/stickers/")
 
     private fun isSafeFileName(name: String): Boolean {
