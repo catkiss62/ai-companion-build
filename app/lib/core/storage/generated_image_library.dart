@@ -27,7 +27,6 @@ class GeneratedImageLibrary {
   static const _channel = MethodChannel('ai_companion/generated_library');
   static const _table = 'device_generated_library_v1';
   static const _enabledKey = 'enabled';
-  static const _albumKey = 'album_originals';
   static const _epoch = 'runtime_state_epoch_v1';
   static final _hash = RegExp(r'^[a-f0-9]{64}$');
   static final _originalPath = RegExp(
@@ -55,26 +54,8 @@ class GeneratedImageLibrary {
 
   Future<bool> get enabled async => await _entry(_enabledKey) != null;
 
-  // The pre-existing switch only grants permission for generated images.
-  // Keep the new grant out of portable settings and revoke it with the master.
-  Future<bool> get albumEnabled async => await _entry(_albumKey) != null;
-
-  Future<void> setAlbumEnabled(bool on) async {
-    await SharedMediaLock.run(() async {
-      if (!await enabled) {
-        if (on) throw StateError('image_library_disabled');
-        return;
-      }
-      final sql = await _db.database;
-      if (on) {
-        await _remember(_albumKey, await BrainWorkFence.value(sql, _epoch));
-      } else {
-        await sql.delete(_table, where: 'sha=?', whereArgs: [_albumKey]);
-      }
-    }, db: _db);
-    if (on) resume(_db);
-  }
-
+  // The same device-only flag and backfill epoch used by +624 now cover
+  // both generated images and explicitly collected album originals.
   Future<void> setEnabled(bool on) async {
     await SharedMediaLock.run(() async {
       final sql = await _db.database;
@@ -83,7 +64,7 @@ class GeneratedImageLibrary {
       if (on) {
         await _remember(_enabledKey, await BrainWorkFence.value(sql, _epoch));
       } else {
-        await sql.delete(_table, where: 'sha IN (?,?)', whereArgs: [_enabledKey, _albumKey]);
+        await sql.delete(_table, where: 'sha=?', whereArgs: [_enabledKey]);
       }
     }, db: _db);
     if (on) resume(_db);
@@ -111,11 +92,7 @@ class GeneratedImageLibrary {
     final requested = await _entry(_enabledKey);
     if (requested == null) return;
     // Restoring a different save is not consent to publish its old contents.
-    final scope = await BrainWorkFence.value(await _db.database, _epoch);
-    final collections = await _entry(_albumKey) == scope;
-    if (requested == scope || collections) {
-      await _sync(false, scope, generated: requested == scope, album: collections);
-    }
+    await _sync(false, requested);
   }
 
   static void published(AppDatabase db, String sha, BrainWorkFence fence) {
@@ -147,11 +124,10 @@ class GeneratedImageLibrary {
   // Shared by enumeration and the final check under the media lock. The
   // allowlist is compiled into the app. No user-provided tags enter the SQL.
   static final _albumSources = companionAlbumLibrarySources.map((s) => "'$s'").join(',');
-  static String _candidates({required bool generated, required bool album}) => [
-    if (generated) '''
+  static final _candidates = '''
       SELECT b.id AS id, 'media/' || b.original_path AS path
-      FROM media_blobs b WHERE $_eligible''',
-    if (album) '''
+      FROM media_blobs b WHERE $_eligible
+      UNION ALL
       SELECT c.original_content_sha256 AS id, c.original_path AS path
       FROM companion_album_candidates c
       WHERE c.source_kind IN ($_albumSources)
@@ -163,25 +139,20 @@ class GeneratedImageLibrary {
           OR (c.blob_id=c.original_content_sha256 AND EXISTS (
             SELECT 1 FROM media_blobs b WHERE b.id=c.blob_id
               AND b.id=b.original_sha256 AND c.original_path='media/' || b.original_path
-          )))''',
-  ].join(' UNION ALL ');
+          )))''';
 
   Future<({int total, int saved, int failed})> sync({bool verify = false}) async {
     final scope = await BrainWorkFence.value(await _db.database, _epoch);
     return _sync(verify, scope);
   }
 
-  Future<({int total, int saved, int failed})> _sync(bool verify, String scope,
-      {bool generated = true, bool album = true}) async {
+  Future<({int total, int saved, int failed})> _sync(bool verify, String scope) async {
     final sql = await _db.database;
     if (!await enabled || !await _current(scope)) {
       return (total: 0, saved: 0, failed: 0);
     }
-    final collections = album && await albumEnabled;
-    if (!generated && !collections) return (total: 0, saved: 0, failed: 0);
-    final candidates = _candidates(generated: generated, album: collections);
     final rows = await sql.rawQuery('''
-      SELECT DISTINCT candidate.id, local.uri FROM ($candidates) candidate
+      SELECT DISTINCT candidate.id, local.uri FROM ($_candidates) candidate
       LEFT JOIN $_table local ON local.sha=candidate.id
       WHERE local.uri IS NULL OR local.uri!=''
       ORDER BY candidate.id
@@ -195,8 +166,7 @@ class GeneratedImageLibrary {
         continue;
       }
       try {
-        if (await _save(row['id'] as String, scope, verify,
-            generated: generated, album: collections)) saved++;
+        if (await _save(row['id'] as String, scope, verify)) saved++;
       } catch (_) {
         // One inaccessible image must not block the rest of the collection.
       }
@@ -211,17 +181,13 @@ class GeneratedImageLibrary {
       await _db.brainWorkAllowed() &&
       await BrainWorkFence.value(await _db.database, _epoch) == scope;
 
-  Future<bool> _save(String sha, String scope, bool verify,
-      {bool generated = true, bool album = true}) =>
+  Future<bool> _save(String sha, String scope, bool verify) =>
       SharedMediaLock.run(() async {
         if (!_hash.hasMatch(sha) || !await enabled || !await _current(scope)) {
           return false;
         }
-        final collections = album && await albumEnabled;
-        if (!generated && !collections) return false;
-        final candidates = _candidates(generated: generated, album: collections);
         final rows = await (await _db.database).rawQuery(
-          'SELECT path FROM ($candidates) WHERE id=? ORDER BY path LIMIT 1', [sha]);
+          'SELECT path FROM ($_candidates) WHERE id=? ORDER BY path LIMIT 1', [sha]);
         if (rows.isEmpty) return false;
         final existing = await _entry(sha);
         if (existing != null) {
@@ -229,7 +195,7 @@ class GeneratedImageLibrary {
         }
         final relative = rows.single['path'] as String;
         final match = _originalPath.firstMatch(relative);
-        if (match == null || (match[1] == null ? !collections : match[2] != sha)) return false;
+        if (match == null || (match[1] != null && match[2] != sha)) return false;
         final original = await CompanionAlbumStorage(blobStorage: _storage).fileFor(relative);
         final uri = await _channel.invokeMethod<String>('ensure', {
           'sha256': sha, 'path': original.path,

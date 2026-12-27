@@ -44,7 +44,7 @@ class GeneratedImageSnapshot {
 
   // If any owner requires the exact bytes, keep the entire blob in the ZIP.
   // Never decide from an editable album category, a caption, or the filename.
-  static Set<String> _eligible(Map tables, {required bool includeAlbum}) {
+  static Set<String> _eligible(Map tables) {
     final selected = <String>{}, protected = <String>{};
     final blobs = {for (final row in _rows(tables, 'media_blobs')) row['id']: row};
     bool matches(Map row, String id) {
@@ -58,8 +58,7 @@ class GeneratedImageSnapshot {
       final id = a['blob_id'];
       if (id is! String || id.isEmpty) continue;
       final generated = a['source_kind'] == 'generated_illustration' && a['nsfw'] != 1;
-      final collected = includeAlbum &&
-          companionAlbumLibrarySources.contains(a['source_kind']) &&
+      final collected = companionAlbumLibrarySources.contains(a['source_kind']) &&
           a['nsfw'] == 0 && a['original_status'] == 'stored' &&
           a['original_content_sha256'] == id &&
           a['content_sha256'] == blobs[id]?['thumbnail_sha256'];
@@ -137,13 +136,13 @@ class GeneratedImageSnapshot {
 
   Future<Map<String, File>> compact(Map<String, dynamic> backup, Directory work) async {
     final tables = backup['tables'] as Map;
-    var includeAlbum = false;
     try {
-      includeAlbum = await library.albumEnabled;
+      if (!await library.enabled) return {};
     } catch (_) {
-      // Without a reliable local preference, keep collected originals in the ZIP.
+      // Keep every original if this device's backup preference is unavailable.
+      return {};
     }
-    final eligible = _eligible(tables, includeAlbum: includeAlbum);
+    final eligible = _eligible(tables);
     if (eligible.isEmpty) return {};
     final blobs = _rows(tables, 'media_blobs');
     final occupied = {for (final b in blobs) b['id']};
@@ -273,7 +272,7 @@ class GeneratedImageSnapshot {
     final blobs = {for (final row in _rows(tables, 'media_blobs')) row['id']: row};
     // A previous export can be read after reinstall or after opting out.
     // Restore does not publish files or change this device's preferences.
-    final eligible = _eligible(tables, includeAlbum: true);
+    final eligible = _eligible(tables);
     final occupied = <Object?>{
       ...blobs.keys,
       for (final row in blobs.values) row['thumbnail_sha256'],

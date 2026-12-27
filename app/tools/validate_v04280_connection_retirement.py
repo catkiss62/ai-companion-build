@@ -306,10 +306,10 @@ PROTECTED['lib/core/database/manual_transfer.dart'] = '1db72d439a00cf256dd98b16a
 # coordinator and its external-original projection. The device registry,
 # URI grants and deletion rights never become portable.
 # Post-624 review: v8 may also substitute saved chat/web album originals
-# after separate device consent, binding checks and verified public copies.
+# under the +625 single device switch, with binding checks and verified copies.
 # Other owners keep the original. Imports require no publish permission.
 # v7, schema 67 and device takeover are unchanged. See portable_snapshot_v04256.
-PROTECTED['lib/core/sync/generated_image_snapshot.dart'] = '75cafe21717068f96a4015f7f0fee05a9df4a8da4869d9baffcb60a620f2c5e7'
+PROTECTED['lib/core/sync/generated_image_snapshot.dart'] = 'dfec7adce5d794df47b87aae4d5a69b6a3e0aa468398f05e9253a3dcf56a66a1'
 for path, digest in PROTECTED.items():
     assert hashlib.sha256((APP / path).read_bytes()).hexdigest() == digest, path
 native = APP / 'android/app/src/main/kotlin/com/aicompanion/localfirst'

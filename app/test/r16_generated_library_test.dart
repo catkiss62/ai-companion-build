@@ -112,7 +112,7 @@ void main() {
     });
   }
 
-  test('only granted saved album originals join the backfill, once per digest', () async {
+  test('one switch backs up generated and collected originals once per digest', () async {
     final generated = await blob(20);
     await album(generated);
     final expected = <String>[generated];
@@ -134,12 +134,9 @@ void main() {
     await album(mismatch, source: 'user_message');
     await sql.update('companion_album_candidates', {'original_content_sha256': expected[3]},
         where: 'id=?', whereArgs: [mismatch]);
-    await expectLater(library.setAlbumEnabled(true), throwsStateError);
-    await library.setEnabled(true);
-    expect(await library.albumEnabled, isFalse);
     await library.resumeBackfill();
-    expect(copies.keys, [generated]);
-    await library.setAlbumEnabled(true);
+    expect(copies, isEmpty);
+    await library.setEnabled(true);
     fail.add(expected[2]);
     await library.resumeBackfill();
     expect(copies.keys, unorderedEquals(expected.where((id) => !fail.contains(id))));
@@ -148,18 +145,36 @@ void main() {
     expect(await library.sync(verify: true), (total: 5, saved: 5, failed: 0));
     expect(copies.keys, unorderedEquals(expected));
     expect(calls.where((c) => c == 'ensure'), hasLength(6));
-    await library.setAlbumEnabled(false);
-    expect((await library.sync()).total, 2);
-    expect(copies, hasLength(5));
-    await library.setAlbumEnabled(true);
     await library.setEnabled(false);
+    expect((await library.sync()).total, 0);
+    await library.resumeBackfill();
+    expect(copies, hasLength(5));
     await library.setEnabled(true);
-    expect(await library.albumEnabled, isFalse);
+    await library.resumeBackfill();
+    expect(calls.where((c) => c == 'ensure'), hasLength(6));
+  });
+
+  test('a +624 installation with one enabled row also backfills older collections', () async {
+    final drawing = await blob(35);
+    final photo = await blob(36);
+    await album(drawing);
+    await album(photo, source: 'user_message');
+    await db.setSetting('runtime_state_epoch_v1', 'old-save');
+    await sql.execute('CREATE TABLE IF NOT EXISTS device_generated_library_v1 '
+        '(sha TEXT PRIMARY KEY, uri TEXT NOT NULL)');
+    await sql.insert('device_generated_library_v1', {'sha': 'enabled', 'uri': 'old-save'});
+    await library.resumeBackfill();
+    expect(copies.keys, unorderedEquals([drawing, photo]));
+    expect((await library.sync(verify: true)).saved, 2);
+    await library.setEnabled(false);
+    await album(await blob(37), source: 'public_web');
+    await library.resumeBackfill();
+    expect(copies.keys, unorderedEquals([drawing, photo]));
+    expect(await library.enabled, isFalse);
   });
 
   test('a restore cannot auto-publish history from a different save', () async {
     await library.setEnabled(true);
-    await library.setAlbumEnabled(true);
     await db.setSetting('runtime_state_epoch_v1', 'another-save');
     final drawing = await blob(32);
     final photo = await blob(33);
@@ -167,9 +182,6 @@ void main() {
     await album(photo, source: 'public_web');
     await library.resumeBackfill();
     expect(copies, isEmpty);
-    await library.setAlbumEnabled(true);
-    await library.resumeBackfill();
-    expect(copies.keys, [photo]);
     expect(await library.sync(verify: true), (total: 2, saved: 2, failed: 0));
     expect(copies.keys, unorderedEquals([photo, drawing]));
   });
@@ -183,7 +195,6 @@ void main() {
     await sql.delete('media_blobs');
     await album(id, source: 'user_message', legacy: relative);
     await library.setEnabled(true);
-    await library.setAlbumEnabled(true);
     expect((await library.sync(verify: true)).saved, 1);
     expect(copies[id], originals[id]);
     expect(await library.deleteIfUnreferenced(id), contains('仍在使用'));

@@ -174,12 +174,12 @@ class _NoOriginalSpace extends SnapshotSpaceGuard {
 class _LocalImages extends GeneratedImageLibrary {
   _LocalImages(AppDatabase db) : super(db);
   bool verified = true;
-  bool includeAlbum = false;
+  bool libraryOn = true;
   List<int>? bytes;
   int reads = 0;
 
   @override
-  Future<bool> get albumEnabled async => includeAlbum;
+  Future<bool> get enabled async => libraryOn;
 
   @override
   Future<bool> verifyCopy(String sha) async => verified;
@@ -574,7 +574,7 @@ void main() {
     expect((await decode(archive.filePath)).findFile(ref.originalPath), isNotNull);
   });
 
-  test('a collection needs explicit scope and verified bytes, never for full backups', () async {
+  test('a collection needs the library switch and verified bytes, never for full backups', () async {
     final (images, ref) = await generated(collectionSource: 'public_web');
     Future<void> expectOriginal({bool light = true}) async {
       final bundle = await service.exportBackupBundle(lightweight: light);
@@ -582,16 +582,16 @@ void main() {
       expect(bundle.metadata.protocolVersion, 7);
       expect((await decode(bundle.filePath)).findFile(ref.originalPath), isNotNull);
     }
+    images.libraryOn = false;
     await expectOriginal();
-    images.includeAlbum = true;
+    images.libraryOn = true;
     await expectOriginal(light: false);
     images.verified = false;
     await expectOriginal();
   });
 
   test('a verified collection shared by a user message keeps its original in the ZIP', () async {
-    final (images, ref) = await generated(collectionSource: 'user_message', mixed: true);
-    images.includeAlbum = true;
+    final (_, ref) = await generated(collectionSource: 'user_message', mixed: true);
     final bundle = await service.exportBackupBundle(lightweight: true);
     expect(bundle.metadata.externalImageCount, 0);
     expect((await decode(bundle.filePath)).findFile(ref.originalPath), isNotNull);
@@ -599,7 +599,6 @@ void main() {
 
   test('light album restores after opt-out and rejects unrelated or invalid album owners', () async {
     final (images, ref) = await generated(collectionSource: 'user_requested_web');
-    images.includeAlbum = true;
     final bundle = await service.exportBackupBundle(lightweight: true);
     expect(bundle.metadata.externalImageCount, 1);
     final zip = await decode(bundle.filePath);
@@ -620,7 +619,7 @@ void main() {
       expect(() => GeneratedImageSnapshot.validate(state), throwsFormatException);
       row[change.key] = before;
     }
-    images.includeAlbum = false;
+    images.libraryOn = false;
     final file = await service.attachmentStorage.fileFor(ref.originalPath);
     await file.delete();
     final result = await service.restoreBackupBundle(bundle.filePath);
