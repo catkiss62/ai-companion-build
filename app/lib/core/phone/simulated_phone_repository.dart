@@ -417,14 +417,15 @@ class SimulatedPhoneRepository {
           source: source,
           extension: p.extension(attachment.originalPath),
         );
-        final attached = await db.attachCompanionAlbumOriginal(
+        await db.attachCompanionAlbumOriginal(
           item.id,
           originalPath: stored.relativePath,
           contentSha256: stored.contentSha256,
           mimeType: attachment.mimeType,
           byteSize: stored.byteSize,
         );
-        if (attached && item.lifecycle == CompanionAlbumItem.saved) {
+        if (!recoveredSavedOriginal && item.lifecycle == CompanionAlbumItem.saved &&
+            await db.companionAlbumCandidateOutcomeCategory(item.id) == CompanionAlbumItem.saved) {
           recoveredSavedOriginal = true;
         }
       } catch (_) {
