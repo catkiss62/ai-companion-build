@@ -80,6 +80,9 @@ class SnapshotMetadata {
     this.libraryImageCount = 0,
     this.imageCount = 0,
     this.includedImageCount = 0,
+    this.albumOriginalCount = 0,
+    this.fixedAlbumImageCount = 0,
+    this.chatPreviewCount = 0,
     this.lightweight = false,
   });
 
@@ -107,6 +110,10 @@ class SnapshotMetadata {
   final int libraryImageCount;
   final int imageCount;
   final int includedImageCount;
+  // Export summary only. Do not persist device verification in a backup.
+  final int albumOriginalCount;
+  final int fixedAlbumImageCount;
+  final int chatPreviewCount;
   final bool lightweight;
   int get missingLegacyMediaFiles => missingAttachmentFiles + missingAlbumFiles;
   String get missingMediaWarning => missingLegacyMediaFiles == 0 ? '' :
@@ -606,6 +613,9 @@ class SnapshotService {
           imageCount: images.eligibleCount,
           libraryImageCount: images.verifiedCount,
           includedImageCount: images.eligibleCount - previews.length,
+          albumOriginalCount: images.albumOriginalCount,
+          fixedAlbumImageCount: images.fixedAlbumImageCount,
+          chatPreviewCount: images.chatPreviewCount,
           previewOnlyCount: GeneratedImageSnapshot.previewCount(tables),
           archiveKind: archiveKind,
           missingAttachmentFiles: missingAttachmentFiles.length,

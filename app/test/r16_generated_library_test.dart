@@ -35,6 +35,7 @@ void main() {
   final repairErrors = <String, String>{};
   final fail = <String>{};
   bool switchOnCopy = false;
+  Future<void> Function()? beforeCopy;
 
   setUp(() async {
     calls.clear();
@@ -44,6 +45,7 @@ void main() {
     repairErrors.clear();
     fail.clear();
     switchOnCopy = false;
+    beforeCopy = null;
     final old = PathProviderPlatform.instance;
     root = await Directory.systemTemp.createTemp('generated_library_');
     PathProviderPlatform.instance = _Paths(root.path);
@@ -83,6 +85,7 @@ void main() {
         case 'verify':
           return copies[id] != null && sha256.convert(copies[id]!).toString() == id;
         case 'copyTo':
+          await beforeCopy?.call();
           if (switchOnCopy) await db.setSetting('runtime_state_epoch_v1', 'new-state');
           if (!copies.containsKey(id)) return false;
           await File(args!['path'] as String).writeAsBytes(copies[id]!);
@@ -164,6 +167,102 @@ void main() {
     }, where: 'id=?', whereArgs: [id]);
     return id;
   }
+
+  Future<String> collectedChatPreview() async {
+    final preview = await previewOnly(source: 'user_message');
+    final blob = (await db.mediaBlobById(preview))!;
+    await sql.update('companion_album_candidates', {
+      'source_id': 'photo-gallery', 'original_mime_type': blob.mimeType,
+      'original_byte_size': blob.byteSize, 'width': blob.width, 'height': blob.height,
+    }, where: 'id=?', whereArgs: [preview]);
+    for (final source in ['gallery', 'camera']) {
+      await sql.insert('messages', {
+        'id': 'msg-$source', 'role': 'user', 'content': '', 'created_at': 1,
+      });
+      await sql.insert('message_attachments', {
+        'id': 'photo-$source', 'message_id': 'msg-$source', 'source': source,
+        'kind': 'image', 'blob_id': preview, 'mime_type': blob.mimeType,
+        'original_path': 'media/${blob.originalPath}', 'thumbnail_path': 'media/${blob.thumbnailPath}',
+        'byte_size': blob.byteSize, 'width': blob.width, 'height': blob.height, 'created_at': 1,
+      });
+    }
+    copies[original] = originalPng;
+    return preview;
+  }
+
+  test('R26.5.2 a new read grant restores the album and both chat photos exactly once', () async {
+    final preview = await collectedChatPreview();
+    final file = File('${root.path}/media_blobs/originals/$preview.png');
+    beforeCopy = () async => throw PlatformException(code: 'image_library_access');
+    expect(await library.checkAndRecover(), (copies: null, found: 0, missing: 1));
+    expect(calls, contains('copyTo'));
+    expect(sha256.convert(await file.readAsBytes()).toString(), preview);
+    expect(await db.getSetting('generated_preview_v1:$preview'), original);
+    expect((await sql.query('companion_album_candidates')).single['blob_id'], preview);
+    expect((await sql.query('message_attachments')).map((r) => r['blob_id']), [preview, preview]);
+
+    beforeCopy = null;
+    expect(await library.pickDirectory(), isTrue);
+    calls.clear();
+    expect(await library.checkAndRecover(), (copies: null, found: 1, missing: 0));
+    final restored = (await db.allMediaBlobs()).single;
+    expect(restored.id, original);
+    expect(restored.albumRefCount, 1);
+    expect(restored.messageRefCount, 2);
+    final albumRow = (await sql.query('companion_album_candidates')).single;
+    expect(albumRow['source_id'], 'photo-gallery');
+    expect(albumRow['original_content_sha256'], original);
+    expect(albumRow['content_sha256'], preview);
+    expect(albumRow['original_byte_size'], originalPng.length);
+    expect(albumRow['user_comment'], 'keep');
+    final photos = await sql.query('message_attachments');
+    expect(photos.map((r) => r['source']), unorderedEquals(['gallery', 'camera']));
+    for (final photo in photos) {
+      expect(photo['id'], 'photo-${photo['source']}');
+      expect(photo['message_id'], 'msg-${photo['source']}');
+      expect(photo['blob_id'], original);
+      expect(photo['original_path'], 'media/originals/$original.png');
+      expect(photo['thumbnail_path'], 'media/thumbnails/$preview.png');
+      expect(photo['byte_size'], originalPng.length);
+      expect(photo['width'], 512);
+      expect(photo['height'], 2);
+    }
+    expect(await db.getSetting('generated_preview_v1:$preview'), isNull);
+    expect(await library.checkAndRecover(), (copies: null, found: 0, missing: 0));
+    expect(calls, ['copyTo']);
+  });
+
+  test('R26.5.2 one conflicting chat or collection reference blocks promotion', () async {
+    final preview = await collectedChatPreview();
+    Future<void> refused(String table, String id, Map<String, Object?> change) async {
+      final old = (await sql.query(table, where: 'id=?', whereArgs: [id])).single;
+      await sql.update(table, change, where: 'id=?', whereArgs: [id]);
+      expect((await library.checkAndRecover()).missing, 1, reason: '$table $change');
+      expect(await db.getSetting('generated_preview_v1:$preview'), original);
+      await sql.update(table, {for (final key in change.keys) key: old[key]},
+          where: 'id=?', whereArgs: [id]);
+    }
+    await refused('messages', 'msg-camera', {'role': 'assistant'});
+    await refused('message_attachments', 'photo-camera', {'source': 'file'});
+    await refused('message_attachments', 'photo-camera', {'kind': 'video'});
+    await refused('message_attachments', 'photo-camera', {'width': 512});
+    await refused('message_attachments', 'photo-camera', {'mime_type': 'image/jpeg'});
+    await refused('message_attachments', 'photo-camera', {'byte_size': 1});
+    await refused('companion_album_candidates', preview, {'source_id': 'unrelated'});
+    await refused('companion_album_candidates', preview, {'original_byte_size': 1});
+    expect(calls, isNot(contains('copyTo')));
+
+    // A new owner may have appeared while Android was reading the file.
+    beforeCopy = () async {
+      await db.setSetting('creative_media_v1:work:$preview', preview);
+    };
+    expect((await library.checkAndRecover()).missing, 1);
+    expect(calls, contains('copyTo'));
+    expect(await db.getSetting('generated_preview_v1:$preview'), original);
+    expect(await db.mediaBlobById(original), isNull);
+    expect((await sql.query('companion_album_candidates')).single['blob_id'], preview);
+    expect((await sql.query('message_attachments')).map((r) => r['blob_id']), [preview, preview]);
+  });
 
   test('manual recovery is read-only when publishing is off and updates all references', () async {
     final preview = await previewOnly();

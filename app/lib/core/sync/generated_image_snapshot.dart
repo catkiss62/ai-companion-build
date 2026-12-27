@@ -9,6 +9,7 @@ import '../database/cedar_media_schema.dart';
 import '../illustration/illustration_job.dart';
 import '../models/companion_album.dart';
 import '../models/room_background_config.dart';
+import '../storage/collected_chat_image.dart';
 import '../storage/generated_image_library.dart';
 import '../storage/media_blob_storage.dart';
 import 'snapshot_space_guard.dart';
@@ -44,8 +45,10 @@ class GeneratedImageSnapshot {
 
   // If any owner requires the exact bytes, keep the entire blob in the ZIP.
   // Never decide from an editable album category, a caption, or the filename.
-  static Set<String> _eligible(Map tables) {
+  static Set<String> _eligible(Map tables, {Set<String>? chatIds, Set<String>? albumIds}) {
     final selected = <String>{}, protected = <String>{};
+    final chatAlbums = <String, Map>{};
+    final chatRefs = <String, List<Map>>{};
     final blobs = {for (final row in _rows(tables, 'media_blobs')) row['id']: row};
     bool matches(Map row, String id) {
       final blob = blobs[id];
@@ -57,6 +60,11 @@ class GeneratedImageSnapshot {
       if (a['lifecycle_state'] != 'saved' && a['lifecycle_state'] != 'soft_deleted') continue;
       final id = a['blob_id'];
       if (id is! String || id.isEmpty) continue;
+      if (a['lifecycle_state'] == 'saved' && a['original_status'] == 'stored' &&
+          a['original_content_sha256'] == id && blobs[id]?['original_sha256'] == id &&
+          a['original_path'] == 'media/${blobs[id]?['original_path']}') {
+        albumIds?.add(id);
+      }
       final generated = a['source_kind'] == 'generated_illustration' && a['nsfw'] != 1;
       final collected = companionAlbumLibrarySources.contains(a['source_kind']) &&
           a['nsfw'] == 0 && a['original_status'] == 'stored' &&
@@ -64,6 +72,9 @@ class GeneratedImageSnapshot {
           a['content_sha256'] == blobs[id]?['thumbnail_sha256'];
       if (a['lifecycle_state'] == 'saved' && (generated || collected) && matches(a, id)) {
         selected.add(id);
+        if (chatIds != null && collected && a['source_kind'] == 'user_message') {
+          chatAlbums[id] = a;
+        }
       } else {
         protected.add(id);
       }
@@ -71,12 +82,33 @@ class GeneratedImageSnapshot {
     for (final a in _rows(tables, 'message_attachments')) {
       final id = a['blob_id'];
       if (id is! String || id.isEmpty) continue;
+      if (chatAlbums.containsKey(id)) (chatRefs[id] ??= <Map>[]).add(a);
       if (!matches(a, id)) {
         protected.add(id);
       } else if (const {'assistant_illustration:chat', 'assistant_illustration:proactive'}.contains(a['source'])) {
         selected.add(id);
-      } else if (a['source'] != 'assistant_illustration:album') {
+      } else if (a['source'] != 'assistant_illustration:album' &&
+          !(chatAlbums.containsKey(id) && isChatPhotoSource(a['source']))) {
         protected.add(id);
+      }
+    }
+    if (chatIds != null && chatRefs.isNotEmpty) {
+      // Scan the message table once, without indexing an entire chat history.
+      final referenced = {for (final refs in chatRefs.values) for (final a in refs) a['message_id']};
+      final users = <Object?>{
+        for (final r in _rows(tables, 'messages'))
+          if (r['role'] == 'user' && referenced.contains(r['id'])) r['id'],
+      };
+      for (final entry in chatRefs.entries) {
+        final id = entry.key;
+        // Preserve the pre-existing rules for assistant-only illustrations.
+        if (!entry.value.any((a) => isChatPhotoSource(a['source']))) continue;
+        if (canShareChatPreview(blob: blobs[id]!, album: chatAlbums[id]!,
+            attachments: entry.value, userMessageIds: users)) {
+          chatIds.add(id);
+        } else {
+          protected.add(id);
+        }
       }
     }
     for (final r in _rows(tables, CedarMediaSchema.table)) {
@@ -88,8 +120,13 @@ class GeneratedImageSnapshot {
       if (key.startsWith(IllustrationJob.diaryMediaPrefix)) selected.add(id);
       if (key == RoomBackgroundConfig.blobKey || key.startsWith('room_art_media:') ||
           key.startsWith(CreativeIllustration.ownerPrefix)) protected.add(id);
-      if (key.startsWith(marker)) protected.add(key.substring(marker.length));
+      if (key.startsWith(marker)) {
+        final preview = key.substring(marker.length);
+        protected.add(preview);
+        albumIds?.remove(preview);
+      }
     }
+    chatIds?.removeAll(protected);
     return selected..removeAll(protected);
   }
 
@@ -136,6 +173,12 @@ class GeneratedImageSnapshot {
 
   Set<String>? _candidates;
   final _verified = <String>{};
+  final _chatIds = <String>{};
+  final _albumIds = <String>{};
+  int get albumOriginalCount => _albumIds.length;
+  int get fixedAlbumImageCount => _albumIds.where((id) => !(_candidates?.contains(id) ?? false)).length;
+  int _chatPreviewCount = 0;
+  int get chatPreviewCount => _chatPreviewCount;
   int get eligibleCount => _candidates?.length ?? 0;
   int get verifiedCount => _verified.length;
 
@@ -143,7 +186,10 @@ class GeneratedImageSnapshot {
   // results, including successful ones, between two saves.
   Future<void> verifyLibrary(Map tables) async {
     _verified.clear();
-    final candidates = _eligible(tables);
+    _chatIds.clear();
+    _albumIds.clear();
+    _chatPreviewCount = 0;
+    final candidates = _eligible(tables, chatIds: _chatIds, albumIds: _albumIds);
     _candidates = candidates;
     if (candidates.isEmpty) return;
     try {
@@ -223,6 +269,7 @@ class GeneratedImageSnapshot {
       };
     }
     if (index.isNotEmpty) {
+      _chatPreviewCount = replacements.keys.where(_chatIds.contains).length;
       backup[indexKey] = index;
       _replace(tables, replacements);
     }
@@ -245,7 +292,9 @@ class GeneratedImageSnapshot {
     final changes = <String, Map<String, Object?>>{};
     for (final b in _rows(tables, 'media_blobs')) {
       final id = b['id'], mime = b['mime_type'];
-      if (id is! String || !candidates.contains(id) || !_sha.hasMatch(id) ||
+      // Keep existing thumbnails for full saves and uncompacted shared chat
+      // images. Earlier readers cannot rebuild this type of shared thumbnail.
+      if (id is! String || !candidates.contains(id) || _chatIds.contains(id) || !_sha.hasMatch(id) ||
           (used.contains(id) && b['thumbnail_sha256'] != id) ||
           !_extensions.containsKey(mime) ||
           b['original_path'] != 'originals/$id.${_extensions[mime]}' ||
@@ -371,7 +420,7 @@ class GeneratedImageSnapshot {
     final blobs = {for (final row in _rows(tables, 'media_blobs')) row['id']: row};
     // A previous export can be read after reinstall or after opting out.
     // Restore does not publish files or change this device's preferences.
-    final eligible = _eligible(tables);
+    final eligible = _eligible(tables, chatIds: <String>{});
     final occupied = <Object?>{
       ...blobs.keys,
       for (final row in blobs.values) row['thumbnail_sha256'],

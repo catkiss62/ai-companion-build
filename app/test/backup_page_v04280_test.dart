@@ -47,7 +47,8 @@ void main() {
 }
 
 void _mediaResults() {
-  SnapshotMetadata sample({required bool light, int missing = 0}) {
+  SnapshotMetadata sample({required bool light, int missing = 0,
+    int album = 0, int fixed = 0, int shared = 0}) {
     return SnapshotMetadata(
       snapshotId: 'test',
       lineageId: 'test',
@@ -62,6 +63,9 @@ void _mediaResults() {
       archiveKind: SnapshotArchiveKind.backup,
       lightweight: light,
       imageCount: 3,
+      albumOriginalCount: album,
+      fixedAlbumImageCount: fixed,
+      chatPreviewCount: shared,
       libraryImageCount: 2,
       includedImageCount: light ? 1 : 3,
       externalImageCount: light ? 2 : 0,
@@ -71,6 +75,20 @@ void _mediaResults() {
       bundledSongCount: light ? 0 : 4 - missing,
     );
   }
+
+  test('R26.5.2 separates album totals, protected originals and shared chat previews', () {
+    final light = backupMediaSummary(sample(light: true, album: 4, fixed: 1, shared: 1));
+    expect(light.details, contains('相册原图共 4 张，其中 1 张固定保留原图'));
+    expect(light.details, contains('图片库已核实 2/3 张'));
+    expect(light.details, contains('共 2 张原图随包保存'));
+    expect(light.details, contains('2 张图随包保存预览'));
+    expect(light.details, contains('其中 1 张与聊天记录共用'));
+    expect(light.details, isNot(contains('相册外')));
+    final full = backupMediaSummary(sample(light: false, album: 3, fixed: 1));
+    expect(full.details, contains('另有 1 张相册外图片参与核对'));
+    expect(full.details, contains('共 4 张原图随包保存'));
+    expect(full.details, isNot(contains('与聊天记录共用')));
+  });
 
   test('light export distinguishes original fallbacks from unverified audio', () {
     final report = backupMediaSummary(sample(light: true, missing: 1));

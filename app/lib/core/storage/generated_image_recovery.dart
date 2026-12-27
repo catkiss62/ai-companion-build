@@ -142,8 +142,10 @@ class _PreviewRecovery {
     final path = 'media/originals/$id.png';
     bool matches(Map row) => row['original_path'] == path && row['thumbnail_path'] == path;
     var bound = false;
+    Map? chatAlbum;
     for (final row in await txn.query('companion_album_candidates',
-        columns: ['original_path', 'thumbnail_path', 'source_kind', 'lifecycle_state',
+        columns: ['blob_id', 'source_id', 'original_mime_type', 'original_byte_size',
+          'width', 'height', 'original_path', 'thumbnail_path', 'source_kind', 'lifecycle_state',
           'nsfw', 'original_status', 'original_content_sha256', 'content_sha256'],
         where: "blob_id=? AND lifecycle_state IN ('saved','soft_deleted')", whereArgs: [id])) {
       if (!matches(row) || row['lifecycle_state'] != 'saved' || row['nsfw'] != 0) return false;
@@ -151,11 +153,24 @@ class _PreviewRecovery {
           !(companionAlbumLibrarySources.contains(row['source_kind']) &&
             row['original_status'] == 'stored' && row['original_content_sha256'] == id &&
             row['content_sha256'] == id)) return false;
+      if (row['source_kind'] == 'user_message') chatAlbum = row;
       bound = true;
     }
-    for (final row in await txn.query('message_attachments',
-        columns: ['original_path', 'thumbnail_path', 'source'],
-        where: 'blob_id=?', whereArgs: [id])) {
+    final attachments = await txn.rawQuery('''
+      SELECT a.id, a.message_id, a.blob_id, a.kind, a.source, a.mime_type,
+             a.width, a.height, a.byte_size, a.original_path, a.thumbnail_path,
+             m.role AS owner_role
+      FROM message_attachments a LEFT JOIN messages m ON m.id=a.message_id
+      WHERE a.blob_id=?
+    ''', [id]);
+    if (chatAlbum != null && attachments.any((a) => isChatPhotoSource(a['source']))) {
+      final blobs = await txn.query('media_blobs', where: 'id=?', whereArgs: [id]);
+      return blobs.length == 1 && canShareChatPreview(
+        blob: blobs.single, album: chatAlbum, attachments: attachments,
+        userMessageIds: {for (final a in attachments) if (a['owner_role'] == 'user') a['message_id']},
+      );
+    }
+    for (final row in attachments) {
       if (!matches(row)) return false;
       if (row['source'] == 'assistant_illustration:album') continue;
       if (!const {'assistant_illustration:chat', 'assistant_illustration:proactive'}

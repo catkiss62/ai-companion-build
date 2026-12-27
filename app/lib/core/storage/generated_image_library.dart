@@ -16,6 +16,7 @@ import '../illustration/illustration_job.dart';
 import '../models/companion_album.dart';
 import '../models/media_blob.dart';
 import '../models/room_background_config.dart';
+import 'collected_chat_image.dart';
 import 'companion_album_storage.dart';
 import 'media_blob_storage.dart';
 import 'shared_media_lock.dart';

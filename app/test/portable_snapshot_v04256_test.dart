@@ -838,12 +838,149 @@ void main() {
     await expectOriginal();
   });
 
-  test('a verified collection shared by a user message keeps its original in the ZIP', () async {
+  test('an unrelated file attachment still pins a collection original in the ZIP', () async {
     final (_, ref) = await generated(collectionSource: 'user_message', mixed: true);
     final bundle = await service.exportBackupBundle(lightweight: true);
     expect(bundle.metadata.externalImageCount, 0);
     expect((await decode(bundle.filePath)).findFile(ref.originalPath), isNotNull);
   });
+
+  Future<(_LocalImages, MessageAttachment)> collectedChat({
+    String secondRole = 'user', String secondSource = 'camera',
+  }) async {
+    final (images, ref) = await generated(collectionSource: 'user_message', width: 1280);
+    await db.setSetting('transfer_lock', '0');
+    final storage = service.attachmentStorage;
+    final file = await storage.fileFor(ref.originalPath);
+    Future<MessageAttachment> attach(String id, String role, String source) async {
+      final row = (await storage.referenceSharedImage(
+        file, messageId: id, source: source, database: db,
+      )).copyWith(visionStatus: MessageAttachment.visionCompletedStatus, visionSummary: '条纹');
+      await db.insertMessageWithAttachments(
+        ChatMessage(id: id, role: role, content: '图片 $id', createdAt: DateTime.now()), [row],
+      );
+      return row;
+    }
+    final first = await attach('first', 'user', 'gallery');
+    await attach('second', secondRole, secondSource);
+    // The album points to the specific attachment the user saved, not its message.
+    await (await db.database).update('companion_album_candidates', {'source_id': first.id},
+        where: 'id=?', whereArgs: ['album-g']);
+    await db.setSetting('transfer_lock', '1');
+    return (images, first);
+  }
+
+  Future<void> checkChatOwners(MessageAttachment first, String id) async {
+    final album = (await db.companionAlbumItems()).single;
+    final rows = await db.allMessageAttachments();
+    final blob = (await db.mediaBlobById(id))!;
+    expect(album.sourceId, first.id);
+    expect(album.blobId, id);
+    expect(album.originalContentSha256, id);
+    expect(blob.messageRefCount, 2);
+    expect(blob.albumRefCount, 1);
+    expect({for (final r in rows) r.messageId: r.source}, {'first': 'gallery', 'second': 'camera'});
+    for (final row in rows) {
+      expect(row.blobId, id);
+      expect(row.originalPath, album.originalPath);
+      expect(row.thumbnailPath, album.thumbnailPath);
+      expect(row.byteSize, blob.byteSize);
+      expect(row.visionSummary, '条纹');
+    }
+    final file = await service.attachmentStorage.fileFor(album.originalPath);
+    expect(sha256.convert(await file.readAsBytes()).toString(), id);
+  }
+
+  test('R26.5.2 shared gallery and camera originals require a verified light export', () async {
+    final (images, first) = await collectedChat();
+    for (final light in [false, true]) {
+      images.verified = !light;
+      final saved = await service.exportBackupBundle(lightweight: light);
+      expect(saved.metadata.albumOriginalCount, 1);
+      expect(saved.metadata.fixedAlbumImageCount, 0);
+      expect(saved.metadata.chatPreviewCount, 0);
+      expect(saved.metadata.externalImageCount, 0);
+      final zip = await decode(saved.filePath);
+      expect(zip.findFile(first.originalPath), isNotNull);
+      expect(zip.findFile(first.thumbnailPath), isNotNull);
+    }
+    images.verified = true;
+    final saved = await service.exportBackupBundle(lightweight: true);
+    expect(saved.metadata.albumOriginalCount, 1);
+    expect(saved.metadata.fixedAlbumImageCount, 0);
+    expect(saved.metadata.chatPreviewCount, 1);
+    expect(saved.metadata.externalImageCount, 1);
+    final zip = await decode(saved.filePath);
+    expect(zip.findFile(first.originalPath), isNull);
+    expect(zip.findFile(first.thumbnailPath), isNull);
+    final state = object(zip, 'state.json');
+    final tables = state['tables'] as Map;
+    final preview = (state[GeneratedImageSnapshot.indexKey] as Map).keys.single;
+    final attachments = tables['message_attachments'] as List;
+    expect(attachments, hasLength(2));
+    for (final row in attachments) {
+      expect(row['blob_id'], preview);
+    }
+    final album = (tables['companion_album_candidates'] as List).single as Map;
+    expect(album['blob_id'], preview);
+    final message = (tables['messages'] as List).singleWhere((r) => r['id'] == 'second') as Map;
+    final extra = attachments.singleWhere((r) => r['message_id'] == 'second') as Map;
+    void reject(Map row, String key, Object replacement) {
+      final previous = row[key];
+      row[key] = replacement;
+      expect(() => GeneratedImageSnapshot.validate(state), throwsFormatException, reason: key);
+      row[key] = previous;
+    }
+    reject(album, 'source_id', 'unknown-attachment');
+    reject(album, 'source_kind', 'public_web');
+    reject(message, 'role', 'assistant');
+    reject(extra, 'source', 'file');
+    reject(extra, 'byte_size', -1);
+    reject(extra, 'thumbnail_path', 'media/thumbnails/unrelated.png');
+    expect(GeneratedImageSnapshot.validate(state), hasLength(1));
+    final file = await service.attachmentStorage.fileFor(first.originalPath);
+    expect(await file.readAsBytes(), images.bytes);
+    await file.delete();
+    final result = await service.restoreBackupBundle(saved.filePath);
+    expect(result!.metadata.previewOnlyCount, 0);
+    expect(images.reads, 1);
+    await checkChatOwners(first, first.blobId);
+    await db.setSetting('transfer_lock', '1');
+    expect((await service.exportBackupBundle(lightweight: true)).metadata.externalImageCount, 1);
+  });
+
+  test('R26.5.2 missing library leaves a shared preview and late repair updates both chats', () async {
+    final (images, first) = await collectedChat();
+    final saved = await service.exportBackupBundle(lightweight: true);
+    final state = object(await decode(saved.filePath), 'state.json');
+    final preview = (state[GeneratedImageSnapshot.indexKey] as Map).keys.single as String;
+    final original = images.bytes!;
+    await (await service.attachmentStorage.fileFor(first.originalPath)).delete();
+    images.libraryOn = false;
+    images.bytes = null;
+    final result = await service.restoreBackupBundle(saved.filePath,
+        confirmRestore: (metadata) async => metadata.previewOnlyCount == 1);
+    expect(result?.imported, isTrue);
+    await checkChatOwners(first, preview);
+    expect(await db.getSetting('generated_preview_v1:$preview'), first.blobId);
+    images.bytes = original;
+    expect(await images.checkAndRecover(), (copies: null, found: 1, missing: 0));
+    await checkChatOwners(first, first.blobId);
+    expect(await db.getSetting('generated_preview_v1:$preview'), isNull);
+    expect(await images.checkAndRecover(), (copies: null, found: 0, missing: 0));
+  });
+
+  for (final (role, source) in [('assistant', 'camera'), ('user', 'file')]) {
+    test('R26.5.2 an extra $role/$source owner protects the shared original', () async {
+      final (_, first) = await collectedChat(secondRole: role, secondSource: source);
+      final saved = await service.exportBackupBundle(lightweight: true);
+      expect(saved.metadata.albumOriginalCount, 1);
+      expect(saved.metadata.fixedAlbumImageCount, 1);
+      expect(saved.metadata.chatPreviewCount, 0);
+      expect(saved.metadata.externalImageCount, 0);
+      expect((await decode(saved.filePath)).findFile(first.originalPath), isNotNull);
+    });
+  }
 
   test('light album restores after opt-out and rejects unrelated or invalid album owners', () async {
     final (images, ref) = await generated(collectionSource: 'user_requested_web');
