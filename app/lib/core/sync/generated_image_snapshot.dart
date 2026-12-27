@@ -241,11 +241,13 @@ class GeneratedImageSnapshot {
     if (candidates == null || candidates.isEmpty) return;
     final used = {for (final a in _rows(tables, 'companion_album_candidates'))
       a['content_sha256']};
+    final rebuild = <String>[];
     final changes = <String, Map<String, Object?>>{};
     for (final b in _rows(tables, 'media_blobs')) {
       final id = b['id'], mime = b['mime_type'];
       if (id is! String || !candidates.contains(id) || !_sha.hasMatch(id) ||
-          used.contains(id) || !_extensions.containsKey(mime) ||
+          (used.contains(id) && b['thumbnail_sha256'] != id) ||
+          !_extensions.containsKey(mime) ||
           b['original_path'] != 'originals/$id.${_extensions[mime]}' ||
           b['original_sha256'] != id || !_validSize(b['width'], b['height']) ||
           b['byte_size'] is! int || (b['byte_size'] as int) > _limit ||
@@ -255,13 +257,16 @@ class GeneratedImageSnapshot {
           await MediaBlobStorage.contentSha256(old) != b['thumbnail_sha256']) {
         throw const FormatException('图片预览校验失败，请先检查原存档');
       }
+      // Two paths can hold identical PNG bytes. Aliasing those preserves the
+      // album digest and the exact preview, with no decode during recovery.
+      if (id != b['thumbnail_sha256']) rebuild.add(id);
       changes[id] = {...Map<String, Object?>.from(b),
         'thumbnail_path': b['original_path'], 'thumbnail_sha256': id,
         'thumbnail_byte_size': 0};
     }
     if (changes.isEmpty) return;
     _replace(tables, changes);
-    backup[thumbnailKey] = changes.keys.toList();
+    if (rebuild.isNotEmpty) backup[thumbnailKey] = rebuild;
   }
 
   /// Rebuild one small PNG at a time in the isolated, validated import tree.

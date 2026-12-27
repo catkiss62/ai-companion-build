@@ -8,9 +8,9 @@ import '../../core/sync/snapshot_service.dart';
   final uncheckedSongs = data.songCount - data.librarySongCount;
   final details = <String>[
     if (data.imageCount > 0)
-      '图片库已核实 ${data.libraryImageCount}/${data.imageCount} 张'
+      '本次可精简的图片中，图片库已核实 ${data.libraryImageCount}/${data.imageCount} 张'
           '${uncheckedImages > 0 ? '，未核实 $uncheckedImages 张' : ''}。'
-          '其中 ${data.includedImageCount} 张原图随包保存。',
+          '这组图片有 ${data.includedImageCount} 张原图随包保存。',
     if (data.externalImageCount > 0)
       '${data.externalImageCount} 张图随包保存预览，恢复原图需保留对应的图片库。',
     if (data.songCount > 0)

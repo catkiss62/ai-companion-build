@@ -205,16 +205,16 @@ class _LocalImages extends GeneratedImageLibrary {
   }
 }
 
-Future<Uint8List> _stripedPicture() async {
+Future<Uint8List> _stripedPicture({int width = 512}) async {
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder);
   final paint = ui.Paint();
   for (var y = 0; y < 512; y++) {
     paint.color = ui.Color(0xff000000 | ((y * 679117) & 0xffffff));
-    canvas.drawRect(ui.Rect.fromLTWH(0, y.toDouble(), 512, 1), paint);
+    canvas.drawRect(ui.Rect.fromLTWH(0, y.toDouble(), width.toDouble(), 1), paint);
   }
   final picture = recorder.endRecording();
-  final image = await picture.toImage(512, 512);
+  final image = await picture.toImage(width, 512);
   try {
     final data = await image.toByteData(format: ui.ImageByteFormat.png);
     return data!.buffer.asUint8List();
@@ -444,12 +444,13 @@ void main() {
   Future<(_LocalImages, MessageAttachment)> generated({
     bool mixed = false,
     String? collectionSource,
+    int width = 512,
   }) async {
     await db.setSetting('transfer_lock', '0');
     final images = _LocalImages(db);
     service = SnapshotService(db, portableStorage: portable, imageLibrary: images);
     final storage = service.attachmentStorage;
-    final bytes = await _stripedPicture();
+    final bytes = await _stripedPicture(width: width);
     images.bytes = bytes;
     final draft = await storage.prepareImageBytes(
       bytes: bytes,
@@ -528,6 +529,25 @@ void main() {
     }
     return take;
   }
+
+  test('R26.5 full restore reconstructs a distinct preview for a large original', () async {
+    final (images, ref) = await generated(width: 1280);
+    final blob = (await db.mediaBlobById(ref.blobId))!;
+    expect(blob.thumbnailSha256, isNot(blob.id));
+    final bundle = await service.exportBackupBundle();
+    final archive = await decode(bundle.filePath);
+    expect(archive.findFile(ref.originalPath), isNotNull);
+    expect(archive.findFile(ref.thumbnailPath), isNull);
+    expect((await service.restoreBackupBundle(bundle.filePath))?.imported, true);
+    final item = (await db.companionAlbumItems()).single;
+    expect(item.originalPath, ref.originalPath);
+    expect(item.thumbnailPath, isNot(item.originalPath));
+    expect((await db.allMessageAttachments()).single.thumbnailPath, item.thumbnailPath);
+    final storage = service.attachmentStorage;
+    final original = await storage.fileFor(item.originalPath);
+    expect(await original.readAsBytes(), images.bytes);
+    expect(await (await storage.fileFor(item.thumbnailPath)).length(), lessThan(await original.length()));
+  });
 
   test('R26.5 offline full restore on a new device includes originals and deduplicated WAVs', () async {
     final (images, ref) = await generated();

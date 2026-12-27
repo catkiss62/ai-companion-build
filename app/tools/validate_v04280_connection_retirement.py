@@ -309,7 +309,7 @@ PROTECTED['lib/core/database/manual_transfer.dart'] = '1db72d439a00cf256dd98b16a
 # under the +625 single device switch, with binding checks and verified copies.
 # Other owners keep the original. Imports require no publish permission.
 # v7, schema 67 and device takeover are unchanged. See portable_snapshot_v04256.
-PROTECTED['lib/core/sync/generated_image_snapshot.dart'] = '69ae9e8e6d575ffd537269abab1cae8e682ecfa660161fe436d694ec3eb47af7'
+PROTECTED['lib/core/sync/generated_image_snapshot.dart'] = '4ab7052128371158fea79d2960c687bc8e27be7c31bfe1969af92f04e1167b1d'
 # R26.5 reviewed: regular v9 bundles only, checked WAVs, per-take rollback.
 # No takeover/authority changes. Older v7/v8 readers and restore journals
 # retain their existing paths. Pin the new staging code as well.

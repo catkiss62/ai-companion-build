@@ -74,7 +74,7 @@ void _mediaResults() {
 
   test('light export distinguishes original fallbacks from unverified audio', () {
     final report = backupMediaSummary(sample(light: true, missing: 1));
-    expect(report.details, contains('图片库已核实 2/3 张'));
+    expect(report.details, contains('本次可精简的图片中，图片库已核实 2/3 张'));
     expect(report.details, contains('1 张原图随包保存'));
     expect(report.details, contains('2 张图随包保存预览'));
     expect(report.details, contains('歌曲库已核实 3/4 首'));
@@ -531,32 +531,37 @@ void _backupPageTests() {
 
   testWidgets('two export sizes share one restore and one local library menu',
       (tester) async {
-    await tester.binding.setSurfaceSize(const Size(340, 760));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.runAsync(() async {
-      await show(tester);
-      Rect button(String text) => tester.getRect(find.ancestor(
-        of: find.text(text),
-        matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
-      ));
-      final light = button('轻量备份');
-      final restore = button('恢复备份');
-      final full = button('保存完整存档');
-      expect(light.top, restore.top);
-      expect(full.top, greaterThan(light.bottom));
-      expect(full.left, light.left);
-      expect(full.right, restore.right);
-      expect(find.text('保存备份'), findsNothing);
-      expect(find.text('图片库与轻量备份'), findsNothing);
-      await tester.tap(find.text('图片库与歌曲库'));
-      await tester.pumpAndSettle();
-      expect(find.text('Download/小鲸鱼图片库/'), findsOneWidget);
-      expect(find.text('Download/小鲸鱼歌曲库/'), findsOneWidget);
-      expect(find.textContaining('云端'), findsNothing);
-      expect(calls, isNot(contains('savePlainBackup')));
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(340, 760);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    // Only the database-backed setup needs real IO. Keep the sheet animation,
+    // geometry and assertions on the widget tester's own clock.
+    await tester.runAsync(() => show(tester));
+    Rect button(String text) => tester.getRect(find.ancestor(
+      of: find.text(text),
+      matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
+    ));
+    final light = button('轻量备份');
+    final restore = button('恢复备份');
+    final full = button('保存完整存档');
+    expect(light.top, restore.top);
+    expect(full.top, greaterThan(light.bottom));
+    expect(full.left, light.left);
+    expect(full.right, restore.right);
+    expect(find.text('保存备份'), findsNothing);
+    expect(find.text('图片库与轻量备份'), findsNothing);
+    await tester.tap(find.text('图片库与歌曲库'));
+    await tester.pumpAndSettle();
+    expect(find.text('Download/小鲸鱼图片库/'), findsOneWidget);
+    expect(find.text('Download/小鲸鱼歌曲库/'), findsOneWidget);
+    expect(find.textContaining('云端'), findsNothing);
+    expect(calls, isNot(contains('savePlainBackup')));
+    expect(tester.takeException(), isNull);
+    await tester.tapAt(const Offset(8, 8));
+    await tester.pumpAndSettle();
+    expect(find.text('Download/小鲸鱼歌曲库/'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('backup entry retains file restore and never starts nearby', (tester) async {

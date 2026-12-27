@@ -72,17 +72,27 @@ void registerRecordingRecoveryCases() {
     {'key': key, 'value': jsonEncode(job.toMap())},
   ];
 
-  for (final legacy in [true, false]) {
-    test('R02 recording survives ZIP B to A to B without leaking into A, legacy=$legacy', () async {
+  for (final (legacy, light) in [
+    (true, true), (false, true), (true, false), (false, false),
+  ]) {
+    test('R02 recording survives ZIP B to A to B without leaking into A, legacy=$legacy, light=$light', () async {
       final backup = SnapshotService(db);
       await db.setSetting('transfer_lock', '1');
-      final a = await backup.exportBackupBundle();
+      final a = await backup.exportBackupBundle(lightweight: light);
+      final emptyArchive = ZipDecoder().decodeBytes(await File(a.filePath).readAsBytes());
+      expect(emptyArchive.files.where((e) => e.name.endsWith('.wav')), isEmpty);
       await wav.writeAsBytes(bytes, flush: true);
       if (!legacy) song = song.update(outputSha256: sha256.convert(bytes).toString());
       await db.setSetting(key, jsonEncode(song.toMap()));
-      final b = await backup.exportBackupBundle();
+      final b = await backup.exportBackupBundle(lightweight: light);
       final zip = ZipDecoder().decodeBytes(await File(b.filePath).readAsBytes());
-      expect(zip.files.where((e) => e.name.endsWith('.wav')), isEmpty);
+      final recordings = zip.files.where((e) => e.name.endsWith('.wav'));
+      if (light) {
+        expect(recordings, isEmpty);
+      } else {
+        expect(recordings.single.name, 'songs/${sha256.convert(bytes)}.wav');
+        expect(recordings.single.content, orderedEquals(bytes));
+      }
       final menu = QqSingingRequests(db, supportDirectory: () async => support);
       await backup.restoreBackupBundle(a.filePath);
       final earlier = await open();
