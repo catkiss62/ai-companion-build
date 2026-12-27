@@ -31,7 +31,12 @@ class SnapshotCacheJanitor {
   // best-effort scan can fail silently, never an actual backup read/write.
   static Stream<FileSystemEntity> _entries(Directory root) async* {
     try {
-      if (await root.exists()) yield* root.list(followLinks: false);
+      if (!await root.exists()) return;
+      // yield* forwards error events to the subscriber. Consume the stream
+      // here so that an asynchronous directory error reaches this catch.
+      await for (final entry in root.list(followLinks: false)) {
+        yield entry;
+      }
     } on FileSystemException {
       return;
     }
