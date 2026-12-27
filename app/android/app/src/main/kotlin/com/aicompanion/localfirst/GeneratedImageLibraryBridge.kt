@@ -53,6 +53,7 @@ internal class GeneratedImageLibraryBridge(
                     val uri = call.argument<String>("uri")
                     when (call.method) {
                         "ensure" -> ensure(path, hash, if (includeTitle) call.argument<String>("title") else null)
+                        "repair" -> repair(path, hash, uri)
                         "verify" -> verify(hash, uri)
                         "copyTo" -> copyTo(path, hash, uri)
                         "remove" -> remove(uri.orEmpty(), hash)

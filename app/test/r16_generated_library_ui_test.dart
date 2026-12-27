@@ -24,9 +24,11 @@ class _Library extends Fake implements GeneratedImageLibrary {
   }
 
   @override
-  Future<({int total, int saved, int failed})> sync({bool verify = false}) async {
+  Future<ImageLibrarySync> sync({bool verify = false}) async {
     if (verify) scans++;
-    return (total: 3, saved: 2, failed: 1);
+    return scans == 1
+        ? (total: 3, saved: 2, repaired: 1, failed: 1)
+        : (total: 3, saved: 3, repaired: 0, failed: 0);
   }
 
   @override
@@ -95,8 +97,13 @@ void main() {
     expect(find.textContaining('当前或更新版本恢复'), findsOneWidget);
     await tester.tap(find.text('核对并补存'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('去重后共 3 张'), findsOneWidget);
+    expect(find.textContaining('去重后共 3 张，已有 1 张，本次补存 1 张'), findsOneWidget);
+    expect(find.textContaining('有 1 张未核实'), findsOneWidget);
     expect(library.scans, 1);
+    await tester.tap(find.text('核对并补存'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已有 3 张，本次补存 0 张'), findsOneWidget);
+    expect(find.textContaining('未核实'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

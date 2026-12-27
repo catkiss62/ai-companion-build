@@ -73,15 +73,20 @@ internal class GeneratedImageLibrary(
         return prefs.edit().putString(TREE, tree.toString()).commit()
     }
 
-    private fun previousInstall(hash: String): List<Uri> {
+    private fun previousInstall(hash: String, strict: Boolean = false): List<Uri> {
         val tree = prefs.getString(TREE, null)?.let(Uri::parse) ?: return emptyList()
         if (!validTree(tree) || resolver.persistedUriPermissions.none { it.uri == tree && it.isReadPermission }) {
+            check(!strict) { "Library grant unavailable" }
             return emptyList()
         }
         val result = mutableListOf<Uri>()
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, treeId)
         val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-        resolver.query(children, cols, null, null, null)?.use {
+        val cursor = resolver.query(children, cols, null, null, null)
+        if (strict) checkNotNull(cursor) { "Unable to list library" }
+        cursor?.use {
+            if (strict) check(!it.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
+                !it.extras.containsKey(DocumentsContract.EXTRA_ERROR))
             while (it.moveToNext()) {
                 val name = it.getString(1) ?: continue
                 // Primary storage document IDs must be exact direct children.
@@ -113,10 +118,14 @@ internal class GeneratedImageLibrary(
         false
     }
 
-    private fun candidates(hash: String, preferred: String?): Sequence<Uri> = sequence {
+    private fun candidates(hash: String, preferred: String?, strict: Boolean = false): Sequence<Uri> = sequence {
         val own = owned(hash).map { it.uri }
         yieldAll(own.sortedByDescending { it.toString() == preferred })
-        yieldAll(previousInstall(hash))
+        // An old document URI without its tree grant cannot prove a deletion.
+        if (strict && preferred != null && Uri.parse(preferred).authority != collection.authority) {
+            check(prefs.contains(TREE))
+        }
+        yieldAll(previousInstall(hash, strict))
     }
 
     fun verify(hash: String, uri: String?): Boolean {
@@ -167,6 +176,30 @@ internal class GeneratedImageLibrary(
         val file = original(path, hash)
         val (ext, mime) = if (songs) "wav" to "audio/wav" else imageType(file)
         candidates(hash, null).firstOrNull { verified(it, hash) }?.let { return it.toString() }
+        return publish(file, hash, ext, mime, title)
+    }
+
+    /** An explicit repair may replace a missing backup, never an unreadable one.
+     * The preferred URI is only a hint for ordering independently located files. */
+    fun repair(path: String, hash: String, preferred: String?): Map<String, Any> {
+        require(!songs && SHA.matches(hash))
+        var unreadable = false
+        for (candidate in candidates(hash, preferred, strict = true)) {
+            val matches = try {
+                checkNotNull(resolver.openInputStream(candidate)).use { transfer(it, null, hash) }
+            } catch (_: Exception) {
+                unreadable = true
+                continue
+            }
+            if (matches) return mapOf("uri" to candidate.toString(), "created" to false)
+        }
+        check(!unreadable) { "Unable to verify library" }
+        val file = original(path, hash)
+        val (ext, mime) = imageType(file)
+        return mapOf("uri" to publish(file, hash, ext, mime, null), "created" to true)
+    }
+
+    private fun publish(file: File, hash: String, ext: String, mime: String, title: String?): String {
         // Never reuse a name that may now refer to an edited or manual copy.
         val suffix = UUID.randomUUID().toString().takeLast(12)
         val values = ContentValues().apply {

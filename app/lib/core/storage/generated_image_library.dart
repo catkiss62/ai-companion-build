@@ -17,6 +17,11 @@ import 'companion_album_storage.dart';
 import 'media_blob_storage.dart';
 import 'shared_media_lock.dart';
 
+/// The repaired count includes only copies created by the manual check.
+typedef ImageLibrarySync = ({int total, int saved, int repaired, int failed});
+
+enum _CopyResult { ready, repaired, failed }
+
 /// The public library is optional. Its index and permission to publish belong
 /// to this installation, never to an imported backup or its settings table.
 class GeneratedImageLibrary {
@@ -141,15 +146,15 @@ class GeneratedImageLibrary {
               AND b.id=b.original_sha256 AND c.original_path='media/' || b.original_path
           )))''';
 
-  Future<({int total, int saved, int failed})> sync({bool verify = false}) async {
+  Future<ImageLibrarySync> sync({bool verify = false}) async {
     final scope = await BrainWorkFence.value(await _db.database, _epoch);
     return _sync(verify, scope);
   }
 
-  Future<({int total, int saved, int failed})> _sync(bool verify, String scope) async {
+  Future<ImageLibrarySync> _sync(bool verify, String scope) async {
     final sql = await _db.database;
     if (!await enabled || !await _current(scope)) {
-      return (total: 0, saved: 0, failed: 0);
+      return (total: 0, saved: 0, repaired: 0, failed: 0);
     }
     final rows = await sql.rawQuery('''
       SELECT DISTINCT candidate.id, local.uri FROM ($_candidates) candidate
@@ -158,6 +163,7 @@ class GeneratedImageLibrary {
       ORDER BY candidate.id
     ''');
     var saved = 0;
+    var repaired = 0;
     for (final row in rows) {
       // Registered copies are never recreated automatically, even when
       // the owner moved, renamed or removed them in a file manager.
@@ -166,7 +172,9 @@ class GeneratedImageLibrary {
         continue;
       }
       try {
-        if (await _save(row['id'] as String, scope, verify)) saved++;
+        final outcome = await _save(row['id'] as String, scope, verify);
+        if (outcome != _CopyResult.failed) saved++;
+        if (outcome == _CopyResult.repaired) repaired++;
       } catch (_) {
         // One inaccessible image must not block the rest of the collection.
       }
@@ -174,36 +182,48 @@ class GeneratedImageLibrary {
       // Release the shared file lease between items, including during backfill.
       await Future<void>.delayed(Duration.zero);
     }
-    return (total: rows.length, saved: saved, failed: rows.length - saved);
+    return (total: rows.length, saved: saved, repaired: repaired, failed: rows.length - saved);
   }
 
   Future<bool> _current(String scope) async =>
       await _db.brainWorkAllowed() &&
       await BrainWorkFence.value(await _db.database, _epoch) == scope;
 
-  Future<bool> _save(String sha, String scope, bool verify) =>
+  Future<_CopyResult> _save(String sha, String scope, bool verify) =>
       SharedMediaLock.run(() async {
         if (!_hash.hasMatch(sha) || !await enabled || !await _current(scope)) {
-          return false;
+          return _CopyResult.failed;
         }
         final rows = await (await _db.database).rawQuery(
           'SELECT path FROM ($_candidates) WHERE id=? ORDER BY path LIMIT 1', [sha]);
-        if (rows.isEmpty) return false;
+        if (rows.isEmpty) return _CopyResult.failed;
         final existing = await _entry(sha);
-        if (existing != null) {
-          return existing.isNotEmpty && (!verify || await verifyCopy(sha));
-        }
+        // An explicit in-app deletion is protected even on manual scans.
+        if (existing == '') return _CopyResult.failed;
+        if (!verify && existing != null) return _CopyResult.ready;
         final relative = rows.single['path'] as String;
         final match = _originalPath.firstMatch(relative);
-        if (match == null || (match[1] != null && match[2] != sha)) return false;
+        if (match == null || (match[1] != null && match[2] != sha)) return _CopyResult.failed;
         final original = await CompanionAlbumStorage(blobStorage: _storage).fileFor(relative);
-        final uri = await _channel.invokeMethod<String>('ensure', {
+        final args = {
           'sha256': sha, 'path': original.path,
-        });
-        // ensure publishes only after an independent native SHA-256 read-back.
-        if (uri == null || Uri.tryParse(uri)?.scheme != 'content') return false;
-        await _remember(sha, uri);
-        return true;
+          if (existing != null) 'uri': existing,
+        };
+        final String? uri;
+        var result = _CopyResult.ready;
+        if (verify) {
+          // A failed read-only verify can also mean lost access. Let Android
+          // check and repair in one pass, without falling back on an error.
+          final checked = await _channel.invokeMapMethod<String, Object?>('repair', args);
+          if (checked == null || checked['created'] is! bool) return _CopyResult.failed;
+          uri = checked['uri'] as String?;
+          if (checked['created'] == true) result = _CopyResult.repaired;
+        } else {
+          uri = await _channel.invokeMethod<String>('ensure', args);
+        }
+        if (uri == null || Uri.tryParse(uri)?.scheme != 'content') return _CopyResult.failed;
+        if (uri != existing) await _remember(sha, uri);
+        return result;
       }, db: _db);
 
   Future<bool> pickDirectory() async =>

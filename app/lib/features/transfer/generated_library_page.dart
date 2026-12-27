@@ -70,8 +70,9 @@ class _GeneratedLibraryPageState extends State<GeneratedLibraryPage> {
   Future<void> _verify() => _run(() async {
     final result = await widget.library.sync(verify: true);
     if (result.total == 0) return '目前没有可核对的图片。';
-    return '去重后共 ${result.total} 张，已核对 ${result.saved} 张。'
-        '${result.failed == 0 ? '' : '有 ${result.failed} 张未核实，备份会保留可用的原图。'}';
+    final existing = result.saved - result.repaired;
+    return '去重后共 ${result.total} 张，已有 $existing 张，本次补存 ${result.repaired} 张。'
+        '${result.failed == 0 ? '' : '有 ${result.failed} 张未核实，请检查原图、目录权限和剩余空间。'}';
   });
 
   Future<void> _authorize() => _run(() async {
@@ -108,6 +109,7 @@ class _GeneratedLibraryPageState extends State<GeneratedLibraryPage> {
               Semantics(liveRegion: true, child: Text(_status)),
             if (_enabled == null && _status.isNotEmpty)
               TextButton(onPressed: _load, child: const Text('重试')),
+            const Text('手动核对会从 App 补回缺失的原图，保留你在图片库里修改过的文件。'),
             OutlinedButton(
               onPressed: ready ? _verify : null,
               child: const Text('核对并补存'),

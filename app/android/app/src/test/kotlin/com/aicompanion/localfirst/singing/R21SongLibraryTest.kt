@@ -48,6 +48,7 @@ class R21SongLibraryTest {
     class Downloads : ContentProvider() {
         data class Row(val values: ContentValues, val file: File)
         val rows = mutableMapOf<Uri, Row>()
+        var denyRead: Uri? = null
         private var id = 1L
         override fun onCreate() = true
         override fun getType(uri: Uri): String? = null
@@ -74,6 +75,7 @@ class R21SongLibraryTest {
         }
 
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            if (mode == "r" && uri == denyRead) throw SecurityException("Read permission revoked")
             val flags = if (mode == "r") ParcelFileDescriptor.MODE_READ_ONLY
                 else ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE
             return ParcelFileDescriptor.open(rows.getValue(uri).file, flags)
@@ -193,11 +195,16 @@ class R21SongLibraryTest {
         assertFalse(songs.allowRead(Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ADownload%2F小鲸鱼图片库")))
     }
 
-    @Test fun defaultImagePublisherKeepsItsOwnDirectoryAndDeletionAuthority() {
+    private fun imageOriginal(): File {
         val png = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0)
-        val hash = sha(png)
         val root = File(context.filesDir, "media_blobs/originals").apply { mkdirs() }
-        val original = File(root, "$hash.png").apply { writeBytes(png) }
+        return File(root, "${sha(png)}.png").apply { writeBytes(png) }
+    }
+
+    @Test fun defaultImagePublisherKeepsItsOwnDirectoryAndDeletionAuthority() {
+        val original = imageOriginal()
+        val png = original.readBytes()
+        val hash = sha(png)
         val uri = images.ensure(original.path, hash)
         assertTrue(images.verify(hash, uri))
         assertFalse(songs.copyTo(staging().path, hash, uri))
@@ -214,13 +221,49 @@ class R21SongLibraryTest {
         assertArrayEquals(png, original.readBytes())
     }
 
+    @Test fun manualImageRepairRestoresExternalDeletionAndPreservesEdits() {
+        val original = imageOriginal()
+        val hash = original.nameWithoutExtension
+        val old = images.ensure(original.path, hash)
+        assertTrue(store.rows.remove(Uri.parse(old))?.file?.delete() == true)
+        val restored = images.repair(original.path, hash, old)
+        val uri = restored.getValue("uri") as String
+        assertEquals(true, restored["created"])
+        assertNotEquals(old, uri)
+        assertArrayEquals(original.readBytes(), store.rows.values.single().file.readBytes())
+        val edited = store.rows.values.single().file
+        val custom = original.readBytes() + byteArrayOf(1)
+        edited.writeBytes(custom)
+        val replacement = images.repair(original.path, hash, uri)
+        val fresh = replacement.getValue("uri") as String
+        assertEquals(true, replacement["created"])
+        assertNotEquals(uri, fresh)
+        assertEquals(mapOf("uri" to fresh, "created" to false), images.repair(original.path, hash, uri))
+        assertEquals(2, store.rows.size)
+        assertTrue(images.remove(fresh, hash))
+        assertArrayEquals(custom, edited.readBytes())
+    }
+
+    @Test fun unreadableImageIsNotTreatedAsMissing() {
+        val original = imageOriginal()
+        val hash = original.nameWithoutExtension
+        val uri = images.ensure(original.path, hash)
+        store.denyRead = Uri.parse(uri)
+        assertThrows(IllegalStateException::class.java) { images.repair(original.path, hash, uri) }
+        assertEquals(1, store.rows.size)
+        store.denyRead = null
+        assertEquals(mapOf("uri" to uri, "created" to false), images.repair(original.path, hash, uri))
+    }
+
     @Test fun songBridgeHasNoDeleteOperationEvenOnTheForegroundEngine() {
         for (foreground in listOf(false, true)) {
             assertFalse(DownloadLibrary.SONGS.accepts("remove", foreground))
             assertFalse(DownloadLibrary.SONGS.accepts("verify", foreground))
+            assertFalse(DownloadLibrary.SONGS.accepts("repair", foreground))
             assertTrue(DownloadLibrary.SONGS.accepts("copyTo", foreground))
             assertTrue(DownloadLibrary.SONGS.accepts("ensure", foreground))
             assertEquals(foreground, DownloadLibrary.IMAGES.accepts("remove", foreground))
+            assertEquals(foreground, DownloadLibrary.IMAGES.accepts("repair", foreground))
             assertEquals(foreground, DownloadLibrary.IMAGES.accepts("copyTo", foreground))
             assertTrue(DownloadLibrary.IMAGES.accepts("verify", foreground))
         }

@@ -29,12 +29,14 @@ void main() {
   final calls = <String>[];
   final originals = <String, List<int>>{};
   final copies = <String, List<int>>{};
+  final repairedUris = <String, String>{};
   final fail = <String>{};
 
   setUp(() async {
     calls.clear();
     originals.clear();
     copies.clear();
+    repairedUris.clear();
     fail.clear();
     final old = PathProviderPlatform.instance;
     root = await Directory.systemTemp.createTemp('generated_library_');
@@ -54,6 +56,22 @@ void main() {
           if (fail.contains(id)) throw PlatformException(code: 'full');
           copies[id!] = await File(args!['path'] as String).readAsBytes();
           return 'content://media/external/downloads/$id';
+        case 'repair':
+          final sha = id!;
+          if (fail.contains(sha)) throw PlatformException(code: 'access_denied');
+          final prior = copies[sha];
+          if (prior != null && sha256.convert(prior).toString() == sha) {
+            return {
+              'uri': repairedUris[sha] ?? 'content://media/external/downloads/$sha',
+              'created': false,
+            };
+          }
+          final bytes = await File(args!['path'] as String).readAsBytes();
+          if (sha256.convert(bytes).toString() != sha) throw PlatformException(code: 'invalid');
+          copies[sha] = bytes;
+          final uri = 'content://media/external/downloads/$sha-${calls.length}';
+          repairedUris[sha] = uri;
+          return {'uri': uri, 'created': true};
         case 'verify':
           return copies[id] != null && sha256.convert(copies[id]!).toString() == id;
         case 'copyTo':
@@ -142,16 +160,17 @@ void main() {
     expect(copies.keys, unorderedEquals(expected.where((id) => !fail.contains(id))));
     fail.clear();
     await db.setSetting('illustration_diary_media:also', expected[3]);
-    expect(await library.sync(verify: true), (total: 5, saved: 5, failed: 0));
+    expect(await library.sync(verify: true), (total: 5, saved: 5, repaired: 1, failed: 0));
     expect(copies.keys, unorderedEquals(expected));
-    expect(calls.where((c) => c == 'ensure'), hasLength(6));
+    expect(calls.where((c) => c == 'ensure'), hasLength(5));
+    expect(calls.where((c) => c == 'repair'), hasLength(5));
     await library.setEnabled(false);
     expect((await library.sync()).total, 0);
     await library.resumeBackfill();
     expect(copies, hasLength(5));
     await library.setEnabled(true);
     await library.resumeBackfill();
-    expect(calls.where((c) => c == 'ensure'), hasLength(6));
+    expect(calls.where((c) => c == 'ensure'), hasLength(5));
   });
 
   test('a +624 installation with one enabled row also backfills older collections', () async {
@@ -182,7 +201,7 @@ void main() {
     await album(photo, source: 'public_web');
     await library.resumeBackfill();
     expect(copies, isEmpty);
-    expect(await library.sync(verify: true), (total: 2, saved: 2, failed: 0));
+    expect(await library.sync(verify: true), (total: 2, saved: 2, repaired: 2, failed: 0));
     expect(copies.keys, unorderedEquals([photo, drawing]));
   });
 
@@ -195,7 +214,9 @@ void main() {
     await sql.delete('media_blobs');
     await album(id, source: 'user_message', legacy: relative);
     await library.setEnabled(true);
-    expect((await library.sync(verify: true)).saved, 1);
+    await library.resumeBackfill();
+    copies.remove(id);
+    expect((await library.sync(verify: true)).repaired, 1);
     expect(copies[id], originals[id]);
     expect(await library.deleteIfUnreferenced(id), contains('仍在使用'));
     // Legacy chat attachments predate blob IDs. Their source ID survives
@@ -233,21 +254,73 @@ void main() {
     expect(await library.supported, isTrue);
     fail.add(chat);
     await library.setEnabled(true);
-    expect(await library.sync(), (total: 3, saved: 2, failed: 1));
+    expect(await library.sync(), (total: 3, saved: 2, repaired: 0, failed: 1));
     expect(copies.keys, unorderedEquals([drawing, diary]));
     fail.clear();
-    expect(await library.sync(), (total: 3, saved: 3, failed: 0));
+    expect(await library.sync(), (total: 3, saved: 3, repaired: 0, failed: 0));
     expect(copies.keys, unorderedEquals([chat, drawing, diary]));
     expect(calls.where((s) => s == 'ensure'), hasLength(4));
     copies.remove(chat);
-    expect((await library.sync(verify: true)).failed, 1);
+    await library.resumeBackfill();
     expect(await library.verifyCopy(chat), isFalse);
     expect(copies, isNot(contains(chat)));
+    expect(await library.sync(verify: true), (total: 3, saved: 3, repaired: 1, failed: 0));
+    expect(copies[chat], originals[chat]);
+    final entry = (await sql.query('device_generated_library_v1',
+        where: 'sha=?', whereArgs: [chat])).single;
+    expect(entry['uri'], repairedUris[chat]);
+    expect(await library.verifyCopy(chat), isTrue);
     expect(calls.where((s) => s == 'ensure'), hasLength(4));
     expect(await library.verifyCopy(drawing), isTrue);
     await library.setEnabled(false);
     expect(await library.verifyCopy(drawing), isFalse);
     expect(copies[drawing], originals[drawing]);
+  });
+
+  test('manual scans repair an emptied folder once and isolate unreadable files', () async {
+    final generated = await blob(40);
+    final collected = await blob(41);
+    final web = await blob(42);
+    await album(generated);
+    await message(generated);
+    await album(collected, source: 'user_message');
+    await album(web, source: 'public_web');
+    await library.setEnabled(true);
+    await library.resumeBackfill();
+    expect(copies, hasLength(3));
+    copies.clear();
+    calls.clear();
+    await library.resumeBackfill();
+    expect(calls, isEmpty);
+    fail.add(web);
+    expect(await library.sync(verify: true), (total: 3, saved: 2, repaired: 2, failed: 1));
+    expect(copies.keys, unorderedEquals([generated, collected]));
+    expect(calls, ['repair', 'repair', 'repair']);
+    fail.clear();
+    expect(await library.sync(verify: true), (total: 3, saved: 3, repaired: 1, failed: 0));
+    final firstUris = Map.of(repairedUris);
+    expect(await library.sync(verify: true), (total: 3, saved: 3, repaired: 0, failed: 0));
+    expect(repairedUris, firstUris);
+    expect(copies, originals);
+    copies[web] = [9, 9];
+    expect(await library.verifyCopy(web), isFalse);
+    expect((await library.sync(verify: true)).repaired, 1);
+    expect(copies[web], originals[web]);
+    expect(repairedUris[web], isNot(firstUris[web]));
+  });
+
+  test('a missing private original cannot be replaced by a preview', () async {
+    final id = await blob(43);
+    await album(id);
+    await library.setEnabled(true);
+    await library.resumeBackfill();
+    copies.clear();
+    await File('${root.path}/media_blobs/originals/$id.png').delete();
+    expect(await library.sync(verify: true), (total: 1, saved: 0, repaired: 0, failed: 1));
+    expect(copies, isEmpty);
+    await db.setSetting('generated_preview_v1:$id', 'only a preview');
+    expect((await library.sync(verify: true)).total, 0);
+    expect(copies, isEmpty);
   });
 
   test('read permission alone restores exact bytes, never clobbers files or publishes', () async {

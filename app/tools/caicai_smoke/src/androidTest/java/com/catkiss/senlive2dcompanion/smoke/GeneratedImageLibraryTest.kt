@@ -7,6 +7,7 @@ import android.provider.DocumentsContract
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
+import com.aicompanion.localfirst.DownloadLibrary
 import com.aicompanion.localfirst.GeneratedImageLibrary
 import java.io.File
 import java.security.MessageDigest
@@ -69,6 +70,54 @@ class GeneratedImageLibraryTest {
         }
     }
 
+    @Test fun manualRepairReplacesAnExternalDeletionOnlyOnce() {
+        val source = picture()
+        val hash = digest(source)
+        val uri = library().ensure(source.path, hash)
+        val resolver = ctx.contentResolver
+        try {
+            assertEquals(mapOf("uri" to uri, "created" to false), library().repair(source.path, hash, null))
+            // Retain the App's registration while deleting the public file.
+            assertEquals(1, resolver.delete(Uri.parse(uri), null, null))
+            assertFalse(library().verify(hash, uri))
+            val result = library().repair(source.path, hash, uri)
+            val replacement = result["uri"] as String
+            try {
+                assertEquals(true, result["created"])
+                assertTrue(library().verify(hash, replacement))
+                assertEquals(mapOf("uri" to replacement, "created" to false),
+                    library().repair(source.path, hash, uri))
+                assertTrue(library().remove(replacement, hash))
+                assertFalse(library().verify(hash, null))
+            } finally {
+                resolver.delete(Uri.parse(replacement), null, null)
+            }
+        } finally {
+            source.delete()
+            resolver.delete(Uri.parse(uri), null, null)
+        }
+    }
+
+    @Test fun repairRequiresForegroundAndNeverPublishesOnLostDirectoryAccess() {
+        assertTrue(DownloadLibrary.IMAGES.accepts("repair", true))
+        assertFalse(DownloadLibrary.IMAGES.accepts("repair", false))
+        assertFalse(DownloadLibrary.SONGS.accepts("repair", true))
+        val prefs = ctx.getSharedPreferences(DownloadLibrary.IMAGES.preferences, Context.MODE_PRIVATE)
+        val previous = prefs.getString("readOnlyTree", null)
+        val tree = DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents", "primary:Download/小鲸鱼图片库")
+        val source = picture()
+        val hash = digest(source)
+        try {
+            // A previously selected tree exists, but no read grant is held.
+            check(prefs.edit().putString("readOnlyTree", tree.toString()).commit())
+            assertTrue(runCatching { library().repair(source.path, hash, null) }.isFailure)
+            assertFalse(library().verify(hash, null))
+        } finally {
+            prefs.edit().putString("readOnlyTree", previous).commit()
+            source.delete()
+        }
+    }
+
     @Test fun editedPublicImageIsNeverDeletedOrImported() {
         val source = picture()
         val other = picture()
@@ -83,9 +132,14 @@ class GeneratedImageLibraryTest {
             assertFalse(library().copyTo(copy.path, hash, uri))
             assertFalse(copy.exists())
             assertFalse(library().remove(uri, hash))
-            val replacement = library().ensure(source.path, hash)
+            val result = library().repair(source.path, hash, uri)
+            val replacement = result["uri"] as String
             try {
+                assertEquals(true, result["created"])
                 assertTrue(uri != replacement)
+                assertEquals(replacement, library().ensure(source.path, hash))
+                assertEquals(mapOf("uri" to replacement, "created" to false),
+                    library().repair(source.path, hash, uri))
                 assertFalse(library().remove(uri, hash))
                 assertTrue(resolver.openInputStream(edited)!!.use { it.readBytes() }.contentEquals(other.readBytes()))
                 assertTrue(library().remove(replacement, hash))
@@ -128,6 +182,7 @@ class GeneratedImageLibraryTest {
         val hash = "a".repeat(64)
         val outside = File(ctx.cacheDir, "$hash.png")
         assertTrue(runCatching { library().ensure(outside.path, hash) }.isFailure)
+        assertTrue(runCatching { library().repair(outside.path, hash, null) }.isFailure)
         assertTrue(runCatching { library().copyTo(outside.path, hash, null) }.isFailure)
         assertTrue(runCatching { library().copyTo(temporary().path, "../$hash", null) }.isFailure)
         val authority = "com.android.externalstorage.documents"

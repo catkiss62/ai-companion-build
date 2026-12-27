@@ -20,7 +20,7 @@ internal enum class DownloadLibrary(
         "ensure" -> true
         "verify" -> this == IMAGES
         "copyTo" -> this == SONGS || foreground
-        "remove" -> this == IMAGES && foreground
+        "repair", "remove" -> this == IMAGES && foreground
         else -> false
     }
 }
