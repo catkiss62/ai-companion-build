@@ -101,14 +101,14 @@ void main() {
     });
   }
 
-  Future<void> message(String sha, {String role = 'assistant'}) async {
+  Future<void> message(String sha, {String role = 'assistant', bool legacy = false}) async {
     await sql.insert('messages', {'id': sha, 'role': role, 'content': '画图', 'created_at': 1});
     await sql.insert('message_attachments', {
-      'id': sha, 'message_id': sha, 'blob_id': sha,
-      'original_path': 'media/originals/$sha.png',
-      'thumbnail_path': 'media/originals/$sha.png',
+      'id': sha, 'message_id': sha, 'blob_id': legacy ? '' : sha,
+      'original_path': legacy ? 'originals/old.gif' : 'media/originals/$sha.png',
+      'thumbnail_path': legacy ? 'thumbnails/old.png' : 'media/originals/$sha.png',
       'kind': 'image', 'mime_type': 'image/png', 'byte_size': 4,
-      'width': 1, 'height': 1, 'source': 'assistant_illustration:chat', 'created_at': 1,
+      'width': 1, 'height': 1, 'source': legacy ? 'file' : 'assistant_illustration:chat', 'created_at': 1,
     });
   }
 
@@ -187,7 +187,13 @@ void main() {
     expect((await library.sync(verify: true)).saved, 1);
     expect(copies[id], originals[id]);
     expect(await library.deleteIfUnreferenced(id), contains('仍在使用'));
+    // Legacy chat attachments predate blob IDs. Their source ID survives
+    // removing the corresponding album entry.
+    await message(id, role: 'user', legacy: true);
     await db.deleteCompanionAlbumItem(id);
+    expect(await library.deleteIfUnreferenced(id), contains('仍在使用'));
+    expect(copies[id], originals[id]);
+    await sql.delete('message_attachments', where: 'id=?', whereArgs: [id]);
     expect(await library.deleteIfUnreferenced(id), contains('已同时删除'));
     await sql.update('companion_album_candidates', {'lifecycle_state': 'saved'});
     expect((await library.sync(verify: true)).total, 0);

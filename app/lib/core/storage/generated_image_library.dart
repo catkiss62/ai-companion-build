@@ -321,6 +321,10 @@ class GeneratedImageLibrary {
         if (!await _db.brainWorkAllowed()) return '本机状态已变化，图片库副本已保留。';
         final refs = await sql.rawQuery('''
           SELECT 1 WHERE EXISTS (SELECT 1 FROM message_attachments WHERE blob_id=?1)
+          OR EXISTS (SELECT 1 FROM companion_album_candidates c
+              JOIN message_attachments a ON a.id=c.source_id
+              WHERE c.source_kind='user_message' AND c.original_content_sha256=?1
+                AND a.blob_id='')
           OR EXISTS (SELECT 1 FROM companion_album_candidates
               WHERE (blob_id=?1 OR original_content_sha256=?1)
               AND lifecycle_state IN ('saved','soft_deleted'))
