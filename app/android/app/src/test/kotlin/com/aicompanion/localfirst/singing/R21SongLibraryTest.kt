@@ -15,6 +15,8 @@ import com.aicompanion.localfirst.GeneratedImageLibrary
 import com.aicompanion.localfirst.RetiredSongUpload
 import com.aicompanion.localfirst.SongLibraryFiles
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -49,7 +51,8 @@ class R21SongLibraryTest {
     class Downloads : ContentProvider() {
         data class Row(val values: ContentValues, val file: File)
         val rows = mutableMapOf<Uri, Row>()
-        var denyRead: Uri? = null
+        val readErrors = mutableMapOf<Uri, Exception>()
+        var failWrite = false
         private var id = 1L
         override fun onCreate() = true
         override fun getType(uri: Uri): String? = null
@@ -76,7 +79,14 @@ class R21SongLibraryTest {
         }
 
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-            if (mode == "r" && uri == denyRead) throw SecurityException("Read permission revoked")
+            if (mode != "r" && failWrite) throw IOException("Write interrupted")
+            if (mode == "r") {
+                readErrors[uri]?.let { throw it }
+                // Deleting bytes outside MediaStore may leave a queryable row.
+                if (!rows.getValue(uri).file.exists()) {
+                    throw FileNotFoundException("open failed: ENOENT (No such file or directory)")
+                }
+            }
             val flags = if (mode == "r") ParcelFileDescriptor.MODE_READ_ONLY
                 else ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE
             return ParcelFileDescriptor.open(rows.getValue(uri).file, flags)
@@ -248,15 +258,84 @@ class R21SongLibraryTest {
         assertArrayEquals(custom, edited.readBytes())
     }
 
+    @Test fun staleMediaStoreRowAfterExternalDeletionIsRepairedOnlyOnce() {
+        val original = imageOriginal()
+        val hash = original.nameWithoutExtension
+        val old = images.ensure(original.path, hash)
+        val missing = store.rows.getValue(Uri.parse(old)).file
+        assertTrue(missing.delete())
+        assertFalse(images.verify(hash, old))
+        val restored = images.repair(original.path, hash, old)
+        val fresh = restored.getValue("uri") as String
+        assertEquals(true, restored["created"])
+        assertNotEquals(old, fresh)
+        assertArrayEquals(original.readBytes(), store.rows.getValue(Uri.parse(fresh)).file.readBytes())
+        // Even a retry with pre-repair metadata must reuse the verified copy.
+        assertTrue(images.verify(hash, old))
+        for (preferred in listOf(old, fresh, null)) {
+            assertEquals(mapOf("uri" to fresh, "created" to false), images.repair(original.path, hash, preferred))
+        }
+        assertFalse(missing.exists())
+        assertEquals(1, store.rows.values.count { it.file.exists() })
+    }
+
     @Test fun unreadableImageIsNotTreatedAsMissing() {
         val original = imageOriginal()
         val hash = original.nameWithoutExtension
         val uri = images.ensure(original.path, hash)
-        store.denyRead = Uri.parse(uri)
-        assertThrows(IllegalStateException::class.java) { images.repair(original.path, hash, uri) }
-        assertEquals(1, store.rows.size)
-        store.denyRead = null
+        for ((error, code) in listOf(
+            SecurityException("Read permission revoked") to "image_library_access",
+            FileNotFoundException("open failed: EACCES (Permission denied)") to "image_library_access",
+            FileNotFoundException() to "image_library_unreadable",
+            IOException("Temporary provider failure") to "image_library_unreadable",
+        )) {
+            store.readErrors[Uri.parse(uri)] = error
+            val problem = assertThrows(GeneratedImageLibrary.RepairProblem::class.java) {
+                images.repair(original.path, hash, uri)
+            }
+            assertEquals(code, problem.code)
+            assertEquals(1, store.rows.size)
+        }
+        store.readErrors.clear()
         assertEquals(mapOf("uri" to uri, "created" to false), images.repair(original.path, hash, uri))
+    }
+
+    @Test fun failedRepairRollsBackPendingRowsAndCanRetryFromOriginal() {
+        val original = imageOriginal()
+        val bytes = original.readBytes()
+        val hash = original.nameWithoutExtension
+        fun expectFailure(code: String) {
+            val problem = assertThrows(GeneratedImageLibrary.RepairProblem::class.java) {
+                images.repair(original.path, hash, null)
+            }
+            assertEquals(code, problem.code)
+            assertTrue(store.rows.isEmpty())
+        }
+        original.appendBytes(byteArrayOf(1))
+        expectFailure("image_library_source")
+        original.writeBytes(bytes)
+        store.failWrite = true
+        expectFailure("image_library_write")
+        store.failWrite = false
+        assertArrayEquals(bytes, original.readBytes())
+        assertEquals(true, images.repair(original.path, hash, null)["created"])
+        assertArrayEquals(bytes, store.rows.values.single().file.readBytes())
+    }
+
+    @Test fun missingRowCannotHideAnUnreadableOrVerifiedSibling() {
+        val original = imageOriginal()
+        val hash = original.nameWithoutExtension
+        val old = images.ensure(original.path, hash)
+        val first = store.rows.getValue(Uri.parse(old)).file
+        first.appendBytes(byteArrayOf(1))
+        val other = images.repair(original.path, hash, old).getValue("uri") as String
+        assertNotEquals(old, other)
+        assertTrue(first.delete())
+        store.readErrors[Uri.parse(other)] = SecurityException("Read permission revoked")
+        assertThrows(IllegalStateException::class.java) { images.repair(original.path, hash, old) }
+        store.readErrors.clear()
+        assertEquals(mapOf("uri" to other, "created" to false), images.repair(original.path, hash, old))
+        assertEquals(1, store.rows.values.count { it.file.exists() })
     }
 
     @Test fun songBridgeHasNoDeleteOperationEvenOnTheForegroundEngine() {

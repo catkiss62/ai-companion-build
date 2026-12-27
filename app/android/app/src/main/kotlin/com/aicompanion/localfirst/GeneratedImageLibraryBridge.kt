@@ -73,11 +73,12 @@ internal class GeneratedImageLibraryBridge(
             try {
                 val value = GeneratedImageLibrary(app, kind).action()
                 main.post { if (!disposed) result.success(value) }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                val imageCode = (e as? GeneratedImageLibrary.RepairProblem)?.code ?: "image_library"
                 main.post {
                     if (!disposed) {
                         if (songs) result.error("song_library", "歌曲库操作未完成，请检查空间与目录权限", null)
-                        else result.error("image_library", "图片库操作未完成，请检查空间与目录权限", null)
+                        else result.error(imageCode, "图片库操作未完成，请检查空间与目录权限", null)
                     }
                 }
             }

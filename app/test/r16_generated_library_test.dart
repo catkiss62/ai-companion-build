@@ -32,6 +32,7 @@ void main() {
   final originals = <String, List<int>>{};
   final copies = <String, List<int>>{};
   final repairedUris = <String, String>{};
+  final repairErrors = <String, String>{};
   final fail = <String>{};
   bool switchOnCopy = false;
 
@@ -40,6 +41,7 @@ void main() {
     originals.clear();
     copies.clear();
     repairedUris.clear();
+    repairErrors.clear();
     fail.clear();
     switchOnCopy = false;
     final old = PathProviderPlatform.instance;
@@ -62,6 +64,8 @@ void main() {
           return 'content://media/external/downloads/$id';
         case 'repair':
           final sha = id!;
+          final error = repairErrors[sha];
+          if (error != null) throw PlatformException(code: error, message: '/private/path');
           if (fail.contains(sha)) throw PlatformException(code: 'access_denied');
           final prior = copies[sha];
           if (prior != null && sha256.convert(prior).toString() == sha) {
@@ -444,6 +448,72 @@ void main() {
     expect((await library.sync(verify: true)).repaired, 1);
     expect(copies[web], originals[web]);
     expect(repairedUris[web], isNot(firstUris[web]));
+  });
+
+  test('a manual pass rechecks 68 old registrations alongside 41 valid copies', () async {
+    final old = <String>[];
+    for (var i = 1; i <= 68; i++) {
+      final id = await blob(i);
+      old.add(id);
+      await album(id);
+    }
+    await library.setEnabled(true);
+    await library.resumeBackfill();
+    expect(copies, hasLength(68));
+    copies.clear(); // File-manager deletion leaves the device index in place.
+    await album(await blob(69));
+    for (var i = 70; i <= 109; i++) {
+      await album(await blob(i), source: i <= 92 ? 'user_message' : 'public_web');
+    }
+    await library.resumeBackfill();
+    expect(copies, hasLength(41));
+    expect(await library.verifyCopy(old.first), isFalse);
+    calls.clear();
+    final first = await library.checkAndRecover();
+    expect(first.copies, (total: 109, saved: 109, repaired: 68, failed: 0));
+    expect(calls, List.filled(109, 'repair'));
+    expect(copies, originals);
+    expect(repairedUris.keys, unorderedEquals(old));
+    final rows = await sql.query('device_generated_library_v1');
+    final index = {for (final row in rows) row['sha']: row['uri']};
+    for (final id in old) {
+      expect(index[id], repairedUris[id]);
+    }
+    expect(await library.verifyCopy(old.first), isTrue);
+    final again = await library.checkAndRecover();
+    expect(again.copies, (total: 109, saved: 109, repaired: 0, failed: 0));
+  });
+
+  test('manual checks isolate failures by cause and retry only missing copies', () async {
+    const codes = {
+      'image_library_access': ImageLibraryFailure.access,
+      'image_library_unreadable': ImageLibraryFailure.unreadable,
+      'image_library_source': ImageLibraryFailure.source,
+      'image_library_write': ImageLibraryFailure.write,
+      'unexpected_provider_error': ImageLibraryFailure.unknown,
+    };
+    for (final code in codes.keys) {
+      final id = await blob(1 + repairErrors.length);
+      await album(id);
+      repairErrors[id] = code;
+    }
+    final ok = await blob(6);
+    await album(ok);
+    await library.setEnabled(true);
+    await library.resumeBackfill();
+    copies.clear();
+    final failed = <ImageLibraryFailure>[];
+    final first = await library.checkAndRecover(onFailure: failed.add);
+    expect(first.copies, (total: 6, saved: 1, repaired: 1, failed: 5));
+    expect(failed, unorderedEquals(codes.values));
+    expect(copies.keys, [ok]);
+    expect(await library.verifyCopy(repairErrors.keys.first), isFalse);
+    repairErrors.clear();
+    failed.clear();
+    final retry = await library.checkAndRecover(onFailure: failed.add);
+    expect(retry.copies, (total: 6, saved: 6, repaired: 5, failed: 0));
+    expect(failed, isEmpty);
+    expect(copies, originals);
   });
 
   test('a missing private original cannot be replaced by a preview', () async {

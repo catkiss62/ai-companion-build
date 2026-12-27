@@ -11,6 +11,7 @@ class _Library extends Fake implements GeneratedImageLibrary {
   int scans = 0;
   int recoveries = 0;
   bool fail = false;
+  List<ImageLibraryFailure> failures = [ImageLibraryFailure.access];
 
   @override
   Future<bool> get supported async => available;
@@ -25,12 +26,19 @@ class _Library extends Fake implements GeneratedImageLibrary {
   }
 
   @override
-  Future<ImageLibraryCheck> checkAndRecover() async {
+  Future<ImageLibraryCheck> checkAndRecover({
+    void Function(ImageLibraryFailure)? onFailure,
+  }) async {
     recoveries++;
     if (!on) return (copies: null, found: 2, missing: 1);
     scans++;
+    if (scans == 1) {
+      for (final cause in failures) {
+        onFailure?.call(cause);
+      }
+    }
     final result = scans == 1
-        ? (total: 3, saved: 2, repaired: 1, failed: 1)
+        ? (total: 2 + failures.length, saved: 2, repaired: 1, failed: failures.length)
         : (total: 3, saved: 3, repaired: 0, failed: 0);
     return (copies: result, found: 0, missing: 0);
   }
@@ -102,10 +110,35 @@ void main() {
     await _tap(tester, '核对、补存并找回');
     expect(find.textContaining('去重后共 3 张，已有 1 张，本次补存 1 张'), findsOneWidget);
     expect(find.textContaining('有 1 张未核实'), findsOneWidget);
+    expect(find.textContaining('1 张缺少访问权限，请重新选择图片库目录'), findsOneWidget);
     expect(library.scans, 1);
     await _tap(tester, '核对、补存并找回');
     expect(find.textContaining('已有 3 张，本次补存 0 张'), findsOneWidget);
     expect(find.textContaining('未核实'), findsNothing);
+    expect(find.textContaining('缺少访问权限'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a mixed failure summary groups counts without extra controls', (tester) async {
+    final library = _Library()
+      ..on = true
+      ..failures = [
+        ImageLibraryFailure.unreadable,
+        ImageLibraryFailure.write,
+        ImageLibraryFailure.unreadable,
+        ImageLibraryFailure.source,
+        ImageLibraryFailure.unknown,
+      ];
+    await tester.pumpWidget(MaterialApp(home: GeneratedLibraryPage(library: library)));
+    await tester.pumpAndSettle();
+    await _tap(tester, '核对、补存并找回');
+    expect(find.textContaining('有 5 张未核实'), findsOneWidget);
+    expect(find.textContaining('2 张无法读取目录或已有副本'), findsOneWidget);
+    expect(find.textContaining('1 张写入或回读失败'), findsOneWidget);
+    expect(find.textContaining('1 张在 App 内缺少可用原图'), findsOneWidget);
+    expect(find.textContaining('1 张核对失败'), findsOneWidget);
+    expect(find.textContaining('缺少访问权限'), findsNothing);
+    expect(find.byType(SwitchListTile), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

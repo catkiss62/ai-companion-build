@@ -10,7 +10,10 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.MediaStore.MediaColumns as Col
+import android.system.ErrnoException
+import android.system.OsConstants
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
@@ -37,6 +40,10 @@ internal class GeneratedImageLibrary(
     }
 
     private data class Entry(val uri: Uri, val name: String)
+
+    // Only the category crosses the platform channel. Provider errors can
+    // contain private paths or document IDs.
+    class RepairProblem(val code: String) : IllegalStateException(code)
 
     private fun matchesName(name: String, hash: String): Boolean {
         if (songs) return SongLibraryFiles.matchesName(name, hash)
@@ -76,7 +83,7 @@ internal class GeneratedImageLibrary(
     private fun previousInstall(hash: String, strict: Boolean = false): List<Uri> {
         val tree = prefs.getString(TREE, null)?.let(Uri::parse) ?: return emptyList()
         if (!validTree(tree) || resolver.persistedUriPermissions.none { it.uri == tree && it.isReadPermission }) {
-            check(!strict) { "Library grant unavailable" }
+            if (strict) throw RepairProblem("image_library_access")
             return emptyList()
         }
         val result = mutableListOf<Uri>()
@@ -123,7 +130,7 @@ internal class GeneratedImageLibrary(
         yieldAll(own.sortedByDescending { it.toString() == preferred })
         // An old document URI without its tree grant cannot prove a deletion.
         if (strict && preferred != null && Uri.parse(preferred).authority != collection.authority) {
-            check(prefs.contains(TREE))
+            if (!prefs.contains(TREE)) throw RepairProblem("image_library_access")
         }
         yieldAll(previousInstall(hash, strict))
     }
@@ -179,24 +186,72 @@ internal class GeneratedImageLibrary(
         return publish(file, hash, ext, mime, title)
     }
 
-    /** An explicit repair may replace a missing backup, never an unreadable one.
-     * The preferred URI is only a hint for ordering independently located files. */
-    fun repair(path: String, hash: String, preferred: String?): Map<String, Any> {
-        require(!songs && SHA.matches(hash))
-        var unreadable = false
+    // Binder may flatten an errno into a message. A bare FileNotFoundException
+    // is ambiguous, as are errors from a document provider or an open stream.
+    private fun openProblem(uri: Uri, error: Exception): RepairProblem? {
+        val causes = generateSequence<Throwable>(error) { it.cause }.take(8).toList()
+        val errno = causes.filterIsInstance<ErrnoException>().firstOrNull()?.errno
+        val detail = error.message.orEmpty()
+        if (causes.any { it is SecurityException } || errno == OsConstants.EACCES ||
+            errno == OsConstants.EPERM || detail.contains("EACCES") || detail.contains("EPERM") ||
+            detail.contains("Permission denied", ignoreCase = true)) {
+            return RepairProblem("image_library_access")
+        }
+        // Only an independently queried, app-owned Downloads row may be stale.
+        if (uri.authority == collection.authority && error is FileNotFoundException) {
+            if (errno == OsConstants.ENOENT || (errno == null && (
+                detail.contains("ENOENT") || detail.contains("No such file or directory") ||
+                    detail.startsWith("No item at ")))) return null
+        }
+        return RepairProblem("image_library_unreadable")
+    }
+
+    private fun verifiedForRepair(hash: String, preferred: String?): Uri? {
+        var failure: RepairProblem? = null
         for (candidate in candidates(hash, preferred, strict = true)) {
-            val matches = try {
-                checkNotNull(resolver.openInputStream(candidate)).use { transfer(it, null, hash) }
-            } catch (_: Exception) {
-                unreadable = true
+            val input = try {
+                checkNotNull(resolver.openInputStream(candidate))
+            } catch (e: Exception) {
+                val problem = openProblem(candidate, e) ?: continue
+                if (failure == null || problem.code == "image_library_access") failure = problem
                 continue
             }
-            if (matches) return mapOf("uri" to candidate.toString(), "created" to false)
+            // Finish looking for a valid sibling even after an unreadable file.
+            try {
+                if (input.use { transfer(it, null, hash) }) return candidate
+            } catch (_: SecurityException) {
+                failure = RepairProblem("image_library_access")
+            } catch (_: Exception) {
+                if (failure == null) failure = RepairProblem("image_library_unreadable")
+            }
         }
-        check(!unreadable) { "Unable to verify library" }
-        val file = original(path, hash)
-        val (ext, mime) = imageType(file)
-        return mapOf("uri" to publish(file, hash, ext, mime, null), "created" to true)
+        failure?.let { throw it }
+        return null
+    }
+
+    private inline fun <T> repairStep(code: String, operation: () -> T): T = try {
+        operation()
+    } catch (e: RepairProblem) {
+        throw e
+    } catch (_: SecurityException) {
+        throw RepairProblem("image_library_access")
+    } catch (_: Exception) {
+        throw RepairProblem(code)
+    }
+
+    /** The preferred URI is only a hint for ordering independently located files. */
+    fun repair(path: String, hash: String, preferred: String?): Map<String, Any> {
+        require(!songs && SHA.matches(hash))
+        val found = repairStep("image_library_unreadable") { verifiedForRepair(hash, preferred) }
+        if (found != null) return mapOf("uri" to found.toString(), "created" to false)
+        val (file, type) = repairStep("image_library_source") {
+            val source = original(path, hash)
+            source to imageType(source)
+        }
+        val uri = repairStep("image_library_write") {
+            publish(file, hash, type.first, type.second, null)
+        }
+        return mapOf("uri" to uri, "created" to true)
     }
 
     private fun publish(file: File, hash: String, ext: String, mime: String, title: String?): String {
@@ -213,7 +268,11 @@ internal class GeneratedImageLibrary(
         var published = false
         try {
             val out = resolver.openOutputStream(uri, "w") ?: error("Cannot write file")
-            out.use { sink -> check(file.inputStream().use { transfer(it, sink, hash) }) }
+            out.use { sink ->
+                val matches = file.inputStream().use { transfer(it, sink, hash) }
+                if (!matches && !songs) throw RepairProblem("image_library_source")
+                check(matches)
+            }
             check(verified(uri, hash))
             check(resolver.update(uri, ContentValues().apply { put(Col.IS_PENDING, 0) }, null, null) == 1)
             published = true

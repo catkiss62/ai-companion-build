@@ -713,6 +713,57 @@ void main() {
     expect(images.reads, 0);
   });
 
+  test('R26.5.1 light saves recheck the replacement URI and fall back after another deletion', () async {
+    final (_, ref) = await generated();
+    final library = GeneratedImageLibrary(db);
+    service = SnapshotService(db, portableStorage: portable, imageLibrary: library);
+    const channel = MethodChannel('ai_companion/generated_library');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final copies = <String, List<int>>{};
+    var nextId = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final args = call.arguments as Map;
+      switch (call.method) {
+        case 'ensure':
+        case 'repair':
+          final bytes = await File(args['path'] as String).readAsBytes();
+          if (sha256.convert(bytes).toString() != args['sha256']) return null;
+          final uri = 'content://media/external_primary/downloads/${++nextId}';
+          copies[uri] = bytes;
+          if (call.method == 'ensure') return uri;
+          return {'uri': uri, 'created': true};
+        case 'verify':
+          final data = copies[args['uri']];
+          return data != null && sha256.convert(data).toString() == args['sha256'];
+        default:
+          throw StateError(call.method);
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    Future<void> checkSave({required bool compact}) async {
+      await db.setSetting('transfer_lock', '1');
+      final bundle = await service.exportBackupBundle(lightweight: true);
+      final zip = await decode(bundle.filePath);
+      expect(bundle.metadata.libraryImageCount, compact ? 1 : 0);
+      expect(bundle.metadata.externalImageCount, compact ? 1 : 0);
+      expect(zip.findFile(ref.originalPath), compact ? isNull : isNotNull);
+      await db.setSetting('transfer_lock', '0');
+    }
+
+    await db.setSetting('transfer_lock', '0');
+    await library.setEnabled(true);
+    expect((await library.sync()).saved, 1);
+    copies.clear(); // External deletion leaves the old device registration.
+    await checkSave(compact: false);
+    expect(copies, isEmpty);
+    expect((await library.checkAndRecover()).copies?.repaired, 1);
+    await checkSave(compact: true);
+    copies.clear();
+    await checkSave(compact: false);
+    expect(nextId, 2);
+  });
+
   test('R16.7 reject disguised light backups before looking up local files', () async {
     final (images, ref) = await generated();
     final bundle = await service.exportBackupBundle(lightweight: true);

@@ -26,6 +26,9 @@ part 'generated_image_recovery.dart';
 typedef ImageLibrarySync = ({int total, int saved, int repaired, int failed});
 typedef ImageLibraryCheck = ({ImageLibrarySync? copies, int found, int missing});
 
+/// The UI receives counts by cause, never a private path or provider message.
+enum ImageLibraryFailure { access, unreadable, source, write, unknown }
+
 enum _CopyResult { ready, repaired, failed }
 
 /// The public library is optional. Its index and permission to publish belong
@@ -159,7 +162,9 @@ class GeneratedImageLibrary {
 
   /// Only a deliberate foreground check can promote previews. The directory
   /// grant allows a read without enabling publication to shared storage.
-  Future<ImageLibraryCheck> checkAndRecover() async {
+  Future<ImageLibraryCheck> checkAndRecover({
+    void Function(ImageLibraryFailure)? onFailure,
+  }) async {
     final fence = await _db.captureBrainWorkFence();
     if (fence == null) throw const BrainWorkInvalidated();
     final publish = await enabled;
@@ -167,13 +172,15 @@ class GeneratedImageLibrary {
     final sql = await _db.database;
     if (!await fence.matches(sql)) throw const BrainWorkInvalidated();
     final copies = publish && await enabled
-        ? await _sync(true, fence.identity[_epoch]!)
+        ? await _sync(true, fence.identity[_epoch]!, onFailure: onFailure)
         : null;
     if (!await fence.matches(sql)) throw const BrainWorkInvalidated();
     return (copies: copies, found: result.found, missing: result.missing);
   }
 
-  Future<ImageLibrarySync> _sync(bool verify, String scope) async {
+  Future<ImageLibrarySync> _sync(bool verify, String scope, {
+    void Function(ImageLibraryFailure)? onFailure,
+  }) async {
     final sql = await _db.database;
     if (!await enabled || !await _current(scope)) {
       return (total: 0, saved: 0, repaired: 0, failed: 0);
@@ -193,12 +200,26 @@ class GeneratedImageLibrary {
         saved++;
         continue;
       }
+      var outcome = _CopyResult.failed;
+      var failure = ImageLibraryFailure.unknown;
       try {
-        final outcome = await _save(row['id'] as String, scope, verify);
-        if (outcome != _CopyResult.failed) saved++;
-        if (outcome == _CopyResult.repaired) repaired++;
+        outcome = await _save(row['id'] as String, scope, verify);
+      } on PlatformException catch (error) {
+        failure = switch (error.code) {
+          'image_library_access' => ImageLibraryFailure.access,
+          'image_library_unreadable' => ImageLibraryFailure.unreadable,
+          'image_library_source' => ImageLibraryFailure.source,
+          'image_library_write' => ImageLibraryFailure.write,
+          _ => ImageLibraryFailure.unknown,
+        };
       } catch (_) {
         // One inaccessible image must not block the rest of the collection.
+      }
+      if (outcome == _CopyResult.failed) {
+        onFailure?.call(failure);
+      } else {
+        saved++;
+        if (outcome == _CopyResult.repaired) repaired++;
       }
       if (!await enabled || !await _current(scope)) break;
       // Release the shared file lease between items, including during backfill.

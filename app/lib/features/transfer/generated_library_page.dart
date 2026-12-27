@@ -67,18 +67,30 @@ class _GeneratedLibraryPageState extends State<GeneratedLibraryPage> {
   });
 
   Future<void> _verify() => _run(() async {
-    final checked = await widget.library.checkAndRecover();
+    final failures = <ImageLibraryFailure, int>{};
+    final checked = await widget.library.checkAndRecover(onFailure: (cause) {
+      failures[cause] = (failures[cause] ?? 0) + 1;
+    });
     final result = checked.copies;
     final existing = result == null ? 0 : result.saved - result.repaired;
+    final known = failures.values.fold<int>(0, (sum, count) => sum + count);
     final messages = [
       if (result != null && result.total > 0)
         '去重后共 ${result.total} 张，已有 $existing 张，本次补存 ${result.repaired} 张。',
       if (result != null && result.failed > 0) '有 ${result.failed} 张未核实。',
+      for (final entry in failures.entries)
+        switch (entry.key) {
+          ImageLibraryFailure.access => '${entry.value} 张缺少访问权限，请重新选择图片库目录。',
+          ImageLibraryFailure.unreadable => '${entry.value} 张无法读取目录或已有副本，请稍后重试。',
+          ImageLibraryFailure.source => '${entry.value} 张在 App 内缺少可用原图。',
+          ImageLibraryFailure.write => '${entry.value} 张写入或回读失败，请检查剩余空间。',
+          ImageLibraryFailure.unknown => '${entry.value} 张核对失败，请重试。',
+        },
+      if (result != null && result.failed > known) '核对未完成，请重试。',
       if (checked.found > 0) '已为当前存档找回 ${checked.found} 张原图。',
-      if (checked.missing > 0) '仍有 ${checked.missing} 张只有预览。',
-      if (checked.missing > 0 || (result?.failed ?? 0) > 0) '请检查原文件、目录授权和剩余空间。',
+      if (checked.missing > 0) '仍有 ${checked.missing} 张只有预览，请检查原文件、目录授权和剩余空间。',
     ];
-    return messages.isNotEmpty ? messages.join()
+    return messages.isNotEmpty ? messages.join('\n')
         : result == null ? '当前没有需要找回的预览图。' : '目前没有可核对的图片。';
   });
 
