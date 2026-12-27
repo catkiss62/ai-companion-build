@@ -3,7 +3,19 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 
+# A green Gradle task alone is insufficient if a suite was filtered out.
+ISOLATED = {
+    'R21InferenceTest': {'cancellationClosesEveryAcquiredHandleOnce'},
+    'VerifiedRuntimeConfigTest': {'autoAffinityMatchesVerifiedV084Contract'},
+    'MemoryGalaxyFilesTest': {'acceptsOnlyNonemptyNamedSnapshotsInsideItsPrivateDirectory'},
+    'R21PlaybackSessionTest': {'recordingYieldsOnlyTheActiveReading'},
+    'BgeTokenizerTest': {'specialTokensAndControlCharactersMatchBert'},
+    'OverlayGalleryImageWriterTest': {'duplicateSavesPublishDistinctCompleteOriginals'},
+    'OverlayHistoricalProcessExitsTest': {'childOnlyRecordsPreserveRolesAndNeverConsumeTraces'},
+}
+
 REQUIRED = {
+    **ISOLATED,
     'CalendarReminderAlarmTest': {
         'grantAndRevokeRearmUnchangedMirror',
         'permissionBroadcastRearmsWithoutRestartingRing',
@@ -45,8 +57,8 @@ REQUIRED = {
 }
 
 
-def verify(directory: Path):
-    for suite, required in REQUIRED.items():
+def verify(directory: Path, suites=REQUIRED):
+    for suite, required in suites.items():
         passed = set()
         for report in directory.glob(f'TEST-*.{suite}.xml'):
             for case in ET.parse(report).iter('testcase'):
@@ -61,4 +73,12 @@ def verify(directory: Path):
 
 
 if __name__ == '__main__':
-    verify(Path(__file__).resolve().parents[1] / 'build/app/test-results/testDebugUnitTest')
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--isolated', action='store_true')
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    if args.isolated:
+        verify(root / 'tools/voice_export_tests/build/test-results/testDebugUnitTest', ISOLATED)
+    else:
+        verify(root / 'build/app/test-results/testDebugUnitTest')

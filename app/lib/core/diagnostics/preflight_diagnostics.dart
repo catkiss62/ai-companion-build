@@ -160,7 +160,7 @@ class PreflightDiagnosticsService {
       ));
     }
     try {
-      final native = await android.preflightStatus()
+      final native = await android.quickPreflightStatus()
           .timeout(const Duration(seconds: 2));
       report['native'] = {'app': native['app']};
       checks.add(const PreflightCheck(
@@ -1492,6 +1492,11 @@ class PreflightDiagnosticsService {
             capabilities['historicalExitProcessRole'] ?? 'unknown',
         'historicalExitPssKb': capabilities['historicalExitPssKb'] ?? 0,
         'historicalExitRssKb': capabilities['historicalExitRssKb'] ?? 0,
+        'historicalLastAbnormalExits': _asMap(capabilities['historicalLastAbnormalExits']),
+        for (final child in const ['Tts', 'Singing', 'Slam'])
+          for (final field in const ['Reason', 'At', 'Status'])
+            if (capabilities.containsKey('historical${child}ChildExit$field'))
+              'historical${child}ChildExit$field': capabilities['historical${child}ChildExit$field'],
         'historicalExitDescriptionIncluded': false,
         'historicalExitTraceIncluded': false,
         'historicalAnrTraceAvailable':

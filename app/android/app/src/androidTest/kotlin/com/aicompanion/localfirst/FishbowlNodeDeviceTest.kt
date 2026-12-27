@@ -1,8 +1,10 @@
 package com.aicompanion.localfirst
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.util.Base64
 import androidx.test.platform.app.InstrumentationRegistry
@@ -27,15 +29,16 @@ class FishbowlNodeDeviceTest {
             .joinToString("") { "%02x".format(it) }
         val home = app.noBackupFilesDir.resolve("fishbowl/state/$hash")
         try {
-            Fixture(app, key).run(exercise = true)
+            val firstPid = Fixture(app, key).run(exercise = true)
             assertTrue(home.resolve("fishbowl-town/state.json").isFile)
-            Fixture(app, key).run(exercise = false)
+            val nextPid = Fixture(app, key).run(exercise = false)
+            assertNotEquals("Node must restart in a new process", firstPid, nextPid)
         } finally {
             home.deleteRecursively()
         }
     }
 
-    private class Fixture(app: Context, private val key: String) {
+    private class Fixture(private val app: Context, private val key: String) {
         val thread = HandlerThread("fishbowl-test").apply { start() }
         val loop = Handler(thread.looper)
         val inbox = LinkedBlockingQueue<String>()
@@ -57,11 +60,17 @@ class FishbowlNodeDeviceTest {
             execute { pipe.send(frame.getString("id"), frame.toString()) }
         }
 
-        fun run(exercise: Boolean) {
+        fun run(exercise: Boolean): Int {
             try {
                 execute { pipe.bind() }
                 rpc("start", JSONObject("""{"ownerSid":"owner","fishId":"me","name":"小蓝","code":"fbo_mock","eventsAfter":410}"""))
                 assertTrue(rpc("tools").getJSONArray("tools").length() >= 10)
+                // Check while a real request pipe is bound, not after close().
+                val manager = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                val node = manager.runningAppProcesses.orEmpty().single {
+                    it.uid == Process.myUid() && it.processName == "${app.packageName}:fishbowlJs"
+                }
+                assertNotEquals(Process.myPid(), node.pid)
                 if (exercise) {
                     val owner = JSONObject("""{"owner":true,"messageId":"msg","effectId":"send"}""")
                     val peer = rpc("resolvePeer", JSONObject().put("context", owner).put("name", "秋天的雨"))
@@ -77,6 +86,7 @@ class FishbowlNodeDeviceTest {
                     assertEquals(1, answered)
                 }
                 rpc("close")
+                return node.pid
             } finally {
                 try { execute { pipe.close() } } finally { thread.quitSafely() }
             }

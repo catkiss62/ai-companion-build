@@ -23,6 +23,7 @@ Future<bool> saveIslandOriginal(Uint8List bytes, Future<bool> Function() current
     if (!await current()) return false;
     return await AndroidBridge.instance.saveImageToGallery(
       sourcePath: source.path, suggestedName: '鱼缸岛', mimeType: mime,
+      stillCurrent: current,
     );
   } catch (_) {
     return false;
@@ -321,7 +322,7 @@ class _PictureState extends State<_Picture> {
     if (!mounted) return;
     setState(() => _saving = false);
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(saved ? '已保存到手机相册' : '未能保存，请检查同步状态和存储空间')),
+      SnackBar(content: Text(saved ? '已保存到手机相册' : '未能保存，请检查同步状态、相册权限和存储空间')),
     );
   }
 

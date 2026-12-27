@@ -10,19 +10,7 @@ import android.os.PowerManager
 
 /** Read-only Android runtime probe used by the v0.27 device preflight page. */
 object NativePreflightProbe {
-    fun collect(
-        context: Context,
-        capabilities: Map<String, Any>,
-    ): Map<String, Any> {
-        val power = context.getSystemService(PowerManager::class.java)
-        val activityManager = context.getSystemService(ActivityManager::class.java)
-        val audio = context.getSystemService(AudioManager::class.java)
-        val outputs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                .map { audioDeviceName(it.type) }
-                .distinct()
-                .sorted()
-        } else emptyList()
+    fun appInfo(context: Context): Map<String, Any> {
         @Suppress("DEPRECATION")
         val versionInfo = if (Build.VERSION.SDK_INT >= 33) {
             context.packageManager.getPackageInfo(
@@ -39,11 +27,27 @@ object NativePreflightProbe {
             versionInfo.versionCode.toLong()
         }
         return mapOf(
-            "app" to mapOf(
-                "versionName" to (versionInfo.versionName ?: ""),
-                "versionCode" to versionCode,
-                "packageName" to context.packageName,
-            ),
+            "versionName" to (versionInfo.versionName ?: ""),
+            "versionCode" to versionCode,
+            "packageName" to context.packageName,
+        )
+    }
+
+    fun collect(
+        context: Context,
+        capabilities: Map<String, Any>,
+    ): Map<String, Any> {
+        val power = context.getSystemService(PowerManager::class.java)
+        val activityManager = context.getSystemService(ActivityManager::class.java)
+        val audio = context.getSystemService(AudioManager::class.java)
+        val outputs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .map { audioDeviceName(it.type) }
+                .distinct()
+                .sorted()
+        } else emptyList()
+        return mapOf(
+            "app" to appInfo(context),
             "android" to mapOf(
                 "sdk" to Build.VERSION.SDK_INT,
                 "release" to Build.VERSION.RELEASE,

@@ -250,6 +250,45 @@ void main() {
     expect(await root.list().where((e) => e.path.contains('island-export-')).isEmpty, isTrue);
   });
 
+  test('R24 gallery permission resumes once for the same archive only', () async {
+    final album = await service.browseIslandAlbum('n');
+    final bytes = await album.photos.single.original();
+    var granted = false;
+    var current = true;
+    final calls = <bool>[];
+    late File staged;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'saveImageToGallery') return null;
+      final request = call.arguments['requestAccess'] as bool;
+      calls.add(request);
+      if (request) {
+        staged = File(call.arguments['sourcePath'] as String);
+        return {'saved': false, 'galleryPermissionGranted': granted};
+      }
+      expect(call.arguments['sourcePath'], staged.path);
+      expect(await staged.readAsBytes(), orderedEquals(body));
+      return {'saved': true};
+    });
+    Future<bool> attempt() async {
+      calls.clear();
+      var checks = 0;
+      final saved = await saveIslandOriginal(bytes, () async => ++checks <= 2 || current);
+      expect(await staged.parent.exists(), isFalse);
+      return saved;
+    }
+
+    expect(await attempt(), isFalse);
+    expect(calls, [true]);
+    granted = true;
+    current = false;
+    expect(await attempt(), isFalse);
+    expect(calls, [true]);
+    current = true;
+    expect(await attempt(), isTrue);
+    expect(calls, [true, false]);
+  });
+
   test('R12.6 album browsing is lazy, isolated and does not store images', () async {
     const art = 'al_00000000000000ac';
     items = [

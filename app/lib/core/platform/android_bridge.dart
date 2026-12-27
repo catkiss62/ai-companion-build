@@ -320,8 +320,20 @@ class AndroidBridge {
     return CapabilityStatus.fromMap(raw ?? const {});
   }
 
-  Future<Map<String, Object?>> preflightStatus() async {
-    final raw = await _channel.invokeMapMethod<Object?, Object?>('preflightStatus');
+  Future<Map<String, Object?>> quickPreflightStatus() => _readPreflight(quick: true);
+
+  // Only coalesce overlapping full checks. A later check must see a new
+  // child-process exit even when the app itself has not restarted.
+  Future<Map<String, Object?>>? _preflightInFlight;
+  Future<Map<String, Object?>> preflightStatus() =>
+      _preflightInFlight ??= _readPreflight(quick: false).whenComplete(() {
+        _preflightInFlight = null;
+      });
+
+  Future<Map<String, Object?>> _readPreflight({required bool quick}) async {
+    final raw = await _channel.invokeMapMethod<Object?, Object?>(
+      'preflightStatus', quick ? const {'quick': true} : null,
+    );
     return Map<String, Object?>.from(raw ?? const {});
   }
 
@@ -444,16 +456,26 @@ class AndroidBridge {
     required String sourcePath,
     required String suggestedName,
     required String mimeType,
+    required Future<bool> Function() stillCurrent,
   }) async {
+    Future<Map<Object?, Object?>?> save({required bool requestAccess}) =>
+        _channel.invokeMapMethod<Object?, Object?>(
+          'saveImageToGallery',
+          <String, Object?>{
+            'sourcePath': sourcePath,
+            'suggestedName': suggestedName,
+            'mimeType': mimeType,
+            'requestAccess': requestAccess,
+          },
+        );
     try {
-      final raw = await _channel.invokeMapMethod<Object?, Object?>(
-        'saveImageToGallery',
-        <String, Object?>{
-          'sourcePath': sourcePath,
-          'suggestedName': suggestedName,
-          'mimeType': mimeType,
-        },
-      );
+      var raw = await save(requestAccess: true);
+      // Only Android 9 and earlier can pause to ask for write permission.
+      // A grant isn't a receipt. Resume once, only for the original selection.
+      if (raw?['galleryPermissionGranted'] == true) {
+        if (!await stillCurrent()) return false;
+        raw = await save(requestAccess: false);
+      }
       return raw?['saved'] == true;
     } on PlatformException {
       return false;

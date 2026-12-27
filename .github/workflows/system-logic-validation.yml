@@ -46,10 +46,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: R24 release identity, native coverage, preflight and gallery save
+        working-directory: app
+        run: |
+          python3 tools/test_release_identity_workflow.py
+          python3 tools/test_flutter_group.py
+          python3 tools/check_native_selection.py
+          python3 tools/fishbowl/test_verify_device.py
+          python3 tools/run_flutter_group.py --timeout 120s test/r24_*_test.dart test/r04_preflight_test.dart test/fishbowl_album_v567_test.dart
+
       - name: R23 foreground evidence, startup, background and visible refresh
         working-directory: app
         run: >-
-          flutter test --no-pub --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/r23_*_test.dart test/sqlite_settings_backup_v04255_test.dart
           test/reply_revision_ownership_test.dart test/daily_balance_spend_test.dart
           test/notification_activity_v04286_test.dart test/proactive_notification_settings_test.dart
@@ -62,7 +71,7 @@ jobs:
       - name: R22 visible chat, Live2D motion ownership, touch editor and overlay speech
         working-directory: app
         run: >-
-          flutter test --no-pub --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/r22_reply_presentation_test.dart test/generation_presentation_policy_test.dart test/caicai_stage_editor_test.dart
           test/deepseek_stage3_v042159_test.dart
           test/deepseek_presentation_owner_v042157_test.dart test/speech_presentation_owner_v042121_test.dart
@@ -71,7 +80,7 @@ jobs:
       - name: R21.5 ordinary chat order, channel handoff, retries and tool receipts
         working-directory: app
         run: >-
-          flutter test --no-pub --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/r215_ordinary_writer_test.dart test/prompt_history_policy_v0311_test.dart
           test/on_demand_agent_v042127_test.dart test/third_channel_chat_v042149_test.dart
           test/r10_5_receipts_test.dart test/deepseek_prompt_cache_shape_v04189_test.dart
@@ -81,7 +90,7 @@ jobs:
       - name: R21 reading, multilingual replies, playback ownership and interruption
         working-directory: app
         run: >-
-          flutter test --no-pub --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/r21_room_speech_test.dart test/r21_speech_language_test.dart
           test/r21_tts_queue_test.dart test/tts_*_test.dart
           test/immersive_stop_commit_v042104_test.dart test/immersive_message_language_variant_test.dart
@@ -92,7 +101,7 @@ jobs:
       - name: R21 singing, playback, QQ requests, backups and snapshot isolation
         working-directory: app
         run: >-
-          flutter test --no-pub --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/r21_song_library_test.dart test/singing_*_test.dart test/r125_song_backup_test.dart
           test/qq_singing_requests_test.dart test/qq_singing_portable_scope_test.dart
           test/qq_song_voice_v042305_test.dart test/qq_group_runtime_v042137_test.dart
@@ -100,7 +109,7 @@ jobs:
       - name: R20 island billing, background, photos, trips, meetings and notebook
         working-directory: app
         run: >-
-          flutter test --no-pub --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/r20_island_*_test.dart test/fishbowl_wallet_sync_v576_test.dart
           test/fishbowl_coin_ledger_v575_test.dart test/fishbowl_spending_v597_test.dart
           test/fishbowl_receiver_v568_test.dart test/fishbowl_transport_a_test.dart
@@ -114,7 +123,7 @@ jobs:
       - name: R19 game control, interrupted writes, progress and puzzle clocks
         working-directory: app
         run: >-
-          flutter test --no-pub --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/r19_cedar_*_test.dart test/review_recovery_v042107_test.dart
           test/cedar_timed_recovery_v04261_test.dart test/cedar_share_rounds_v04256_test.dart
           test/cedar_puzzle_mode_test.dart test/cedar_blocked_recovery_v042128_test.dart
@@ -124,19 +133,19 @@ jobs:
       - name: R19 QQ targets, receipts and idle polling
         working-directory: app
         run: >-
-          flutter test --no-pub --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/r19_qq_*_test.dart test/qq_group_runtime_v042137_test.dart
           test/qq_recovery_v042148_test.dart
       - name: R18 work reminders, calendar follow-up, creative evidence and delivery
         working-directory: app
         run: >-
-          flutter test --no-pub --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/r18_*_test.dart test/work_host_v042243_test.dart
           test/calendar_reminder_page_test.dart test/creative_facts_test.dart
       - name: R17 source permissions, distinct reads, web pages, work reports and QQ participation
         working-directory: app
         run: >-
-          flutter test --no-pub --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/r17_*_test.dart
           test/deep_web_v04268_test.dart
           test/web_prompt_history_v042109_test.dart
@@ -144,14 +153,14 @@ jobs:
           test/layered_public_web_provider_v0349_test.dart
       - name: R16.5 island calendar, portable restore and weekly availability
         working-directory: app
-        run: flutter test --no-pub --reporter expanded test/r165_island_calendar_test.dart test/fishbowl_spending_v597_test.dart
+        run: python3 tools/run_flutter_group.py test/r165_island_calendar_test.dart test/fishbowl_spending_v597_test.dart
       - name: R16 lens motion, cooldown and RGB reuse replay
         working-directory: app
         run: bash test/native/r16_lens_replay.sh
       - name: R16 video recovery, time selection, audio, evidence and lens lifecycle
         working-directory: app
         run: |
-          flutter test --timeout 150s --reporter expanded \
+          python3 tools/run_flutter_group.py --timeout 150s \
             test/r16_*_test.dart test/video_*_test.dart test/shared_video_*_test.dart \
             test/lens_*_test.dart test/brain_work_fence_test.dart test/first_channel_vision_plan_test.dart \
             test/jev_decision_gateway_test.dart
@@ -159,7 +168,7 @@ jobs:
         working-directory: app
         run: |
           python3 tools/validate_v04280_connection_retirement.py
-          flutter test --timeout 150s --reporter expanded \
+          python3 tools/run_flutter_group.py --timeout 150s \
             test/r15_*_test.dart test/agent_tool_planner_fast_route_test.dart test/phone_history_v042105_test.dart \
             test/qq_group_runtime_v042137_test.dart test/qq_context_repair_v042144_test.dart \
             test/qq_observation_v2_test.dart test/qq_material_v042143_test.dart \
@@ -173,7 +182,7 @@ jobs:
         run: |
           python3 tools/validate_v04280_connection_retirement.py
           mapfile -t cases < <(printf '%s\n' test/r14_*_test.dart test/*wish*_test.dart | sort -u)
-          flutter test --timeout 150s --reporter expanded "${cases[@]}" \
+          python3 tools/run_flutter_group.py --timeout 150s "${cases[@]}" \
             test/proactive_feedback_v10_test.dart test/proactive_outcome_v610_test.dart \
             test/proactive_topic_evidence_test.dart test/thread_closure_v592_test.dart \
             test/lifecycle_v610_test.dart test/thread_undo_v610_test.dart \
@@ -181,7 +190,7 @@ jobs:
       - name: R13 memory order, restored proposals, diary, dreams and index lifetime
         working-directory: app
         run: |
-          flutter test --timeout 150s --reporter expanded \
+          python3 tools/run_flutter_group.py --timeout 150s \
             test/r13_*_test.dart test/r11_events_test.dart test/learning_lifecycle_v042104_test.dart test/r11_scene_test.dart test/post_turn_suspension_v610_test.dart \
             test/diary_retry_repository_v04269_test.dart test/long_review_v608_test.dart \
             test/thread_closure_v592_test.dart test/turn_context_v609_test.dart \
@@ -191,7 +200,7 @@ jobs:
       - name: Private recording backup, playback and snapshot round trip
         working-directory: app
         run: >
-          flutter test --timeout 150s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 150s
           test/r125_song_backup_test.dart test/song_cloud_store_test.dart
           test/r126_island_media_test.dart test/fishbowl_ui_v567_test.dart test/fishbowl_fee_v569_test.dart
           test/fishbowl_album_v567_test.dart test/fishbowl_gallery_v577_test.dart
@@ -202,7 +211,7 @@ jobs:
         working-directory: app
         run: |
           python3 tools/validate_v04280_connection_retirement.py
-          flutter test --timeout 150s --reporter expanded \
+          python3 tools/run_flutter_group.py --timeout 150s \
             test/r12_*_test.dart test/overlay_submission_v042133_test.dart test/r09_completed_reply_test.dart \
             test/original_recall_test.dart test/conversation_history_v042126_test.dart test/memory_exam_22_test.dart \
             test/memory_withdrawal_v608_test.dart test/r11_support_test.dart test/r11_attribution_test.dart
@@ -210,7 +219,7 @@ jobs:
         working-directory: app
         run: |
           python3 tools/validate_v04280_connection_retirement.py
-          flutter test --timeout 150s --reporter expanded \
+          python3 tools/run_flutter_group.py --timeout 150s \
             test/r11_*_test.dart test/memory_votes_v609_test.dart test/memory_revision_continuity_test.dart \
             test/revision_undo_v610_test.dart test/thread_undo_v610_test.dart test/turn_context_v609_test.dart \
             test/memory_withdrawal_v608_test.dart test/personality_learning_phase1_test.dart \
@@ -221,7 +230,7 @@ jobs:
         run: |
           python3 tools/validate_v04280_connection_retirement.py
           python3 tools/validate_first_channel_routes.py
-          flutter test --timeout 150s --reporter expanded \
+          python3 tools/run_flutter_group.py --timeout 150s \
             test/r10_*_test.dart test/json_completion_limits_test.dart test/model_dialogue_*_test.dart test/first_channel_generation_v594_test.dart \
             test/first_channel_route_v594_test.dart test/first_channel_trace_v595_test.dart test/first_channel_trace_storage_v595_test.dart \
             test/first_plan_storage_v594_test.dart test/first_channel_settings_test.dart test/creative_delivery_test.dart \
@@ -237,7 +246,7 @@ jobs:
           # Include every regression that exercises a completed-turn reroll.
           mapfile -t reroll < <(git grep -l 'restartLatestCompletedReply' -- 'test/*_test.dart' ':!test/r09_*' ':!test/first_channel_generation_v594_test.dart')
           printf '%s\n' "${reroll[@]}"
-          flutter test --timeout 150s --reporter expanded \
+          python3 tools/run_flutter_group.py --timeout 150s \
             "${reroll[@]}" test/r09_*_test.dart \
             test/media_ownership_v042104_test.dart test/generation_cancellation_test.dart test/generation_job_test.dart \
             test/first_channel_generation_v594_test.dart test/dialogue_expression_plan_test.dart \
@@ -251,7 +260,7 @@ jobs:
       - name: Installation ownership, restore interruption and privacy regression
         working-directory: app
         run: >-
-          flutter test --timeout 150s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 150s
           test/fishbowl_photo_question_v590_test.dart test/lens_memory_test.dart test/qq_scope_v610_test.dart
           test/r08_images_test.dart test/r08_work_test.dart
           test/companion_album_image_binding_test.dart test/message_attachment_test.dart
@@ -271,7 +280,7 @@ jobs:
       - name: Diary provenance, scoped lookup and retention regression
         working-directory: app
         run: >-
-          flutter test --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/first_channel_trace_storage_v595_test.dart test/capability_help_page_test.dart
           test/video_story_test.dart test/video_story_time_test.dart test/video_asr_test.dart test/lens_freshness_test.dart
           test/shared_video_notes_test.dart test/video_review_v042295_test.dart test/shared_video_task_test.dart
@@ -300,11 +309,11 @@ jobs:
         working-directory: app
         run: |
           python3 tools/test_chat_memory_22.py
-          flutter test --timeout 120s --reporter expanded test/account_balances_test.dart test/first_channel_settings_test.dart test/m_plan_quota_test.dart test/original_recall_test.dart test/memory_retrieval_policy_test.dart test/conversation_history_v042126_test.dart test/memory_exam_22_test.dart test/memory_benchmark_test.dart test/monthly_rest_days_test.dart
+          python3 tools/run_flutter_group.py --timeout 120s test/account_balances_test.dart test/first_channel_settings_test.dart test/m_plan_quota_test.dart test/original_recall_test.dart test/memory_retrieval_policy_test.dart test/conversation_history_v042126_test.dart test/memory_exam_22_test.dart test/memory_benchmark_test.dart test/monthly_rest_days_test.dart
       - name: Tool request prefixes, permission changes and channel isolation
         working-directory: app
         run: |
-          flutter test --timeout 90s --reporter expanded test/on_demand_agent_v042127_test.dart test/deepseek_prompt_cache_shape_v04189_test.dart test/deepseek_cache_audit_v04285_test.dart test/cedar_plan_messages_v595_test.dart
+          python3 tools/run_flutter_group.py --timeout 90s test/on_demand_agent_v042127_test.dart test/deepseek_prompt_cache_shape_v04189_test.dart test/deepseek_cache_audit_v04285_test.dart test/cedar_plan_messages_v595_test.dart
       - name: Portable backup, secure settings and local work before paid requests
         run: |
           python3 app/tools/validate_v04256_share_portable_state.py
@@ -317,11 +326,11 @@ jobs:
       - name: Island experience, spending, subscription migration and privacy
         working-directory: app
         run: |
-          flutter test --timeout 120s --reporter expanded \
+          python3 tools/run_flutter_group.py --timeout 120s \
             test/*_v597_test.dart test/stability_repair_v042134_test.dart test/creative_autonomy_test.dart \
             test/fishbowl_continuity_v567_test.dart test/fishbowl_media_v567_test.dart
       - name: Cache prefix, offpeak scheduling and durable usage regression
-        run: flutter test --timeout 60s --reporter expanded test/background_cost_cache_v042163_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/background_cost_cache_v042163_test.dart
         working-directory: app
       - name: Read the pinned official revision for an offline island check
         id: island-lock
@@ -351,7 +360,7 @@ jobs:
         working-directory: app
         run: |
           python3 tools/validate_first_channel_routes.py
-          flutter test --timeout 120s --reporter expanded \
+          python3 tools/run_flutter_group.py --timeout 120s \
             test/cedar_plan_messages_v595_test.dart test/first_channel_trace_v595_test.dart \
             test/first_channel_trace_storage_v595_test.dart test/island_share_quality_v595_test.dart \
             test/history_retention_v605_test.dart test/memory_repair_v606_test.dart \
@@ -377,7 +386,7 @@ jobs:
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
         working-directory: app
         run: >-
-          flutter test --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/fishbowl_sharing_v588_test.dart test/fishbowl_identity_v576_test.dart
           test/fishbowl_event_memory_v570_test.dart test/fishbowl_event_recovery_v571_test.dart
           test/fishbowl_snapshot_v570_test.dart test/fishbowl_visit_v577_test.dart
@@ -398,13 +407,13 @@ jobs:
       - name: Thread closure, daily context and relationship refresh
         working-directory: app
         run: >-
-          flutter test --timeout 120s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 120s
           test/thread_closure_v592_test.dart test/daily_continuity_v17_test.dart
           test/diary_retry_repository_v04269_test.dart test/relationship_refresh_v042164_test.dart
           test/proactive_feedback_v10_test.dart
       - name: Isolated memory benchmark, Live2D preferences and backup page
         working-directory: app
-        run: flutter test --timeout 120s --reporter expanded test/memory_benchmark_test.dart test/live2d_settings_page_test.dart test/portable_live2d_refresh_v04258_test.dart test/backup_page_v04280_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 120s test/memory_benchmark_test.dart test/live2d_settings_page_test.dart test/portable_live2d_refresh_v04258_test.dart test/backup_page_v04280_test.dart
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -420,87 +429,87 @@ jobs:
           ./gradlew :app:help -PskipGenieNativeBuild=true --quiet
       - name: Playback ownership, attachment refresh, diary and wish eligibility
         working-directory: app
-        run: flutter test --timeout 90s --reporter expanded test/reply_revision_ownership_test.dart test/fourth_group_presentation_test.dart test/tts_playback_queue_test.dart test/phone_history_retention_test.dart test/companion_wish_lifecycle_test.dart test/word_slice_bridge_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 90s test/reply_revision_ownership_test.dart test/fourth_group_presentation_test.dart test/tts_playback_queue_test.dart test/phone_history_retention_test.dart test/companion_wish_lifecycle_test.dart test/word_slice_bridge_test.dart
       - name: Context attribution, topic progress, concurrent embeddings and private recall export
         working-directory: app
-        run: flutter test --timeout 90s --reporter expanded test/turn_recall_trace_test.dart test/form_context_continuity_test.dart test/proactive_topic_evidence_test.dart test/local_semantic_index_test.dart test/qq_group_runtime_v042137_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 90s test/turn_recall_trace_test.dart test/form_context_continuity_test.dart test/proactive_topic_evidence_test.dart test/local_semantic_index_test.dart test/qq_group_runtime_v042137_test.dart
       - name: External action receipts, original image recovery and reminder retries
         working-directory: app
-        run: flutter test --timeout 90s --reporter expanded test/mcp_transport_boundary_test.dart test/qq_recovery_v042148_test.dart test/creative_delivery_test.dart test/calendar_reminder_delivery_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 90s test/mcp_transport_boundary_test.dart test/qq_recovery_v042148_test.dart test/creative_delivery_test.dart test/calendar_reminder_delivery_test.dart
       - name: Reply revision, vision and translation ownership
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/reply_revision_ownership_test.dart test/message_language_variant_service_test.dart test/conversation_source_store_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/reply_revision_ownership_test.dart test/message_language_variant_service_test.dart test/conversation_source_store_test.dart
       - name: Proactive topic evidence and visible chat glyphs
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/proactive_topic_evidence_test.dart test/proactive_presentation_v17_test.dart test/memory_grounding_policy_test.dart test/word_slice_bridge_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/proactive_topic_evidence_test.dart test/proactive_presentation_v17_test.dart test/memory_grounding_policy_test.dart test/word_slice_bridge_test.dart
       - name: Game rule correction persistence, isolation and retraction
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/cedar_rule_corrections_v042201_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/cedar_rule_corrections_v042201_test.dart
       - name: Check default and temporary forms of address
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/user_address_policy_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/user_address_policy_test.dart
       - name: QQ exported pitch, cancellation and reference selection regression
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/album_sticker_picker_v042204_test.dart test/collected_stickers_v042203_test.dart test/sticker_workbench_v04274_test.dart test/portable_snapshot_v04256_test.dart test/qq_voice_pitch_v042166_test.dart test/qq_voice_v042146_test.dart test/tts_playback_tuning_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/album_sticker_picker_v042204_test.dart test/collected_stickers_v042203_test.dart test/sticker_workbench_v04274_test.dart test/portable_snapshot_v04256_test.dart test/qq_voice_pitch_v042166_test.dart test/qq_voice_v042146_test.dart test/tts_playback_tuning_test.dart
       - name: Paid local continuation and deferred summary scan regression
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/offpeak_recovery_v042165_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/offpeak_recovery_v042165_test.dart
       - name: Relationship live detail refresh regression
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/relationship_refresh_v042164_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/relationship_refresh_v042164_test.dart
       - name: QQ media quality and bounded creative visual review
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/qq_media_quality_v042173_test.dart test/creative_visual_review_v042173_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/qq_media_quality_v042173_test.dart test/creative_visual_review_v042173_test.dart
       - name: DeepSeek layered expressions, audio mouth and sustained posture regression
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/deepseek_layered_v042169_test.dart test/avatar_wish_parity_v042167_test.dart test/deepseek_stage3_v042159_test.dart test/deepseek_motion_planner_v042157_test.dart test/deepseek_presentation_owner_v042157_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/deepseek_layered_v042169_test.dart test/avatar_wish_parity_v042167_test.dart test/deepseek_stage3_v042159_test.dart test/deepseek_motion_planner_v042157_test.dart test/deepseek_presentation_owner_v042157_test.dart
       - name: Dream backlog journal, new arrivals, snapshot and speech face regression
         working-directory: app
-        run: flutter test --timeout 90s --reporter expanded test/dream_catchup_v042168_test.dart test/memory_reaudit_v042168_test.dart test/memory_revision_continuity_test.dart test/nightly_dream_test.dart test/dream_source_continuity_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 90s test/dream_catchup_v042168_test.dart test/memory_reaudit_v042168_test.dart test/memory_revision_continuity_test.dart test/nightly_dream_test.dart test/dream_source_continuity_test.dart
       - name: Illustration delivery, retry and shared-media regression
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/illustration_flow_test.dart test/diary_retry_repository_v04269_test.dart test/creative_illustration_test.dart test/proactive_presentation_v17_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/illustration_flow_test.dart test/diary_retry_repository_v04269_test.dart test/creative_illustration_test.dart test/proactive_presentation_v17_test.dart
       - name: Conservative third-channel health and effective test configuration regression
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/conservative_third_channel_v042158_test.dart test/third_transport_v042153_test.dart test/third_channel_network_v042152_test.dart test/third_channel_v042149_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/conservative_third_channel_v042158_test.dart test/third_transport_v042153_test.dart test/third_channel_network_v042152_test.dart test/third_channel_v042149_test.dart
       - name: DeepSeek stage 3 local interactions, head-box and existing ownership
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/deepseek_stage3_v042159_test.dart test/deepseek_motion_planner_v042157_test.dart test/deepseek_presentation_owner_v042157_test.dart test/caicai_stage_editor_test.dart test/live2d_settings_page_test.dart test/caicai_live2d_stage_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/deepseek_stage3_v042159_test.dart test/deepseek_motion_planner_v042157_test.dart test/deepseek_presentation_owner_v042157_test.dart test/caicai_stage_editor_test.dart test/live2d_settings_page_test.dart test/caicai_live2d_stage_test.dart
       - name: DeepSeek Live2D stage 2 independent planner and playback regression
         working-directory: app
-        run: flutter test --timeout 60s --reporter expanded test/deepseek_motion_planner_v042157_test.dart test/deepseek_presentation_owner_v042157_test.dart test/dual_live2d_profiles_v042154_test.dart test/speech_presentation_owner_v042121_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/deepseek_motion_planner_v042157_test.dart test/deepseek_presentation_owner_v042157_test.dart test/dual_live2d_profiles_v042154_test.dart test/speech_presentation_owner_v042121_test.dart
       - name: QQ full-group self mention and identity recovery regression
-        run: flutter test --timeout 60s --reporter expanded test/qq_mentions_v042156_test.dart test/qq_addressing_receipts_v042148_test.dart test/qq_group_runtime_v042137_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/qq_mentions_v042156_test.dart test/qq_addressing_receipts_v042148_test.dart test/qq_group_runtime_v042137_test.dart
         working-directory: app
       - name: QQ recovery, API saving, proactive audio and dream regression
-        run: flutter test --timeout 60s --reporter expanded test/qq_stability_v042155_test.dart test/work_api_save_v042155_test.dart test/qq_group_runtime_v042137_test.dart test/proactive_presentation_v042145_test.dart test/nightly_dream_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/qq_stability_v042155_test.dart test/work_api_save_v042155_test.dart test/qq_group_runtime_v042137_test.dart test/proactive_presentation_v042145_test.dart test/nightly_dream_test.dart
         working-directory: app
       - name: Dual Live2D identity, restore and existing presentation regression
-        run: flutter test --timeout 60s --reporter expanded test/dual_live2d_profiles_v042154_test.dart test/caicai_stage_editor_test.dart test/portable_live2d_refresh_v04258_test.dart test/caicai_live2d_stage_test.dart test/live2d_settings_page_test.dart test/caicai_motion_planner_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/dual_live2d_profiles_v042154_test.dart test/caicai_stage_editor_test.dart test/portable_live2d_refresh_v04258_test.dart test/caicai_live2d_stage_test.dart test/live2d_settings_page_test.dart test/caicai_motion_planner_test.dart
         working-directory: app
       - name: Creative page bridge failure recovery
         run: node app/tools/test_creative_bridge.mjs
       - name: Third transport reuse, sharing settlement and image sender regression
-        run: flutter test --timeout 60s --reporter expanded test/third_transport_v042153_test.dart test/share_queue_v042153_test.dart test/image_sender_grounding_v042153_test.dart test/proactive_source_fence_g3_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/third_transport_v042153_test.dart test/share_queue_v042153_test.dart test/image_sender_grounding_v042153_test.dart test/proactive_source_fence_g3_test.dart
         working-directory: app
       - name: Third channel, vision routing and QQ participation regression
-        run: flutter test --timeout 60s --reporter expanded test/third_channel_v042149_test.dart test/third_channel_chat_v042149_test.dart test/qq_participation_v042149_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/third_channel_v042149_test.dart test/third_channel_chat_v042149_test.dart test/qq_participation_v042149_test.dart
         working-directory: app
       - name: QQ continuation receipts and independent reasoning regression
-        run: flutter test --timeout 60s --reporter expanded test/qq_continuation_v042150_test.dart test/third_effort_v042150_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/qq_continuation_v042150_test.dart test/third_effort_v042150_test.dart
         working-directory: app
       - name: Public gateway health deadlines, cancellation and private diagnostics regression
-        run: flutter test --timeout 60s --reporter expanded test/third_channel_network_v042152_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/third_channel_network_v042152_test.dart
         working-directory: app
       - name: Foreground Cedar control, atomic state and QQ terminal-media regression
-        run: flutter test --timeout 60s --reporter expanded test/cedar_control_commit_v042151_test.dart test/qq_consumption_media_v042151_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/cedar_control_commit_v042151_test.dart test/qq_consumption_media_v042151_test.dart
         working-directory: app
       - name: QQ, game and web recovery regression
-        run: flutter test --timeout 60s --reporter expanded test/qq_addressing_receipts_v042148_test.dart test/cedar_media_recovery_v042148_test.dart test/qq_recovery_v042148_test.dart test/qq_persona_clock_errors_v042148_test.dart test/web_share_recovery_v042148_test.dart test/qq_delivery_repair_v042147_test.dart test/qq_voice_v042146_test.dart test/qq_echo_v042146_test.dart test/qq_media_share_v042137_test.dart test/proactive_presentation_v042145_test.dart test/qq_speaker_identity_v042145_test.dart test/speech_presentation_owner_v042121_test.dart test/tts_playback_queue_test.dart test/playback_owner_v042104_test.dart test/stability_repair_v042134_test.dart test/qq_context_repair_v042144_test.dart test/cedar_parked_selection_v042144_test.dart test/qq_material_v042143_test.dart test/qq_gif_v042143_test.dart test/qq_group_runtime_v042137_test.dart test/qq_followup_v042142_test.dart test/proactive_night_v042142_test.dart test/daily_wake_v04275_test.dart test/desire_core_policy_v031_test.dart test/qq_learning_sketch_v042141_test.dart test/qq_archives_v042140_test.dart test/game_execution_v042140_test.dart
+        run: python3 tools/run_flutter_group.py --timeout 60s test/qq_addressing_receipts_v042148_test.dart test/cedar_media_recovery_v042148_test.dart test/qq_recovery_v042148_test.dart test/qq_persona_clock_errors_v042148_test.dart test/web_share_recovery_v042148_test.dart test/qq_delivery_repair_v042147_test.dart test/qq_voice_v042146_test.dart test/qq_echo_v042146_test.dart test/qq_media_share_v042137_test.dart test/proactive_presentation_v042145_test.dart test/qq_speaker_identity_v042145_test.dart test/speech_presentation_owner_v042121_test.dart test/tts_playback_queue_test.dart test/playback_owner_v042104_test.dart test/stability_repair_v042134_test.dart test/qq_context_repair_v042144_test.dart test/cedar_parked_selection_v042144_test.dart test/qq_material_v042143_test.dart test/qq_gif_v042143_test.dart test/qq_group_runtime_v042137_test.dart test/qq_followup_v042142_test.dart test/proactive_night_v042142_test.dart test/daily_wake_v04275_test.dart test/desire_core_policy_v031_test.dart test/qq_learning_sketch_v042141_test.dart test/qq_archives_v042140_test.dart test/game_execution_v042140_test.dart
         working-directory: app
       - name: Focused source and background regression suite
         run: >-
-          flutter test --timeout 60s --reporter expanded
+          python3 tools/run_flutter_group.py --timeout 60s
           test/agent_task_loop_v04150_test.dart
           test/agent_protocol_v042131_test.dart
           test/reply_recovery_v042132_test.dart
@@ -614,6 +623,9 @@ jobs:
           test/memory_grounding_policy_test.dart
           test/wish_review_v04286_test.dart
         working-directory: app
+      - name: Include any remaining Flutter tests
+        working-directory: app
+        run: python3 tools/run_flutter_group.py --timeout 120s --remaining
       - name: Upload model dialogue UI preview
         if: always()
         uses: actions/upload-artifact@v4
@@ -639,3 +651,4 @@ jobs:
           install -D -m 0644 ../tools/ci/maven-central.gradle ~/.gradle/init.d/companion-maven-central.gradle
           chmod +x gradlew
           ./gradlew -p ../tools/voice_export_tests testDebugUnitTest --stacktrace
+          python3 ../tools/verify_recovery_native_tests.py --isolated

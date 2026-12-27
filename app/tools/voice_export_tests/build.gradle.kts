@@ -4,23 +4,26 @@ plugins {
 }
 val syncProductionSources = tasks.register<Sync>("syncProductionSources") {
     from("../../android/app/src/main/kotlin/com/aicompanion/localfirst") {
+        include("HistoricalProcessExits.kt", "GalleryImageWriter.kt", "MemoryGalaxyFiles.kt")
         include("MessageChannelStatus.kt", "CurrentAppResolver.kt", "CompanionRuntimeState.kt")
         include("RoomTiltFilter.kt", "OverlayBubblePosition.kt", "pet/PetOverlayContract.kt")
         include("GeneratedImageLibrary.kt", "SongLibraryFiles.kt", "PlaybackSessionRegistry.kt", "VoiceExportPcmTuning.kt", "VoiceExportOwnership.kt", "memory/BgeTokenizer.kt")
     }
     from("../../android/app/src/main/kotlin/com/catkiss62/geniettsbenchmark") {
+        include("BenchmarkModels.kt", "VoiceProfileCatalog.kt")
         include("InferenceResources.kt", "TtsCheckpointPolicy.kt")
     }
     into(layout.buildDirectory.dir("generated/production-sources"))
 }
 val syncProductionTests = tasks.register<Sync>("syncProductionTests") {
     from("../../android/app/src/test/kotlin/com/aicompanion/localfirst") {
+        include("OverlayHistoricalProcessExitsTest.kt", "OverlayGalleryImageWriterTest.kt", "MemoryGalaxyFilesTest.kt")
         include("OverlayMessageChannelTest.kt", "OverlayForegroundWindowTest.kt")
         include("RoomTiltFilterTest.kt", "OverlayBubblePositionTest.kt", "pet/R22PetPolicyTest.kt")
         include("singing/R21SongLibraryTest.kt", "R21PlaybackSessionTest.kt", "VoiceExportPcmTuningTest.kt", "VoiceExportOwnershipTest.kt", "memory/BgeTokenizerTest.kt")
     }
     from("../../android/app/src/test/kotlin/com/catkiss62/geniettsbenchmark") {
-        include("R21InferenceTest.kt")
+        include("R21InferenceTest.kt", "VerifiedRuntimeConfigTest.kt")
     }
     into(layout.buildDirectory.dir("generated/production-tests"))
 }

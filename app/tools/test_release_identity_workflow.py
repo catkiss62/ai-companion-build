@@ -5,6 +5,7 @@ verification remains the build workflow's job.
 """
 from pathlib import Path
 import json
+import shutil
 import os
 import subprocess
 import tempfile
@@ -107,7 +108,13 @@ def run(script, scenario, expect_success, kind):
         apk = base / 'app/build/app/outputs/flutter-apk/app-release.apk'
         apk.parent.mkdir(parents=True)
         apk.write_bytes(b'synthetic APK')
-        (base / 'app/pubspec.yaml').write_text('version: 0.42.113+357\n')
+        (base / 'app/tools').mkdir()
+        shutil.copyfile(ROOT / 'app/tools/release_identity.sh', base / 'app/tools/release_identity.sh')
+        version = '0.50.902+1142' if scenario == 'renumbered' else '0.42.113+357'
+        source = '# version: 0.42.100+344\nversion: ' + version + '\n'
+        if scenario == 'ambiguous':
+            source += 'version: 0.42.188+432\n'
+        (base / 'app/pubspec.yaml').write_text(source)
         (base / 'app/app-release.apk.sha256').write_text('fixture  app/build/app/outputs/flutter-apk/app-release.apk\n')
         env = {**os.environ, 'PATH': str(binary) + os.pathsep + os.environ['PATH'],
                'CASE': scenario, 'CERT': CERT, 'OTHER': OTHER,
@@ -122,6 +129,9 @@ def run(script, scenario, expect_success, kind):
         result = subprocess.run(['bash', '-c', script], cwd=base, env=env,
                                 capture_output=True, text=True, timeout=15)
         assert (result.returncode == 0) == expect_success, (kind, scenario, result.stdout, result.stderr)
+        if scenario == 'ambiguous':
+            assert not (base / 'calls').exists()
+            return
         calls = [json.loads(line) for line in (base / 'calls').read_text().splitlines()]
         if kind == 'signer':
             assert not any('-genkeypair' in call or call[1:3] in
@@ -131,7 +141,27 @@ def run(script, scenario, expect_success, kind):
             mutations = [call for call in calls if call[1:3] in
                          (['release', 'edit'], ['release', 'upload'])]
             if scenario == 'published': assert not mutations
-            else: assert any(call[1:3] == ['release', 'upload'] for call in mutations)
+            else:
+                tag = 'v' + version.split('+')[0] + '-companion-test'
+                stem = 'AI-Companion-v' + version.replace('+', '-') + '-Companion-'
+                upload = next(call for call in mutations if call[1:3] == ['release', 'upload'])
+                assert upload[3] == tag
+                monitor = stem + 'CI-Monitor.txt'
+                assert any(Path(arg).name == monitor for arg in upload)
+                success = 'status=success' in script
+                body = (base / ('app' if success else '') / monitor).read_text()
+                assert f'version={version}\n' in body and 'head_sha=fixture-head' in body
+                if success:
+                    assert f'apk={stem}APK.apk\n' in body
+                    assert all(f'app/{stem}APK.apk{ext}' in upload for ext in ('', '.sha256'))
+                for call in calls:
+                    if call[1:3] in (['release', 'create'], ['release', 'edit']):
+                        assert call[3] == tag
+                        assert version in call[call.index('--title') + 1]
+                        notes = call[call.index('--notes') + 1]
+                        assert version in notes and 'fixture-head' in notes and '第七批' not in notes
+                status = 'success' if success else 'failure'
+                assert any(f'message=Update v{version} CI {status} monitor' in call for call in calls)
 
 
 def main():
@@ -152,8 +182,8 @@ def main():
     for scenario in ('good', 'wrong_package', 'wrong_version', 'wrong_code'):
         run(package, scenario, scenario == 'good', 'package'); count += 1
     for script in (publish, failure):
-        for scenario in ('good', 'new_draft', 'published'):
-            run(script, scenario, scenario != 'published', 'release'); count += 1
+        for scenario in ('good', 'new_draft', 'published', 'renumbered', 'ambiguous'):
+            run(script, scenario, scenario not in ('published', 'ambiguous'), 'release'); count += 1
     print(f'{count} isolated release identity/workflow cases passed; no live keys or network used.')
 
 

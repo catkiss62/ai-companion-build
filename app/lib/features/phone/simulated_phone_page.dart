@@ -1459,17 +1459,19 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
       );
       return;
     }
+    final selected = widget.item;
     final saved = await AndroidBridge.instance.saveImageToGallery(
       sourcePath: file.path,
       suggestedName:
           widget.item.title.isEmpty ? 'AI_Companion_Image' : widget.item.title,
       mimeType: widget.item.originalMimeType,
+      stillCurrent: () async => mounted && identical(widget.item, selected),
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          saved ? '已保存到手机相册的 AI Companion 文件夹' : '保存失败，请确认系统相册可用',
+          saved ? '已保存到手机相册的 AI Companion 文件夹' : '保存失败，请检查相册权限和存储空间',
         ),
       ),
     );

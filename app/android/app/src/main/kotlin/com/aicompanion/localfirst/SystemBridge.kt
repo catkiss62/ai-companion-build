@@ -179,7 +179,7 @@ class SystemBridge(
                     result.success(requested)
                 }
                 "capabilityStatus" -> result.success(capabilityStatus())
-                "preflightStatus" -> result.success(preflightStatus())
+                "preflightStatus" -> preflightStatus(call.argument<Boolean>("quick") == true, result)
                 "runtimeDiagnostics" -> result.success(
                     RuntimeDiagnosticStore.snapshot(activity, call.argument<Int>("limit") ?: 120),
                 )
@@ -226,6 +226,7 @@ class SystemBridge(
                     sourcePath = call.argument<String>("sourcePath") ?: "",
                     suggestedName = call.argument<String>("suggestedName") ?: "AI_Companion_Image",
                     mimeType = call.argument<String>("mimeType") ?: "image/jpeg",
+                    requestAccess = call.argument<Boolean>("requestAccess") != false,
                     result = result,
                 )
                 "openOverlaySettings" -> {
@@ -485,11 +486,22 @@ class SystemBridge(
         sourcePath: String,
         suggestedName: String,
         mimeType: String,
+        requestAccess: Boolean,
         result: MethodChannel.Result,
     ) {
         val source = File(sourcePath)
         if (!source.exists() || !source.isFile || source.length() <= 0L) {
             result.error("image_source_missing", "Album original is missing", null)
+            return
+        }
+        if (GalleryImageWriter.needsWritePermission(activity)) {
+            if (requestAccess) {
+                requestPermissions(
+                    arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_GALLERY_WRITE, result,
+                )
+            } else {
+                result.success(mapOf("saved" to false))
+            }
             return
         }
         val safeMime = if (mimeType.startsWith("image/")) mimeType else "image/jpeg"
@@ -511,21 +523,20 @@ class SystemBridge(
             var inserted: Uri? = null
             runCatching {
                 val resolver = activity.contentResolver
-                val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                } else {
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    @Suppress("DEPRECATION")
+                    val pictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+                    val uri = GalleryImageWriter.saveLegacy(source, stem, extension, safeMime, pictures) {
+                        resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it)
+                    }
+                    return@runCatching mapOf("saved" to true, "uri" to uri.toString())
                 }
+                val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
                     put(MediaStore.Images.Media.MIME_TYPE, safeMime)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        put(
-                            MediaStore.Images.Media.RELATIVE_PATH,
-                            "${Environment.DIRECTORY_PICTURES}/AI Companion",
-                        )
-                        put(MediaStore.Images.Media.IS_PENDING, 1)
-                    }
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/AI Companion")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
                 inserted = requireNotNull(resolver.insert(collection, values)) {
                     "mediastore_insert_failed"
@@ -533,14 +544,13 @@ class SystemBridge(
                 requireNotNull(resolver.openOutputStream(inserted!!, "w")).use { output ->
                     source.inputStream().use { input -> input.copyTo(output) }
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    resolver.update(
-                        inserted!!,
-                        ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) },
-                        null,
-                        null,
-                    )
-                }
+                val published = resolver.update(
+                    inserted!!,
+                    ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) },
+                    null,
+                    null,
+                )
+                check(published == 1) { "mediastore_publish_failed" }
                 mapOf("saved" to true, "uri" to inserted.toString())
             }.onSuccess { payload ->
                 activity.runOnUiThread { result.success(payload) }
@@ -594,9 +604,17 @@ class SystemBridge(
     ) {
         if (permissionRequestCode != requestCode) return
         val ok = grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }
-        permissionResult?.success(ok)
+        val pending = permissionResult
         permissionResult = null
         permissionRequestCode = null
+        if (requestCode == REQUEST_GALLERY_WRITE) {
+            // Dart must recheck the selected archive after the system dialog.
+            val granted = ok && !activity.isFinishing && !activity.isDestroyed &&
+                !GalleryImageWriter.needsWritePermission(activity)
+            pending?.success(mapOf("saved" to false, "galleryPermissionGranted" to granted))
+        } else {
+            pending?.success(ok)
+        }
     }
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -1465,8 +1483,29 @@ class SystemBridge(
         )
     }
 
-    private fun preflightStatus(): Map<String, Any> =
-        NativePreflightProbe.collect(activity, capabilityStatus())
+    private fun preflightStatus(quick: Boolean, result: MethodChannel.Result) {
+        val context = activity.applicationContext
+        val capabilities = if (quick) emptyMap() else capabilityStatus()
+        // The quick result only needs the app version. Binder history and
+        // bounded ANR/tombstone reads belong exclusively to a full report.
+        Thread({
+            val snapshot = runCatching {
+                if (quick) {
+                    mapOf("app" to NativePreflightProbe.appInfo(context))
+                } else {
+                    val exits = runCatching { historicalExitReason(context) }
+                        .getOrDefault(emptyMap())
+                    NativePreflightProbe.collect(context, capabilities + exits)
+                }
+            }
+            Handler(Looper.getMainLooper()).post {
+                snapshot.fold(
+                    onSuccess = { result.success(it) },
+                    onFailure = { result.error("preflight_status", it.javaClass.simpleName, null) },
+                )
+            }
+        }, "companion-preflight").start()
+    }
 
     private fun capabilityStatus(): Map<String, Any> {
         val accessibilityStatus = accessibilityServiceStatus()
@@ -1494,51 +1533,34 @@ class SystemBridge(
             putAll(CurrentAppResolver.diagnosticStatus(activity))
             putAll(CompanionNotification.diagnosticStatus(activity))
             putAll(DelayedProactiveTestReceiver.diagnosticStatus(activity))
-            putAll(historicalExitReason())
         }
     }
 
-    private fun historicalExitReason(): Map<String, Any> {
+    private fun historicalExitReason(context: Context): Map<String, Any> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyMap()
-        val manager = activity.getSystemService(ActivityManager::class.java)
-        val exits = runCatching {
-            manager.getHistoricalProcessExitReasons(activity.packageName, 0, 32)
-        }.getOrNull() ?: return emptyMap()
-        val child = exits.filter { it.processName == "${activity.packageName}:genie_tts" }
-            .maxByOrNull { it.timestamp }
-        val childSummary = if (child == null) emptyMap() else mapOf<String, Any>(
-            "historicalTtsChildExitReason" to exitReasonKey(child.reason),
-            "historicalTtsChildExitAt" to child.timestamp,
-            "historicalTtsChildExitStatus" to child.status)
-        // A normal TTS child shutdown must not hide the main app's last crash.
-        val info = exits.filter { it.processName == activity.packageName }
-            .maxByOrNull { it.timestamp } ?: return childSummary
-        val anrTraceSummary = if (info.reason == ApplicationExitInfo.REASON_ANR) {
-            HistoricalAnrTraceSanitizer.summarize(
-                runCatching { info.traceInputStream }.getOrNull(),
-            )
-        } else HistoricalAnrTraceSanitizer.summarize(null)
-        val nativeTraceSummary = if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE
-        ) {
-            HistoricalNativeTombstoneSanitizer.summarize(
-                runCatching { info.traceInputStream }.getOrNull(),
-            )
-        } else HistoricalNativeTombstoneSanitizer.summarize(null)
-        return mapOf(
-            "historicalExitReason" to exitReasonKey(info.reason),
-            "historicalExitAt" to info.timestamp,
-            "historicalExitStatus" to info.status,
-            "historicalExitImportance" to info.importance,
-            "historicalExitProcessRole" to if (
-                info.processName.endsWith(":genie_tts")
-            ) "tts_child" else "app_process",
-            "historicalExitPssKb" to info.pss,
-            "historicalExitRssKb" to info.rss,
-            "historicalExitDescriptionIncluded" to false,
-            "historicalExitTraceIncluded" to false,
-        ) + anrTraceSummary + nativeTraceSummary + childSummary
+        val manager = context.getSystemService(ActivityManager::class.java)
+        val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 32)
+        return HistoricalProcessExits.summarize(context.packageName, exits.map { info ->
+            HistoricalProcessExits.Exit(
+                process = info.processName,
+                reason = exitReasonKey(info.reason),
+                at = info.timestamp,
+                status = info.status,
+                importance = info.importance,
+                pssKb = info.pss,
+                rssKb = info.rss,
+            ) {
+                val anr = if (info.reason == ApplicationExitInfo.REASON_ANR) {
+                    runCatching { info.traceInputStream }.getOrNull()
+                } else null
+                val native = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                    runCatching { info.traceInputStream }.getOrNull()
+                } else null
+                HistoricalAnrTraceSanitizer.summarize(anr) +
+                    HistoricalNativeTombstoneSanitizer.summarize(native)
+            }
+        })
     }
 
     private fun exitReasonKey(reason: Int): String = when (reason) {
@@ -1584,7 +1606,13 @@ class SystemBridge(
         }
         permissionResult = result
         permissionRequestCode = requestCode
-        activity.requestPermissions(permissions, requestCode)
+        try {
+            activity.requestPermissions(permissions, requestCode)
+        } catch (_: RuntimeException) {
+            permissionResult = null
+            permissionRequestCode = null
+            result.error("permission_unavailable", "Unable to request permission", null)
+        }
     }
 
     private fun setOverlayUnread(count: Int, messageId: String? = null) {
@@ -1889,6 +1917,7 @@ class SystemBridge(
         private const val REQUEST_PLAIN_BACKUP_SAVE = 4210
         private const val REQUEST_PLAIN_BACKUP_OPEN = 4211
         private const val REQUEST_TTS_ROBERTA_OPEN = 4212
+        private const val REQUEST_GALLERY_WRITE = 4213
         private const val MAX_PLAIN_BACKUP_BYTES = 8L * 1024L * 1024L * 1024L
         private const val MAX_PROMPT_PACK_BYTES = 2 * 1024 * 1024
         private const val MAX_WORK_EXPORT_BYTES = 18 * 1024 * 1024

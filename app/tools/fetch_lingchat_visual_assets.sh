@@ -27,7 +27,7 @@ download_lfs() {
     return
   fi
   encoded="$(jq -rn --arg value "$source_path" '$value|@uri')"
-  pointer="$(curl -sS --fail --retry 3 --max-time 60 "${RAW_ROOT}/${encoded}")"
+  pointer="$(curl -sS --fail --retry 5 --max-time 60 "${RAW_ROOT}/${encoded}")"
   oid="$(sed -n 's/^oid sha256://p' <<<"$pointer")"
   size="$(sed -n 's/^size //p' <<<"$pointer")"
   test -n "$oid"
@@ -39,7 +39,7 @@ download_lfs() {
       return
     fi
   fi
-  response="$(curl -sS --fail --retry 3 --max-time 60 \
+  response="$(curl -sS --fail --retry 5 --max-time 60 \
     -H 'Accept: application/vnd.git-lfs+json' \
     -H 'Content-Type: application/vnd.git-lfs+json' \
     -H 'User-Agent: git-lfs/3.0' \
@@ -47,7 +47,7 @@ download_lfs() {
     "$LFS_BATCH")"
   href="$(jq -er '.objects[0].actions.download.href' <<<"$response")"
   mkdir -p "$(dirname "$destination")"
-  curl -sS --fail --retry 3 --max-time 180 -o "$destination" "$href"
+  curl -sS --fail --retry 5 --max-time 180 -o "$destination" "$href"
   actual="$(sha256sum "$destination" | cut -d' ' -f1)"
   test "$actual" = "$oid"
   printf '%s  %s\n' "$actual" "${destination#${ASSET_ROOT}/}"
