@@ -1551,9 +1551,15 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
     final library = GeneratedImageLibrary(repository.db);
     try {
       var managedCopy = false;
-      if (item.sourceKind == 'generated_illustration' && item.blobId.isNotEmpty) {
+      final collected = item.lifecycle == CompanionAlbumItem.saved &&
+          !item.nsfw &&
+          companionAlbumLibrarySources.contains(item.sourceKind);
+      final copyId = collected && item.blobId.isEmpty
+          ? item.originalContentSha256
+          : item.blobId;
+      if ((item.sourceKind == 'generated_illustration' || collected) && copyId.isNotEmpty) {
         try {
-          managedCopy = await library.hasCopy(item.blobId);
+          managedCopy = await library.hasCopy(copyId);
         } catch (_) {
           // An unavailable library cannot block removal of an album entry.
         }
@@ -1568,7 +1574,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
       String? note;
       if (managedCopy && choice == AlbumDeleteChoice.albumAndLibrary) {
         try {
-          note = await library.deleteIfUnreferenced(item.blobId);
+          note = await library.deleteIfUnreferenced(copyId);
         } catch (_) {
           note = '已删除收藏，图片库副本的删除结果未能确认。';
         }

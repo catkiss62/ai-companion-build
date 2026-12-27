@@ -537,8 +537,8 @@ class _TransferPageState extends State<TransferPage> {
     final missing = metadata.unresolvedImageCount;
     final previous = metadata.previewOnlyCount - missing;
     return [
-      if (total > 0 && missing == 0) '轻量备份中的 $total 张生图都已找到原图。',
-      if (missing > 0) '轻量备份中的 $total 张生图有 $missing 张未找到原图，继续恢复将只保留预览。'
+      if (total > 0 && missing == 0) '轻量备份中的 $total 张预览图都已找到原图。',
+      if (missing > 0) '轻量备份中的 $total 张预览图有 $missing 张未找到原图，继续恢复将只保留预览。'
           '如有原图片库，建议先取消，在「图片库与轻量备份」中重新授权原目录后再恢复。',
       if (previous > 0) '有 $previous 张图在保存这份备份前就已缺少原图。'
           '如需原图，请使用更早的完整备份，或使用原轻量备份和对应图片库。',
@@ -645,9 +645,9 @@ class _TransferPageState extends State<TransferPage> {
       }
       final bytes = (saved['bytes'] as num?)?.toInt() ?? 0;
       final description = external > 0
-          ? '有 $external 张生图仅含预览，请保留对应图片库并使用支持轻量备份的版本恢复。'
+          ? '有 $external 张图片仅含预览。请保留对应图片库，使用当前或更新版本恢复。'
           : lightweight
-              ? '本次没有可省略的生图原件，已按普通备份保存。'
+              ? '本次没有可省略的图片原件，已按普通备份保存。'
               : '以后恢复时直接选择这个 .aibackup 文件即可，本机仍可继续正常使用。';
       _append(
         '备份文件已保存，文件格式与传输校验通过（'
@@ -862,7 +862,7 @@ class _TransferPageState extends State<TransferPage> {
           ],
         ),
         const SizedBox(height: 4),
-        const Text('备份会自动校验。默认含可用的生图原图、私人记录、应用活动和通知去重摘要。歌曲仅保存记录。换机前请另存「小鲸鱼歌曲库」目录，或在「唱歌记录 → 歌曲云端备份」补传录音，再导出存档。'),
+        const Text('备份会自动校验。默认含可用的生图和相册原图、私人记录、应用活动和通知去重摘要。歌曲仅保存记录。换机前请另存「小鲸鱼歌曲库」目录，或在「唱歌记录 → 歌曲云端备份」补传录音，再导出存档。'),
         const SizedBox(height: 10),
         Row(
           children: [

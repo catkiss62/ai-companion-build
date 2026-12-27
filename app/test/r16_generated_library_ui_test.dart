@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 class _Library extends Fake implements GeneratedImageLibrary {
   bool available = true;
   bool on = false;
+  bool album = false;
   int selected = 0;
   int scans = 0;
   bool fail = false;
@@ -18,9 +19,19 @@ class _Library extends Fake implements GeneratedImageLibrary {
   Future<bool> get enabled async => on;
 
   @override
+  Future<bool> get albumEnabled async => album;
+
+  @override
   Future<void> setEnabled(bool value) async {
     if (fail) throw StateError('unavailable');
     on = value;
+    if (!value) album = false;
+  }
+
+  @override
+  Future<void> setAlbumEnabled(bool value) async {
+    if (!on || fail) throw StateError('unavailable');
+    album = value;
   }
 
   @override
@@ -50,6 +61,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Android 10'), findsOneWidget);
     expect(find.text('自动保存生图原图'), findsNothing);
+    expect(find.text('同时保存相册收藏'), findsNothing);
     expect(find.text('保存轻量备份'), findsNothing);
   });
 
@@ -60,6 +72,9 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: GeneratedLibraryPage(library: library)));
     await tester.pumpAndSettle();
     expect(library.on, isFalse);
+    expect(tester.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, '同时保存相册收藏'),
+    ).onChanged, isNull);
     expect(library.scans, 0);
     expect(library.selected, 0);
     await tester.scrollUntilVisible(
@@ -70,8 +85,63 @@ void main() {
     await _tap(tester, '重新选择图片库目录');
     expect(library.selected, 1);
     expect(library.on, isFalse);
+    expect(library.album, isFalse);
     expect(library.scans, 0);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('collecting older and new album images requires separate opt-in', (tester) async {
+    final library = _Library()..on = true;
+    const albumTitle = '同时保存相册收藏';
+    SwitchListTile albumSwitch() => tester.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, albumTitle),
+    );
+    Future<void> tap(String title) async {
+      await tester.tap(find.text(title));
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(MaterialApp(home: GeneratedLibraryPage(library: library)));
+    await tester.pumpAndSettle();
+    expect(albumSwitch().value, isFalse);
+    await tap('核对并补存');
+    expect(library.album, isFalse);
+    expect(find.textContaining('生图去重后共 3 张'), findsOneWidget);
+
+    library.fail = true;
+    await tap(albumTitle);
+    expect(find.textContaining('操作未完成'), findsOneWidget);
+    expect(albumSwitch().value, isFalse);
+    library.fail = false;
+    await tap(albumTitle);
+    expect(library.album, isTrue);
+    expect(albumSwitch().value, isTrue);
+    expect(find.textContaining('补存已有收藏'), findsOneWidget);
+    await tap('核对并补存');
+    expect(find.textContaining('生图与相册收藏去重后共 3 张'), findsOneWidget);
+    expect(library.scans, 2);
+
+    await tap('自动保存生图原图');
+    expect(library.album, isFalse);
+    expect(albumSwitch().onChanged, isNull);
+    await tap('自动保存生图原图');
+    expect(albumSwitch().value, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reopening reflects album consent and allows disabling it alone', (tester) async {
+    final library = _Library()
+      ..on = true
+      ..album = true;
+    await tester.pumpWidget(MaterialApp(home: GeneratedLibraryPage(library: library)));
+    await tester.pumpAndSettle();
+    final tile = find.widgetWithText(SwitchListTile, '同时保存相册收藏');
+    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(library.on, isTrue);
+    expect(library.album, isFalse);
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+    expect(library.scans, 0);
   });
 
   testWidgets('switch failure is recoverable and only the explicit action requests a light export', (tester) async {

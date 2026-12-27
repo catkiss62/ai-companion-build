@@ -16,6 +16,7 @@ class GeneratedLibraryPage extends StatefulWidget {
 class _GeneratedLibraryPageState extends State<GeneratedLibraryPage> {
   bool? _supported;
   bool? _enabled;
+  bool _albumEnabled = false;
   bool _busy = false;
   String _status = '';
 
@@ -29,10 +30,12 @@ class _GeneratedLibraryPageState extends State<GeneratedLibraryPage> {
     try {
       final supported = await widget.library.supported;
       final enabled = supported && await widget.library.enabled;
+      final albumEnabled = enabled && await widget.library.albumEnabled;
       if (!mounted) return;
       setState(() {
         _supported = supported;
         _enabled = enabled;
+        _albumEnabled = albumEnabled;
         _status = '';
       });
     } catch (_) {
@@ -61,16 +64,30 @@ class _GeneratedLibraryPageState extends State<GeneratedLibraryPage> {
 
   Future<void> _toggle(bool on) => _run(() async {
     await widget.library.setEnabled(on);
-    if (mounted) setState(() => _enabled = on);
+    if (mounted) {
+      setState(() {
+        _enabled = on;
+        if (!on) _albumEnabled = false;
+      });
+    }
     return on
-        ? '已开启。旧图会在后台分批补存，新图完成后自动保存。'
+        ? '已开启生图保存。旧生图会在后台分批补存。'
         : '已停止自动保存，现有图片库副本仍保留。';
+  });
+
+  Future<void> _toggleAlbum(bool on) => _run(() async {
+    await widget.library.setAlbumEnabled(on);
+    if (mounted) setState(() => _albumEnabled = on);
+    return on
+        ? '正在后台补存已有收藏。以后新收藏的图片也会自动保存。'
+        : '已停止保存相册收藏。仍会自动保存生图，已有副本不删除。';
   });
 
   Future<void> _verify() => _run(() async {
     final result = await widget.library.sync(verify: true);
-    if (result.total == 0) return '目前没有需要补存的生图。';
-    return '共 ${result.total} 张，已核对 ${result.saved} 张。'
+    final scope = _albumEnabled ? '生图与相册收藏' : '生图';
+    if (result.total == 0) return '当前范围内没有可核对的图片。';
+    return '${scope}去重后共 ${result.total} 张，已核对 ${result.saved} 张。'
         '${result.failed == 0 ? '' : '有 ${result.failed} 张未核实，备份会保留可用的原图。'}';
   });
 
@@ -94,12 +111,20 @@ class _GeneratedLibraryPageState extends State<GeneratedLibraryPage> {
           else ...[
             const SelectableText('Download/小鲸鱼图片库/'),
             const SizedBox(height: 8),
-            const Text('开启后会把聊天、日记和相册中的生图另存一份，占用额外空间。文件管理器及有权限的应用可能看到这些图片。'),
+            const Text('图片库会在共享目录另存一份原图，占用额外空间。文件管理器和有权限的应用可能看到这些图片。'),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('自动保存生图原图'),
+              subtitle: const Text('包括聊天、日记和相册中的生图。'),
               value: _enabled == true,
               onChanged: _busy || _enabled == null ? null : _toggle,
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('同时保存相册收藏'),
+              subtitle: const Text('把相册里已有和新收藏的聊天图、网页图也存到共享目录。你发来但未被收藏的图片不在其中。'),
+              value: _albumEnabled,
+              onChanged: ready ? _toggleAlbum : null,
             ),
             if (_busy)
               const LinearProgressIndicator()
@@ -114,7 +139,9 @@ class _GeneratedLibraryPageState extends State<GeneratedLibraryPage> {
             const Divider(height: 32),
             Text('轻量备份', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
-            const Text('请使用支持轻量备份的版本恢复。只对已核实的生图用预览代替原图。恢复时会在本机找回原图，找不到就只保留预览。'),
+            const Text('只有核实图片库副本后，备份才可能用预览代替原图。恢复时会在本机找回原图，找不到就只保留预览。'),
+            if (_albumEnabled)
+              const Text('轻量备份含相册收藏预览时，请用当前或更新版本恢复。需用旧版恢复时，请在上一页保存完整备份。'),
             const SizedBox(height: 8),
             const Text('手机丢失时，同机图片库也可能一起丢失。换机前请用上一页的「保存备份」并把文件另存到其他设备。'),
             const SizedBox(height: 10),

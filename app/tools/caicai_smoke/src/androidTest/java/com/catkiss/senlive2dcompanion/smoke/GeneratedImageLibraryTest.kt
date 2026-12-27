@@ -100,6 +100,30 @@ class GeneratedImageLibraryTest {
         }
     }
 
+    @Test fun albumGifRetainsOriginalBytesAndRejectsWrongDigest() {
+        val file = File(ctx.filesDir, "companion_album/originals/${UUID.randomUUID()}.gif")
+        file.parentFile!!.mkdirs()
+        val copy = temporary()
+        try {
+            file.writeBytes(android.util.Base64.decode(
+                "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", android.util.Base64.DEFAULT))
+            val hash = digest(file)
+            assertTrue(runCatching { library().ensure(file.path, "0".repeat(64)) }.isFailure)
+            val uri = library().ensure(file.path, hash)
+            try {
+                assertEquals(uri, library().ensure(file.path, hash))
+                assertTrue(library().copyTo(copy.path, hash, uri))
+                assertEquals(hash, digest(copy))
+                assertTrue(library().remove(uri, hash))
+            } finally {
+                ctx.contentResolver.delete(Uri.parse(uri), null, null)
+            }
+        } finally {
+            file.delete()
+            copy.delete()
+        }
+    }
+
     @Test fun rejectOutOfScopeFilePathsAndTreeGrants() {
         val hash = "a".repeat(64)
         val outside = File(ctx.cacheDir, "$hash.png")

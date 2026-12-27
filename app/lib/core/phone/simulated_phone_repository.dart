@@ -19,6 +19,7 @@ import '../models/daily_continuity.dart';
 import '../models/companion_album.dart';
 import '../models/message_attachment.dart';
 import '../storage/companion_album_storage.dart';
+import '../storage/generated_image_library.dart';
 import '../storage/media_blob_storage.dart';
 import '../storage/message_attachment_storage.dart';
 import '../storage/shared_media_lock.dart';
@@ -404,6 +405,7 @@ class SimulatedPhoneRepository {
     };
     final storage = CompanionAlbumStorage(db: db);
     final attachmentStorage = MessageAttachmentStorage();
+    var recoveredSavedOriginal = false;
     for (final item in items) {
       if (item.hasOriginal || item.sourceKind != 'user_message') continue;
       final attachment = attachments[item.sourceId];
@@ -415,17 +417,23 @@ class SimulatedPhoneRepository {
           source: source,
           extension: p.extension(attachment.originalPath),
         );
-        await db.attachCompanionAlbumOriginal(
+        final attached = await db.attachCompanionAlbumOriginal(
           item.id,
           originalPath: stored.relativePath,
           contentSha256: stored.contentSha256,
           mimeType: attachment.mimeType,
           byteSize: stored.byteSize,
         );
+        if (attached && item.lifecycle == CompanionAlbumItem.saved) {
+          recoveredSavedOriginal = true;
+        }
       } catch (_) {
         // Legacy recovery is best-effort; the thumbnail remains usable.
       }
     }
+    // Recovered originals belong to history. Only resume a backfill already
+    // authorized for that save, never publish them as newly received images.
+    if (recoveredSavedOriginal) GeneratedImageLibrary.resume(db);
   }, db: db);
 
   Future<void> refreshIfDue({DateTime? now}) async {

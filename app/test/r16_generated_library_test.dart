@@ -91,11 +91,13 @@ void main() {
   }
 
   Future<void> album(String sha, {String source = 'generated_illustration',
-      String state = 'saved'}) async {
+      String state = 'saved', int nsfw = 0, String? legacy}) async {
     await sql.insert('companion_album_candidates', {
       'id': sha, 'source_kind': source, 'source_id': sha,
       'category': 'generated', 'lifecycle_state': state, 'content_sha256': sha,
-      'blob_id': sha, 'created_at': 1, 'updated_at': 1,
+      'blob_id': legacy == null ? sha : '', 'created_at': 1, 'updated_at': 1,
+      'original_content_sha256': sha, 'original_status': 'stored', 'nsfw': nsfw,
+      'original_path': legacy ?? 'media/originals/$sha.png',
     });
   }
 
@@ -109,6 +111,88 @@ void main() {
       'width': 1, 'height': 1, 'source': 'assistant_illustration:chat', 'created_at': 1,
     });
   }
+
+  test('only granted saved album originals join the backfill, once per digest', () async {
+    final generated = await blob(20);
+    await album(generated);
+    final expected = <String>[generated];
+    for (final kind in ['user_message', 'public_web', 'user_requested_web', 'fisharchive']) {
+      final id = await blob(20 + expected.length);
+      expected.add(id);
+      await album(id, source: kind);
+    }
+    await message(expected[1], role: 'user');
+    await message(await blob(25), role: 'user');
+    await album(await blob(26), source: 'fishbowl_photo');
+    await album(await blob(27), source: 'public_web', state: 'soft_deleted');
+    await album(await blob(28), source: 'user_message', state: 'rejected');
+    await album(await blob(29), source: 'user_message', nsfw: 1);
+    final preview = await blob(30);
+    await album(preview, source: 'public_web');
+    await db.setSetting('generated_preview_v1:$preview', expected[2]);
+    final mismatch = await blob(31);
+    await album(mismatch, source: 'user_message');
+    await sql.update('companion_album_candidates', {'original_content_sha256': expected[3]},
+        where: 'id=?', whereArgs: [mismatch]);
+    await expectLater(library.setAlbumEnabled(true), throwsStateError);
+    await library.setEnabled(true);
+    expect(await library.albumEnabled, isFalse);
+    await library.resumeBackfill();
+    expect(copies.keys, [generated]);
+    await library.setAlbumEnabled(true);
+    fail.add(expected[2]);
+    await library.resumeBackfill();
+    expect(copies.keys, unorderedEquals(expected.where((id) => !fail.contains(id))));
+    fail.clear();
+    await db.setSetting('illustration_diary_media:also', expected[3]);
+    expect(await library.sync(verify: true), (total: 5, saved: 5, failed: 0));
+    expect(copies.keys, unorderedEquals(expected));
+    expect(calls.where((c) => c == 'ensure'), hasLength(6));
+    await library.setAlbumEnabled(false);
+    expect((await library.sync()).total, 2);
+    expect(copies, hasLength(5));
+    await library.setAlbumEnabled(true);
+    await library.setEnabled(false);
+    await library.setEnabled(true);
+    expect(await library.albumEnabled, isFalse);
+  });
+
+  test('a restore cannot auto-publish history from a different save', () async {
+    await library.setEnabled(true);
+    await library.setAlbumEnabled(true);
+    await db.setSetting('runtime_state_epoch_v1', 'another-save');
+    final drawing = await blob(32);
+    final photo = await blob(33);
+    await album(drawing);
+    await album(photo, source: 'public_web');
+    await library.resumeBackfill();
+    expect(copies, isEmpty);
+    await library.setAlbumEnabled(true);
+    await library.resumeBackfill();
+    expect(copies.keys, [photo]);
+    expect(await library.sync(verify: true), (total: 2, saved: 2, failed: 0));
+    expect(copies.keys, unorderedEquals([photo, drawing]));
+  });
+
+  test('legacy album originals use their own directory and keep deletion tombstones', () async {
+    final id = await blob(34);
+    const relative = 'originals/older_123.gif';
+    final file = File('${root.path}/companion_album/$relative');
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes(originals[id]!);
+    await sql.delete('media_blobs');
+    await album(id, source: 'user_message', legacy: relative);
+    await library.setEnabled(true);
+    await library.setAlbumEnabled(true);
+    expect((await library.sync(verify: true)).saved, 1);
+    expect(copies[id], originals[id]);
+    expect(await library.deleteIfUnreferenced(id), contains('仍在使用'));
+    await db.deleteCompanionAlbumItem(id);
+    expect(await library.deleteIfUnreferenced(id), contains('已同时删除'));
+    await sql.update('companion_album_candidates', {'lifecycle_state': 'saved'});
+    expect((await library.sync(verify: true)).total, 0);
+    expect(copies, isEmpty);
+  });
 
   test('opt in, recover partial backfill, do not publish other or deleted images', () async {
     final chat = await blob(1);

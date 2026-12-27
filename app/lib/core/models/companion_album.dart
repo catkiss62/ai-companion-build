@@ -1,5 +1,11 @@
 import 'dart:convert';
 
+/// Private chat uploads and web results qualify only after an actual save.
+/// The independent Fish Archive collection is a public website, not island media.
+const companionAlbumLibrarySources = <String>{
+  'user_message', 'public_web', 'user_requested_web', 'fisharchive',
+};
+
 /// Only an explicit choice for this image overrides the normal album policy.
 enum ChatImageAlbumChoice {
   skip,

@@ -167,15 +167,19 @@ class _ExportBarrier extends PortableCompanionStorage {
 class _NoOriginalSpace extends SnapshotSpaceGuard {
   @override
   Future<void> requireRoom(String stage, int extraBytes, {int files = 0}) async {
-    if (stage == '恢复生图') throw const FileSystemException('insufficient space for original');
+    if (stage == '恢复原图') throw const FileSystemException('insufficient space for original');
   }
 }
 
 class _LocalImages extends GeneratedImageLibrary {
   _LocalImages(AppDatabase db) : super(db);
   bool verified = true;
+  bool includeAlbum = false;
   List<int>? bytes;
   int reads = 0;
+
+  @override
+  Future<bool> get albumEnabled async => includeAlbum;
 
   @override
   Future<bool> verifyCopy(String sha) async => verified;
@@ -432,7 +436,10 @@ void main() {
     expect(shared.findFile(old.originalPath), isNotNull);
     expect(shared.findFile(next.originalPath), isNotNull);
   });
-  Future<(_LocalImages, MessageAttachment)> generated({bool mixed = false}) async {
+  Future<(_LocalImages, MessageAttachment)> generated({
+    bool mixed = false,
+    String? collectionSource,
+  }) async {
     await db.setSetting('transfer_lock', '0');
     final images = _LocalImages(db);
     service = SnapshotService(db, portableStorage: portable, imageLibrary: images);
@@ -444,13 +451,16 @@ void main() {
       source: 'assistant_illustration:chat', mimeType: 'image/png',
     );
     final ref = await storage.commitDraft(draft, messageId: 'g');
-    await db.insertMessageWithAttachments(
-      ChatMessage(id: 'g', role: 'assistant', content: '保留文字', createdAt: DateTime.now()), [ref],
-    );
-    await db.setSetting('illustration_diary_media:d', ref.blobId);
+    if (collectionSource == null) {
+      await db.insertMessageWithAttachments(
+        ChatMessage(id: 'g', role: 'assistant', content: '保留文字', createdAt: DateTime.now()), [ref],
+      );
+      await db.setSetting('illustration_diary_media:d', ref.blobId);
+    }
     final blob = (await db.mediaBlobById(ref.blobId))!;
-    await (await db.database).insert('companion_album_candidates', {
-      'id': 'album-g', 'source_kind': 'generated_illustration', 'source_id': 'g',
+    final sql = await db.database;
+    await sql.insert('companion_album_candidates', {
+      'id': 'album-g', 'source_kind': collectionSource ?? 'generated_illustration', 'source_id': 'g',
       'category': 'generated', 'lifecycle_state': 'saved', 'blob_id': blob.id,
       'content_sha256': blob.thumbnailSha256, 'thumbnail_path': ref.thumbnailPath,
       'original_path': ref.originalPath, 'original_content_sha256': blob.id,
@@ -458,6 +468,7 @@ void main() {
       'original_status': 'stored', 'width': blob.width, 'height': blob.height,
       'created_at': 1, 'updated_at': 1,
     });
+    await sql.update('media_blobs', {'album_ref_count': 1}, where: 'id=?', whereArgs: [blob.id]);
     if (mixed) {
       final other = await storage.referenceSharedImage(
         await storage.fileFor(ref.originalPath), messageId: 'u', source: 'file', database: db,
@@ -561,6 +572,65 @@ void main() {
     final archive = await service.exportBackupBundle(lightweight: true);
     expect(archive.metadata.externalImageCount, 0);
     expect((await decode(archive.filePath)).findFile(ref.originalPath), isNotNull);
+  });
+
+  test('a collection needs explicit scope and verified bytes, never for full backups', () async {
+    final (images, ref) = await generated(collectionSource: 'public_web');
+    Future<void> expectOriginal({bool light = true}) async {
+      final bundle = await service.exportBackupBundle(lightweight: light);
+      expect(bundle.metadata.externalImageCount, 0);
+      expect(bundle.metadata.protocolVersion, 7);
+      expect((await decode(bundle.filePath)).findFile(ref.originalPath), isNotNull);
+    }
+    await expectOriginal();
+    images.includeAlbum = true;
+    await expectOriginal(light: false);
+    images.verified = false;
+    await expectOriginal();
+  });
+
+  test('a verified collection shared by a user message keeps its original in the ZIP', () async {
+    final (images, ref) = await generated(collectionSource: 'user_message', mixed: true);
+    images.includeAlbum = true;
+    final bundle = await service.exportBackupBundle(lightweight: true);
+    expect(bundle.metadata.externalImageCount, 0);
+    expect((await decode(bundle.filePath)).findFile(ref.originalPath), isNotNull);
+  });
+
+  test('light album restores after opt-out and rejects unrelated or invalid album owners', () async {
+    final (images, ref) = await generated(collectionSource: 'user_requested_web');
+    images.includeAlbum = true;
+    final bundle = await service.exportBackupBundle(lightweight: true);
+    expect(bundle.metadata.externalImageCount, 1);
+    final zip = await decode(bundle.filePath);
+    expect(zip.findFile(ref.originalPath), isNull);
+    final state = object(zip, 'state.json');
+    final row = ((state['tables'] as Map)['companion_album_candidates'] as List).single as Map;
+    for (final source in ['user_message', 'public_web', 'user_requested_web', 'fisharchive']) {
+      row['source_kind'] = source;
+      expect(GeneratedImageSnapshot.validate(state), hasLength(1));
+    }
+    for (final change in <String, Object>{
+      'source_kind': 'fishbowl_photo', 'nsfw': 1, 'lifecycle_state': 'soft_deleted',
+      'original_status': 'missing', 'original_content_sha256': ref.blobId,
+      'content_sha256': 'wrong',
+    }.entries) {
+      final before = row[change.key];
+      row[change.key] = change.value;
+      expect(() => GeneratedImageSnapshot.validate(state), throwsFormatException);
+      row[change.key] = before;
+    }
+    images.includeAlbum = false;
+    final file = await service.attachmentStorage.fileFor(ref.originalPath);
+    await file.delete();
+    final result = await service.restoreBackupBundle(bundle.filePath);
+    expect(result!.metadata.previewOnlyCount, 0);
+    expect(images.reads, 1);
+    expect(await file.readAsBytes(), images.bytes);
+    final restored = (await db.companionAlbumItems()).single;
+    expect(restored.sourceKind, 'user_requested_web');
+    expect(restored.originalContentSha256, ref.blobId);
+    expect(restored.originalPath, ref.originalPath);
   });
 
   test('R16.7 staged original is verified and re-export stays small', () async {

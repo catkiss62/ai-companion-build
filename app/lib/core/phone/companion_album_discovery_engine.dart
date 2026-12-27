@@ -15,6 +15,7 @@ import '../media/assistant_image_attachment_service.dart' show WebVisionUnavaila
 import '../ai/generation_cancellation.dart';
 import 'album_perceptual_hash.dart';
 import '../storage/companion_album_storage.dart';
+import '../storage/generated_image_library.dart';
 import '../storage/message_attachment_storage.dart';
 import '../storage/media_blob_storage.dart';
 import '../storage/shared_media_lock.dart';
@@ -163,6 +164,10 @@ class CompanionAlbumDiscoveryEngine {
       ));
       return 'unsafe_or_empty_source';
     }
+    // Bind this candidate to the save that started the request, before either
+    // the download or vision call can outlive a restore.
+    final albumFence = await db.captureBrainWorkFence();
+    if (albumFence == null) return 'failed';
     final candidateId = _uuid.v4();
     final begun = await db.beginCompanionAlbumCandidate(
       id: candidateId,
@@ -245,7 +250,8 @@ class CompanionAlbumDiscoveryEngine {
         perceptualHash = await AlbumPerceptualHash.fromFile(draft.thumbnailFile);
       }
       final preparedDraft = draft;
-      final completed = await SharedMediaLock.run(() async {
+      final completed = await SharedMediaLock.run<bool?>(() async {
+        if (!await db.brainWorkFenceCurrent(albumFence)) return null;
         if (shouldSave) {
           stage = 'local_write';
           final blob = await attachmentStorage.blobStorage.store(
@@ -312,6 +318,10 @@ class CompanionAlbumDiscoveryEngine {
         }
         return completed;
       }, db: db);
+      if (completed == null) return 'failed';
+      if (completed && shouldSave && savedBlobId.isNotEmpty) {
+        GeneratedImageLibrary.published(db, savedBlobId, albumFence);
+      }
       if (completed && shouldSave && observation.collectSticker && !observation.albumAdultContent) {
         final collected=CollectedStickerStorage(db:db);
         if(await collected.enabled()) {

@@ -15704,7 +15704,7 @@ class AppDatabase {
     );
   }
 
-  Future<void> attachCompanionAlbumOriginal(
+  Future<bool> attachCompanionAlbumOriginal(
     String id, {
     required String originalPath,
     required String contentSha256,
@@ -15712,7 +15712,7 @@ class AppDatabase {
     required int byteSize,
   }) async {
     final db = await database;
-    await db.update(
+    final changed = await db.update(
       'companion_album_candidates',
       <String, Object?>{
         'original_path': originalPath,
@@ -15725,6 +15725,7 @@ class AppDatabase {
       where: "id = ? AND lifecycle_state IN ('saved','soft_deleted')",
       whereArgs: <Object?>[id],
     );
+    return changed == 1;
   }
 
   Future<List<String>> deleteCompanionAlbumItem(String id) async {

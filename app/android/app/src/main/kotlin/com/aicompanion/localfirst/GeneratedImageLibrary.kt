@@ -41,7 +41,7 @@ internal class GeneratedImageLibrary(
     private fun matchesName(name: String, hash: String): Boolean {
         if (songs) return SongLibraryFiles.matchesName(name, hash)
         // Accept only names emitted by this publisher, including MediaStore's collision suffix.
-        return Regex("""小鲸鱼-$hash-[0-9a-f]{12}(?: ?\([0-9]+\))?\.(png|jpg|webp)""").matches(name)
+        return Regex("""小鲸鱼-$hash-[0-9a-f]{12}(?: ?\([0-9]+\))?\.(png|jpg|webp|gif|bmp|heic|heif)""").matches(name)
     }
 
     private fun owned(hash: String): List<Entry> {
@@ -127,10 +127,18 @@ internal class GeneratedImageLibrary(
     private fun original(path: String, hash: String): File {
         if (songs) return SongLibraryFiles.privateFile(context.filesDir, path, temporary = false)
         val file = File(path)
-        val root = File(context.filesDir, "media_blobs/originals")
-        require(file.nameWithoutExtension == hash && file.parentFile == root)
-        require(file.extension in setOf("png", "jpg", "jpeg", "webp"))
-        require(file.canonicalFile == File(context.filesDir.canonicalFile, "media_blobs/originals/${file.name}"))
+        val folder = if (file.parentFile == File(context.filesDir, "companion_album/originals")) {
+            // Before the blob migration, originals were named by album entry ID.
+            // transfer() still checks the exact digest before publication.
+            require(Regex("[a-zA-Z0-9_-]+").matches(file.nameWithoutExtension))
+            "companion_album/originals"
+        } else {
+            require(file.nameWithoutExtension == hash)
+            "media_blobs/originals"
+        }
+        require(file.parentFile == File(context.filesDir, folder))
+        require(file.extension in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif"))
+        require(file.canonicalFile == File(context.filesDir.canonicalFile, "$folder/${file.name}"))
         require(file.isFile && file.length() in 1L..kind.maxBytes)
         return file
     }
@@ -143,6 +151,13 @@ internal class GeneratedImageLibrary(
             h[0] == (-1).toByte() && h[1] == (-40).toByte() && h[2] == (-1).toByte() -> "jpg" to "image/jpeg"
             String(h, 0, 4, Charsets.US_ASCII) == "RIFF" &&
                 String(h, 8, 4, Charsets.US_ASCII) == "WEBP" -> "webp" to "image/webp"
+            String(h, 0, 6, Charsets.US_ASCII) in setOf("GIF87a", "GIF89a") -> "gif" to "image/gif"
+            String(h, 0, 2, Charsets.US_ASCII) == "BM" -> "bmp" to "image/bmp"
+            String(h, 4, 4, Charsets.US_ASCII) == "ftyp" -> when (String(h, 8, 4, Charsets.US_ASCII)) {
+                "heic", "heix", "hevc", "hevx" -> "heic" to "image/heic"
+                "mif1", "msf1" -> "heif" to "image/heif"
+                else -> error("Unsupported image brand")
+            }
             else -> error("Unsupported image")
         }
     }

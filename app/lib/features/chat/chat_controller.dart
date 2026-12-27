@@ -62,6 +62,7 @@ import '../../core/storage/secure_config.dart';
 import '../../core/storage/message_attachment_storage.dart';
 import '../../core/storage/shared_media_lock.dart';
 import '../../core/storage/companion_album_storage.dart';
+import '../../core/storage/generated_image_library.dart';
 import '../../core/stickers/sticker_pack.dart';
 import '../../core/stickers/sticker_pack_storage.dart';
 import '../../core/sync/transfer_freeze_presentation.dart';
@@ -1517,6 +1518,11 @@ class ChatController extends ChangeNotifier {
       height: attachment.height,
       recognizedAt: DateTime.now(),
     );
+    if (completed && shouldSave && originalSha.isNotEmpty) {
+      // Only the committed album choice can publish a chat attachment.
+      // Legacy originals have their own digest even without a media blob.
+      GeneratedImageLibrary.published(db, originalSha, visionFence);
+    }
     if (!completed && path.isNotEmpty) {
       await CompanionAlbumStorage(db: db).deleteThumbnail(path);
     }

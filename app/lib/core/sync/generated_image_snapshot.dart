@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../creative/creative_illustration.dart';
 import '../database/cedar_media_schema.dart';
 import '../illustration/illustration_job.dart';
+import '../models/companion_album.dart';
 import '../models/room_background_config.dart';
 import '../storage/generated_image_library.dart';
 import '../storage/media_blob_storage.dart';
@@ -43,7 +44,7 @@ class GeneratedImageSnapshot {
 
   // If any owner requires the exact bytes, keep the entire blob in the ZIP.
   // Never decide from an editable album category, a caption, or the filename.
-  static Set<String> _eligible(Map tables) {
+  static Set<String> _eligible(Map tables, {required bool includeAlbum}) {
     final selected = <String>{}, protected = <String>{};
     final blobs = {for (final row in _rows(tables, 'media_blobs')) row['id']: row};
     bool matches(Map row, String id) {
@@ -56,8 +57,13 @@ class GeneratedImageSnapshot {
       if (a['lifecycle_state'] != 'saved' && a['lifecycle_state'] != 'soft_deleted') continue;
       final id = a['blob_id'];
       if (id is! String || id.isEmpty) continue;
-      if (matches(a, id) && a['source_kind'] == 'generated_illustration' &&
-          a['lifecycle_state'] == 'saved' && a['nsfw'] != 1) {
+      final generated = a['source_kind'] == 'generated_illustration' && a['nsfw'] != 1;
+      final collected = includeAlbum &&
+          companionAlbumLibrarySources.contains(a['source_kind']) &&
+          a['nsfw'] == 0 && a['original_status'] == 'stored' &&
+          a['original_content_sha256'] == id &&
+          a['content_sha256'] == blobs[id]?['thumbnail_sha256'];
+      if (a['lifecycle_state'] == 'saved' && (generated || collected) && matches(a, id)) {
         selected.add(id);
       } else {
         protected.add(id);
@@ -94,7 +100,7 @@ class GeneratedImageSnapshot {
     // Original bytes must still match the owner. An external copy does not
     // excuse a corrupt local file when making a new backup.
     if (await MediaBlobStorage.contentSha256(source) != id) {
-      throw const FormatException('生图原件校验失败，已停止备份。');
+      throw const FormatException('原图校验失败，已停止备份。');
     }
     final buffer = await ui.ImmutableBuffer.fromFilePath(source.path);
     ui.ImageDescriptor? descriptor;
@@ -131,7 +137,13 @@ class GeneratedImageSnapshot {
 
   Future<Map<String, File>> compact(Map<String, dynamic> backup, Directory work) async {
     final tables = backup['tables'] as Map;
-    final eligible = _eligible(tables);
+    var includeAlbum = false;
+    try {
+      includeAlbum = await library.albumEnabled;
+    } catch (_) {
+      // Without a reliable local preference, keep collected originals in the ZIP.
+    }
+    final eligible = _eligible(tables, includeAlbum: includeAlbum);
     if (eligible.isEmpty) return {};
     final blobs = _rows(tables, 'media_blobs');
     final occupied = {for (final b in blobs) b['id']};
@@ -259,7 +271,9 @@ class GeneratedImageSnapshot {
     if (raw is! Map || raw.isEmpty) throw const FormatException('轻量备份未提供图片索引');
     final tables = backup['tables'] as Map;
     final blobs = {for (final row in _rows(tables, 'media_blobs')) row['id']: row};
-    final eligible = _eligible(tables);
+    // A previous export can be read after reinstall or after opting out.
+    // Restore does not publish files or change this device's preferences.
+    final eligible = _eligible(tables, includeAlbum: true);
     final occupied = <Object?>{
       ...blobs.keys,
       for (final row in blobs.values) row['thumbnail_sha256'],
@@ -279,7 +293,7 @@ class GeneratedImageSnapshot {
           !_extensions.containsKey(item['mime']) || item['bytes'] is! int ||
           (item['bytes'] as int) <= 0 || (item['bytes'] as int) > _limit ||
           !_validSize(item['width'], item['height'])) {
-        throw const FormatException('轻量备份的生图引用无效');
+        throw const FormatException('轻量备份的图片引用无效');
       }
       index[preview] = item;
     }
@@ -308,10 +322,10 @@ class GeneratedImageSnapshot {
       final thumb = 'thumbnails/$preview.png';
       if (hashes.containsKey(path) || hashes.containsKey(thumb) ||
           hashes[small] != preview || await original.exists()) {
-        throw const FormatException('轻量备份的生图文件冲突');
+        throw const FormatException('轻量备份的图片文件冲突');
       }
       final size = info['bytes'] as int;
-      if (extra + size > maxExtraBytes) throw const FormatException('本机生图总量超过恢复上限');
+      if (extra + size > maxExtraBytes) throw const FormatException('本机图片总量超过恢复上限');
       // An intact private original wins on same-device rollback even if the
       // public copy was moved. Never overwrite it with a smaller preview.
       final local = await storage.fileFor(path);
@@ -319,7 +333,7 @@ class GeneratedImageSnapshot {
           await FileSystemEntity.type(local.path, followLinks: false) == FileSystemEntityType.file &&
           await local.length() == size && await MediaBlobStorage.contentSha256(local) == sha;
       try {
-        await space.requireRoom('恢复生图', localReady ? size : size * 2, files: localReady ? 1 : 2);
+        await space.requireRoom('恢复原图', localReady ? size : size * 2, files: localReady ? 1 : 2);
       } on FileSystemException {
         // A missing image needs no extra storage. Only probe on a shortage,
         // never silently lose an available original just to make it fit.
