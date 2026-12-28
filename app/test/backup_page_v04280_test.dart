@@ -7,6 +7,7 @@ import 'package:ai_companion_localfirst/core/storage/portable_companion_storage.
 import 'package:ai_companion_localfirst/core/storage/shared_media_lock.dart';
 import 'package:ai_companion_localfirst/core/storage/snapshot_restore_journal.dart';
 import 'package:ai_companion_localfirst/core/sync/snapshot_restore_coordinator.dart';
+import 'package:ai_companion_localfirst/core/sync/snapshot_album_summary.dart';
 import 'package:ai_companion_localfirst/core/sync/snapshot_service.dart';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -48,7 +49,8 @@ void main() {
 
 void _mediaResults() {
   SnapshotMetadata sample({required bool light, int missing = 0,
-    int album = 0, int fixed = 0, int shared = 0}) {
+    int album = 3, int fixed = 0, int shared = 0, int eligible = 3,
+    int verified = 2, int previews = 2, SnapshotAlbumSummary? summary}) {
     return SnapshotMetadata(
       snapshotId: 'test',
       lineageId: 'test',
@@ -62,13 +64,18 @@ void _mediaResults() {
       protocolVersion: 8,
       archiveKind: SnapshotArchiveKind.backup,
       lightweight: light,
-      imageCount: 3,
+      imageCount: eligible,
+      albumSummary: summary ?? SnapshotAlbumSummary(
+        bundled: light ? album - previews : album, local: light ? previews : 0, missing: 0,
+      ),
       albumOriginalCount: album,
       fixedAlbumImageCount: fixed,
       chatPreviewCount: shared,
-      libraryImageCount: 2,
-      includedImageCount: light ? 1 : 3,
-      externalImageCount: light ? 2 : 0,
+      libraryImageCount: verified,
+      includedImageCount: light ? eligible - previews : eligible,
+      externalImageCount: light ? previews : 0,
+      unresolvedImageCount: summary?.unresolved ?? 0,
+      previewOnlyCount: summary?.unresolved ?? 0,
       songCount: 4,
       librarySongCount: light ? 4 - missing : 1,
       missingSongCount: missing,
@@ -76,25 +83,86 @@ void _mediaResults() {
     );
   }
 
+  test('R27.1 saved, staged and restored counts use the entire album', () {
+    final index = {for (var i = 0; i < 97; i++) 'p$i': {'sha256': 'o$i'}};
+    SnapshotMetadata operation({bool saving = false, int missing = 0}) {
+      String id(int i) => i < (saving ? 97 : missing) ? 'p$i' : 'o$i';
+      final files = {for (var i = 0; i < 109; i++) 'originals/${id(i)}.png': id(i)};
+      final summary = SnapshotAlbumSummary.count(
+        tables: {
+          'companion_album_candidates': [
+            for (var i = 0; i < 109; i++) {
+              'lifecycle_state': 'saved', 'blob_id': id(i), 'original_status': 'stored',
+              'original_path': 'media/originals/${id(i)}.png', 'original_content_sha256': id(i),
+            },
+          ],
+          'settings': [
+            for (var i = 0; i < missing; i++) {'key': 'generated_preview_v1:p$i', 'value': 'o$i'},
+          ],
+        },
+        mediaFiles: files, albumFiles: const {}, previews: index, exporting: saving,
+      );
+      return sample(light: true, album: 109, fixed: 1, eligible: 108, verified: 108,
+          previews: 97, summary: summary);
+    }
+    final saved = backupMediaSummary(operation(saving: true));
+    expect(saved.details, startsWith('相册原图已核实 109/109 张。\n随档原图 12 张，另 97 张随档保存预览'));
+    expect(saved.details, isNot(contains('108/108')));
+    final review = restoreMediaSummary(operation(), restored: false);
+    expect(review, startsWith('相册原图已核实 109/109 张'));
+    expect(review, isNot(contains('已恢复')));
+    final done = restoreMediaSummary(operation(), restored: true);
+    expect(done, startsWith('相册原图已恢复 109/109 张。\n随档原图 12 张，本机找回 97 张。'));
+    expect(done, isNot(contains('相册外')));
+    final partial = restoreMediaSummary(operation(missing: 3), restored: true);
+    expect(partial, startsWith('相册原图已恢复 106/109 张。\n随档原图 12 张，本机找回 94 张，3 张仅有预览。'));
+    expect(partial, contains('重新授权'));
+    expect(restoreMediaSummary(sample(light: false, album: 109, eligible: 108,
+        verified: 108, fixed: 1), restored: true), startsWith('相册原图已恢复 109/109 张。\n随档原图 109 张。'));
+  });
+
+  test('R27.1 duplicate, pending, missing and non-album images stay separate', () {
+    const legacy = {'lifecycle_state': 'saved', 'original_path': 'originals/old.jpg'};
+    final summary = SnapshotAlbumSummary.count(
+      tables: const {
+        'companion_album_candidates': [
+          legacy,
+          {'lifecycle_state': 'saved', 'blob_id': 'old', 'original_status': 'stored',
+            'original_path': 'media/originals/old.png', 'original_content_sha256': 'old'},
+          {'lifecycle_state': 'saved', 'original_path': 'originals/missing.jpg'},
+          {'lifecycle_state': 'soft_deleted'},
+          {'lifecycle_state': 'candidate'},
+          {'lifecycle_state': 'saved', 'nsfw': 1},
+        ],
+      },
+      mediaFiles: const {'originals/old.png': 'old'}, albumFiles: const {'originals/old.jpg': 'old'},
+      previews: const {'p': {'sha256': 'original'}, 'alias': {'sha256': 'old'}}, exporting: false,
+    );
+    final done = restoreMediaSummary(sample(light: true, summary: summary), restored: true);
+    expect(done, contains('相册原图已恢复 1/2 张'));
+    expect(done, contains('相册共 4 条，1 条待删除、1 条重复引用'));
+    expect(done, contains('相册外图片从本机找回 1 张原图'));
+    expect(done, contains('1 张在备份前就缺少原图'));
+  });
+
   test('R26.5.2 separates album totals, protected originals and shared chat previews', () {
     final light = backupMediaSummary(sample(light: true, album: 4, fixed: 1, shared: 1));
-    expect(light.details, contains('相册原图共 4 张，其中 1 张固定保留原图'));
-    expect(light.details, contains('图片库已核实 2/3 张'));
-    expect(light.details, contains('共 2 张原图随包保存'));
-    expect(light.details, contains('2 张图随包保存预览'));
-    expect(light.details, contains('其中 1 张与聊天记录共用'));
+    expect(light.details, startsWith('相册原图已核实 4/4 张'));
+    expect(light.details, contains('1 张固定保留原图'));
+    expect(light.details, contains('图片库中有 1 张未核实'));
+    expect(light.details, contains('随档原图 2 张，另 2 张随档保存预览'));
+    expect(light.details, contains('1 张预览图与聊天记录共用'));
     expect(light.details, isNot(contains('相册外')));
     final full = backupMediaSummary(sample(light: false, album: 3, fixed: 1));
-    expect(full.details, contains('另有 1 张相册外图片参与核对'));
-    expect(full.details, contains('共 4 张原图随包保存'));
+    expect(full.details, startsWith('相册原图已核实 3/3 张。\n随档原图 3 张。'));
+    expect(full.details, contains('另有 1 张相册外图片，随档原图 1 张'));
     expect(full.details, isNot(contains('与聊天记录共用')));
   });
 
   test('light export distinguishes original fallbacks from unverified audio', () {
     final report = backupMediaSummary(sample(light: true, missing: 1));
-    expect(report.details, contains('本次可精简的图片中，图片库已核实 2/3 张'));
-    expect(report.details, contains('1 张原图随包保存'));
-    expect(report.details, contains('2 张图随包保存预览'));
+    expect(report.details, contains('图片库中有 1 张未核实，已随档保存原图'));
+    expect(report.details, contains('随档原图 1 张，另 2 张随档保存预览'));
     expect(report.details, contains('歌曲库已核实 3/4 首'));
     expect(report.details, contains('仅保存歌曲记录'));
     expect(report.warning, contains('1 首录音没有核实到歌曲库副本'));
@@ -103,7 +171,7 @@ void _mediaResults() {
 
   test('full export counts bundled recordings even with no library match', () {
     final report = backupMediaSummary(sample(light: false));
-    expect(report.details, contains('3 张原图随包保存'));
+    expect(report.details, contains('随档原图 3 张'));
     expect(report.details, contains('歌曲库已核实 1/4 首'));
     expect(report.details, contains('随包保存 4 首录音'));
     expect(report.warning, isEmpty);

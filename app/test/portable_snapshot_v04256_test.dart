@@ -441,8 +441,20 @@ void main() {
     expect(shared.findFile(old.originalPath), isNotNull);
     expect(shared.findFile(next.originalPath), isNotNull);
   });
+  void expectAlbumSummary(SnapshotMetadata metadata, {
+    required int bundled, int local = 0, int missing = 0,
+  }) {
+    final album = metadata.albumSummary!;
+    expect(album.total, bundled + local + missing);
+    expect(album.available, bundled + local);
+    expect(album.bundled, bundled);
+    expect(album.local, local);
+    expect(album.missing, missing);
+  }
+
   Future<(_LocalImages, MessageAttachment)> generated({
     bool mixed = false,
+    String? albumId = 'album-g',
     String? collectionSource,
     int width = 512,
   }) async {
@@ -463,10 +475,14 @@ void main() {
       );
       await db.setSetting('illustration_diary_media:d', ref.blobId);
     }
+    if (albumId == null) {
+      await db.setSetting('transfer_lock', '1');
+      return (images, ref);
+    }
     final blob = (await db.mediaBlobById(ref.blobId))!;
     final sql = await db.database;
     await sql.insert('companion_album_candidates', {
-      'id': 'album-g', 'source_kind': collectionSource ?? 'generated_illustration', 'source_id': 'g',
+      'id': albumId, 'source_kind': collectionSource ?? 'generated_illustration', 'source_id': 'g',
       'category': 'generated', 'lifecycle_state': 'saved', 'blob_id': blob.id,
       'content_sha256': blob.thumbnailSha256, 'thumbnail_path': ref.thumbnailPath,
       'original_path': ref.originalPath, 'original_content_sha256': blob.id,
@@ -535,10 +551,13 @@ void main() {
     final blob = (await db.mediaBlobById(ref.blobId))!;
     expect(blob.thumbnailSha256, isNot(blob.id));
     final bundle = await service.exportBackupBundle();
+    expectAlbumSummary(bundle.metadata, bundled: 1);
     final archive = await decode(bundle.filePath);
     expect(archive.findFile(ref.originalPath), isNotNull);
     expect(archive.findFile(ref.thumbnailPath), isNull);
-    expect((await service.restoreBackupBundle(bundle.filePath))?.imported, true);
+    final restored = await service.restoreBackupBundle(bundle.filePath);
+    expect(restored?.imported, true);
+    expectAlbumSummary(restored!.metadata, bundled: 1);
     final item = (await db.companionAlbumItems()).single;
     expect(item.originalPath, ref.originalPath);
     expect(item.thumbnailPath, isNot(item.originalPath));
@@ -806,6 +825,7 @@ void main() {
     final result = await limited.restoreBackupBundle(bundle.filePath, confirmRestore: (m) async =>
         m.unresolvedImageCount == 1 && m.previewOnlyCount == 1);
     expect(result?.imported, isTrue);
+    expectAlbumSummary(result!.metadata, bundled: 0, missing: 1);
     expect(images.reads, 0);
     expect((await db.messageById('g'))?.content, '保留文字');
     await db.setSetting('transfer_lock', '1');
@@ -813,6 +833,7 @@ void main() {
     expect(next.metadata.protocolVersion, 7);
     expect(next.metadata.previewOnlyCount, 1);
     expect(next.metadata.unresolvedImageCount, 0);
+    expectAlbumSummary(next.metadata, bundled: 0, missing: 1);
   });
 
   test('R16.7 another owner keeps the original and its references', () async {
@@ -890,6 +911,36 @@ void main() {
     final file = await service.attachmentStorage.fileFor(album.originalPath);
     expect(sha256.convert(await file.readAsBytes()).toString(), id);
   }
+
+  test('R27.1 restore counts bundled and local album originals once across shared owners', () async {
+    final (_, fixed) = await generated(mixed: true, albumId: 'pinned');
+    final (images, shared) = await collectedChat();
+    final saved = await service.exportBackupBundle(lightweight: true);
+    expect(saved.metadata.fixedAlbumImageCount, 1);
+    expect(saved.metadata.externalImageCount, 1);
+    expectAlbumSummary(saved.metadata, bundled: 1, local: 1);
+    await (await service.attachmentStorage.fileFor(shared.originalPath)).delete();
+    final result = await service.restoreBackupBundle(saved.filePath, confirmRestore: (metadata) async {
+      expectAlbumSummary(metadata, bundled: 1, local: 1);
+      return true;
+    });
+    expect(result?.imported, isTrue);
+    expectAlbumSummary(result!.metadata, bundled: 1, local: 1);
+    expect(images.reads, 1);
+    expect((await db.companionAlbumItems()).map((item) => item.blobId),
+        unorderedEquals([fixed.blobId, shared.blobId]));
+  });
+
+  test('R27.1 an illustration in chat and diary alone is not an album original', () async {
+    await generated(albumId: null);
+    final saved = await service.exportBackupBundle(lightweight: true);
+    expect(saved.metadata.externalImageCount, 1);
+    expect(saved.metadata.albumSummary?.total ?? 0, 0);
+    final result = await service.restoreBackupBundle(saved.filePath);
+    expect(result!.metadata.externalImageCount, 1);
+    expect(result.metadata.albumSummary?.total ?? 0, 0);
+    expect(await db.companionAlbumItems(), isEmpty);
+  });
 
   test('R26.5.2 shared gallery and camera originals require a verified light export', () async {
     final (images, first) = await collectedChat();
@@ -1030,7 +1081,10 @@ void main() {
     expect(await file.readAsBytes(), images.bytes);
     expect((await db.allMessageAttachments()).single.blobId, ref.blobId);
     final cancel = await service.restoreBackupBundle(bundle.filePath,
-        confirmRestore: (metadata) async => false);
+        confirmRestore: (metadata) async {
+          expectAlbumSummary(metadata, bundled: 0, local: 1);
+          return false;
+        });
     expect(cancel, isNull);
     expect(images.reads, 0);
     expect(await file.readAsBytes(), images.bytes);
@@ -2089,6 +2143,7 @@ void main() {
       final bundle = await exporting.timeout(_barrierTimeout);
       expect(await exporter.inspectBundle(bundle.filePath), isA<SnapshotMetadata>());
       expect(bundle.metadata.missingLegacyMediaFiles, 0);
+      expectAlbumSummary(bundle.metadata, bundled: 1);
       final archive = await decode(bundle.filePath);
       expect((object(archive, 'manifest.json')['attachment_files'] as Map).length, 2);
       expect((object(archive, 'manifest.json')['album_files'] as Map).length, 2);
@@ -2115,11 +2170,13 @@ void main() {
     final bundle = await service.exportBackupBundle();
     expect(bundle.metadata.missingAttachmentFiles, 2);
     expect(bundle.metadata.missingAlbumFiles, 2);
+    expectAlbumSummary(bundle.metadata, bundled: 0, missing: 1);
     final inspected = await service.inspectBundle(bundle.filePath);
     expect(inspected.missingLegacyMediaFiles, 4);
     expect(inspected.missingMediaWarning, contains('4 个旧图片文件缺失'));
     final restored = await service.restoreBackupBundle(bundle.filePath);
     expect(restored!.metadata.missingLegacyMediaFiles, 4);
+    expectAlbumSummary(restored.metadata, bundled: 0, missing: 1);
     expect((await db.allMessageAttachments()).single.originalPath, 'originals/legacy.jpg');
   });
 

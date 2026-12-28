@@ -26,6 +26,7 @@ import 'snapshot_restore_coordinator.dart';
 import 'snapshot_archive_limits.dart';
 import 'snapshot_space_guard.dart';
 import 'generated_image_snapshot.dart';
+import 'snapshot_album_summary.dart';
 import 'song_snapshot.dart';
 import '../storage/generated_image_library.dart';
 
@@ -80,6 +81,7 @@ class SnapshotMetadata {
     this.libraryImageCount = 0,
     this.imageCount = 0,
     this.includedImageCount = 0,
+    this.albumSummary,
     this.albumOriginalCount = 0,
     this.fixedAlbumImageCount = 0,
     this.chatPreviewCount = 0,
@@ -110,6 +112,8 @@ class SnapshotMetadata {
   final int libraryImageCount;
   final int imageCount;
   final int includedImageCount;
+  // Computed only for a saved backup or a staged restore, never a ZIP-only inspection.
+  final SnapshotAlbumSummary? albumSummary;
   // Export summary only. Do not persist device verification in a backup.
   final int albumOriginalCount;
   final int fixedAlbumImageCount;
@@ -360,8 +364,10 @@ class SnapshotService {
         final protocol = songs.sizes.isNotEmpty ? 9 : (previews.isEmpty ? 7 : 8);
         // The restored original and the preview coexist. Check the fully
         // hydrated size against the same bound as import, even for a tiny ZIP.
-        final originalBytes = previews.isEmpty ? 0 : GeneratedImageSnapshot
-            .validate(exported).values.fold<int>(0, (sum, item) => sum + (item['bytes'] as int));
+        final previewIndex = previews.isEmpty
+            ? const <String, Map>{}
+            : GeneratedImageSnapshot.validate(exported);
+        final originalBytes = previewIndex.values.fold<int>(0, (sum, item) => sum + (item['bytes'] as int));
         final jsonBytes = utf8.encode(jsonEncode(exported));
         _archiveLimits.validateStateBytes(jsonBytes.length);
         final digest = sha256.convert(jsonBytes).toString();
@@ -613,6 +619,10 @@ class SnapshotService {
           imageCount: images.eligibleCount,
           libraryImageCount: images.verifiedCount,
           includedImageCount: images.eligibleCount - previews.length,
+          albumSummary: isTakeover ? null : SnapshotAlbumSummary.count(
+            tables: tables, mediaFiles: mediaFiles, albumFiles: albumFiles,
+            previews: previewIndex, exporting: true,
+          ),
           albumOriginalCount: images.albumOriginalCount,
           fixedAlbumImageCount: images.fixedAlbumImageCount,
           chatPreviewCount: images.chatPreviewCount,
@@ -1354,9 +1364,10 @@ class SnapshotService {
         if (createdAt == null) throw const FormatException('状态包创建时间无效');
         var extraBytes = 0, external = 0, unresolved = 0;
         Map<String, String>? derivedHashes;
+        Map<String, Map> index = const {};
         var derivedFiles = 0;
         if (protocolVersion == 8) {
-          final index = GeneratedImageSnapshot.validate(backup);
+          index = GeneratedImageSnapshot.validate(backup);
           external = index.length;
           if (resolveGeneratedImages) {
             final hashes = Map<String, String>.from(manifest['media_files'] as Map);
@@ -1396,6 +1407,14 @@ class SnapshotService {
           _validateMediaReferences(backup, hashes);
           _requireCompleteMediaDeclaration(_expectedMediaPaths(backup), hashes.keys, const []);
         }
+        final albumSummary = resolveGeneratedImages && archiveKind == SnapshotArchiveKind.backup
+            ? SnapshotAlbumSummary.count(
+                tables: backup['tables'] as Map,
+                mediaFiles: derivedHashes ?? (manifest['media_files'] as Map? ?? const {}),
+                albumFiles: manifest['album_files'] as Map? ?? const {},
+                previews: index, exporting: false,
+              )
+            : null;
         retainTarget = true;
         return _ValidatedSnapshot(
           SnapshotMetadata(
@@ -1416,6 +1435,7 @@ class SnapshotService {
             missingSongCount: (songs?.total ?? 0) - (songs?.included ?? 0),
             externalImageCount: external,
             unresolvedImageCount: unresolved,
+            albumSummary: albumSummary,
             previewOnlyCount: GeneratedImageSnapshot.previewCount(backup['tables'] as Map),
             missingAttachmentFiles: (manifest['missing_attachment_files'] as List? ?? const []).toSet().length,
             missingAlbumFiles: (manifest['missing_album_files'] as List? ?? const []).toSet().length,

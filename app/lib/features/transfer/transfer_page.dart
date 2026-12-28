@@ -535,27 +535,12 @@ class _TransferPageState extends State<TransferPage> {
     }
   }
 
-  String _mediaRestoreSummary(SnapshotMetadata metadata) {
-    final total = metadata.externalImageCount;
-    final missing = metadata.unresolvedImageCount;
-    final previous = metadata.previewOnlyCount - missing;
-    return [
-      if (metadata.bundledSongCount > 0)
-        '存档包含 ${metadata.bundledSongCount} 首录音。',
-      if (total > 0 && missing == 0) '轻量备份中的 $total 张预览图都已找到原图。',
-      if (missing > 0) '轻量备份中的 $total 张预览图有 $missing 张未找到原图，目前只能保留预览。',
-      if (previous > 0) '有 $previous 张图在保存这份备份前就已缺少原图。',
-      if (missing > 0 || previous > 0)
-        '如有原图片库，请在「图片库与歌曲库」重新授权原目录。恢复后也可手动核对并找回原图。',
-    ].join('\n');
-  }
-
   Future<bool> _confirmBackupRestore(SnapshotMetadata metadata) async {
     if (!mounted) return false;
     final local = await db.transferStateIdentity();
     final sameInstallation = metadata.sourceDeviceId == local.deviceId;
     if (!mounted) return false;
-    final media = _mediaRestoreSummary(metadata);
+    final media = restoreMediaSummary(metadata, restored: false);
     return await showDialog<bool>(
           context: context,
           barrierDismissible: false,
@@ -803,7 +788,7 @@ class _TransferPageState extends State<TransferPage> {
         return;
       }
       if (result.metadata.missingMediaWarning.isNotEmpty) _append(result.metadata.missingMediaWarning);
-      final mediaStatus = _mediaRestoreSummary(result.metadata);
+      final mediaStatus = restoreMediaSummary(result.metadata, restored: true);
       if (mediaStatus.isNotEmpty) _append(mediaStatus);
       if (result.completionWarning.isNotEmpty) _append(result.completionWarning);
       if (result.requiresManualTakeover) {
