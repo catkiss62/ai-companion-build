@@ -370,8 +370,13 @@ class MemoryExtractor {
           : activeThreads
               .map((e) => '- id=${e.id} | topic_key=${e.topicKey} | ${e.title}：${e.detail}')
               .join('\n');
-      final thoughtContext = jsonEncode((await db.postTurnThoughtCandidates(limit: 8))
+      final activeThoughts = await db.postTurnThoughtCandidates(limit: 8);
+      final reviewThoughts = usedQqReference ? activeThoughts :
+          await db.reviewConversationThoughts(active: activeThoughts,
+              userText: _objectText(personalText), at: user.createdAt);
+      final thoughtContext = jsonEncode(reviewThoughts
           .map((t) => {'drive': t.driveKey, 'topic_key': t.topicKey,
+            if (t.isDormant) 'prior_only': true,
             'text': t.text.length > 400 ? t.text.substring(0, 400) : t.text}).toList());
       final proactiveFeedback = await db.proactiveFeedbackForUserResponse(user.id);
       final threadId = proactiveFeedback?.threadId;
@@ -559,7 +564,7 @@ ${CedarGameArrangementStore.instruction}
 5.1 可以保留双方真实感兴趣、以后仍值得发展的聊天线索，不限于待办；但不能因 AI 单方面想聊、用户只说“嗯”或 AI 复述旧事就创建。每轮最多新增两条这类线索，优先更新已有主题；detail 简要写清已聊到哪、新增了什么、还真正期待什么，区分谁的想法。没有真实悬念就不要留，已聊完就 resolve；普通兴趣线索不安排定时追问，不把它变成催问用户的任务。
 5.1a 同一事项进展沿用已有 thread_id；同一大主题下不同承诺各自保留。泛泛的建议、岛服随机约见提醒、即时行程播报及“有空多走走”不新建待办。明确请求、真正约定或期待之后分享的具体事情可保留。
 5.2 对照【当前未完成话题】、上一条普通回复和本轮双方原话，核对本轮确实涉及的疑问是否已说通。双方已经接受同一个结论，哪怕还在嘴硬、打趣或解释先前分歧，也要对原问题给 resolve，勿用旧疑点重开或更新。搜索成功、AI 单方面断言、暂时岔开均不足以结题。仍在等实际结果、有具体承诺或约好继续的作品要保留，有真实进展才 update。不要把同轮已解决的问题再写成等待或追问的念头。
-6. thoughts 也尽量给稳定 topic_key。使用具体问题或经历的主题，不用presence:phone_activity等感知来源作对话问题的主题。已解决主题只有相关新信息形成新疑问时才用revised明确说明变化；continued不重开已回答问题。若它来自某个未完成话题，复用该话题的 topic_key。念头正文必须反映本轮后的最新理解：用户已回答的问题不能继续写成尚未讨论或没有答案。喜欢回味一个共同经历不等于还有待解问题。游戏中不同问题使用各自稳定子主题，不把同一游戏的所有新进展反复强化为最早那个谜题。已有问题被回答时关闭对应 thread；若出现新问题，写清新问题及已知结论。每个thought附continuity：continued表示同一个具体未解意图得到新证据；revised表示理解/目标已经变化或只是回味；resolved表示原疑问已经得到回答。不能因同属一个游戏就使用continued。
+6. thoughts 也尽量给稳定 topic_key。使用具体问题或经历的主题，不用presence:phone_activity等感知来源作对话问题的主题。已解决主题只有相关新信息形成新疑问时才用revised明确说明变化；continued不重开已回答问题。若它来自某个未完成话题，复用该话题的 topic_key。念头正文必须反映本轮后的最新理解：用户已回答的问题不能继续写成尚未讨论或没有答案。喜欢回味一个共同经历不等于还有待解问题。游戏中不同问题使用各自稳定子主题，不把同一游戏的所有新进展反复强化为最早那个谜题。已有问题被回答时关闭对应 thread；若出现新问题，写清新问题及已知结论。每个thought附continuity：continued表示同一个具体未解意图得到新证据；revised表示有新事实改变了理解或目标，单纯回味不重开；resolved表示原疑问已经得到回答。不能因同属一个游戏就使用continued。
 7. desire_pulses 只是这一轮尚未被其他结构表达的轻微、瞬时变化。普通聊天本身不默认增加 attachment；如果同一变化已经写进 relationship_events，不要再用 desire_pulses 重复计算。单轴建议 -0.02 到 0.02，全部轴绝对值之和不要超过 0.05。
 8. memory 必须区分 semantic：current_fact / inference / shared_experience。
    - user_profile / preference 的当前事实（含新增、强化、修订）都要填 user_evidence_quote，逐字连续摘录本轮用户本人说明或确认该事实的原话。分清说话者和陈述对象。图片、表情包及图内文字可帮助理解，只能用用户亲写的附言作证。转述、角色台词、作品内容或 AI 猜测不能单独证明本人事实或相处偏好。
@@ -682,6 +687,7 @@ $threadContext
 【既有念头 · 仅用于核对修订，不是新的事实或要求】
 $thoughtContext
 只处理本轮确实触及的念头；修订或解决时复用对应drive与topic_key，不相关的不要更新。
+同一约定若双方已认可替代方式并兑现，单独用原drive和topic_key回填thoughts，continuity=resolved，写明实际结局。prior_only旧事仅供核对，提议、假设、玩笑或仅有相似字眼不算兑现，不确定就不更新。
 
 【相关既有长期记忆】
 $memoryCandidateContext${islandOrigin.hint}
@@ -1955,7 +1961,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         sourceMessageId: sourceMessageId,
         evidenceKey: '$ordinal|${drive.name}|$topicKey|${text.trim()}',
         continuity: const {'continued', 'revised', 'resolved'}.contains(item['continuity'])
-            ? item['continuity'] as String : 'revised',
+            ? item['continuity'] as String : 'continued',
         text: text,
         drive: drive,
         incomingStrength: strength.clamp(0.08, 0.62).toDouble(),

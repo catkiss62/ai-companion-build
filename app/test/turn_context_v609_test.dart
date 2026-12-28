@@ -23,6 +23,8 @@ void main() {
   tearDown(() => db.closeForTesting());
 
   final now = DateTime.now();
+  final day = DateTime(now.year, now.month, now.day);
+  final dayKey = day.toIso8601String().substring(0, 10);
   final user = ChatMessage(id: 'u', role: 'user', content: '周六我要去看花', createdAt: now);
   final reply = ChatMessage(id: 'a', role: 'assistant', content: '我选红门',
       createdAt: now.add(const Duration(seconds: 1)));
@@ -41,8 +43,9 @@ void main() {
         await db.currentThoughtsForPresentation()).single;
     final stamp = now.millisecondsSinceEpoch;
     await sql.insert('daily_continuity', {
-      'id': 'd', 'local_day': '2026-01-01',
-      'window_start': stamp - 86400000, 'window_end': stamp,
+      'id': 'd', 'local_day': dayKey,
+      'window_start': day.millisecondsSinceEpoch,
+      'window_end': DateTime(day.year, day.month, day.day + 1).millisecondsSinceEpoch,
       'created_at': stamp, 'updated_at': stamp, 'finalized_at': stamp,
       'cares_json': jsonEncode([{
         'id': care.id, 'label': care.label, 'topic_key': care.topicKey,
@@ -90,7 +93,7 @@ void main() {
     expect(await db.pendingRelationshipEvents(), isEmpty);
     expect(await db.activeUnfinishedThreads(), isEmpty);
     expect(await sql.query('relationship_events'), hasLength(2));
-    expect((await db.dailyContinuityForDay('2026-01-01'))!.cares, hasLength(1));
+    expect((await db.dailyContinuityForDay(dayKey))!.cares, hasLength(1));
   });
 
   test('reusing a reply id cannot resurrect its earlier thought or suppress a new one', () async {
@@ -130,7 +133,7 @@ void main() {
     await captureCard();
     await sql.update('memory_items', {'fact_version':item.factVersion+1}, where:"id='m'");
     expect((await db.latestDailyContinuity()).single.cares, isEmpty);
-    expect((await db.dailyContinuityForDay('2026-01-01'))!.cares, hasLength(1));
+    expect((await db.dailyContinuityForDay(dayKey))!.cares, hasLength(1));
   });
 
   test('legacy cancellation evidence hides only the actually stopped source', () async {

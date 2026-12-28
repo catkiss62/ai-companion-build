@@ -173,11 +173,10 @@ class DailyContinuityEngine {
         )
         .toList(growable: false);
 
-    final presentationThoughts = await db.currentThoughtsForPresentation(limit: 40, start: dayStart, end: dayEnd);
+    // The database applies the evidence window before ranking and projects
+    // the source timestamp for chat thoughts, not a later maintenance tick.
     final dayCares = RelationshipPresentation.currentCares(
-      presentationThoughts.where(
-        (t) => !t.updatedAt.isBefore(dayStart) && t.updatedAt.isBefore(dayEnd),
-      ),
+      await db.currentThoughtsForPresentation(limit: 40, start: dayStart, end: dayEnd),
       limit: 2,
     );
 

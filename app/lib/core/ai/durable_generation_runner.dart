@@ -51,6 +51,8 @@ import '../agent/agent_task_loop.dart';
 import '../agent/agent_tool_text_envelope.dart';
 import '../database/app_database.dart';
 import '../desire/conversation_initiative_policy.dart';
+import '../desire/conversation_thought_spacing.dart';
+import '../memory/turn_recall_trace.dart';
 import '../desire/conversation_outcome_verifier.dart';
 import '../desire/thought_lifecycle_engine.dart';
 import '../diagnostics/conversation_initiative_telemetry.dart';
@@ -411,7 +413,17 @@ class DurableGenerationRunner {
             previous.isEmpty ? null : previous.last.createdAt,
         now: user.createdAt,
       );
-      final thoughts = await db.activeThoughts(limit: 18);
+      final availableThoughts = await db.activeThoughts(limit: 18);
+      // Use the same per-turn list in the planner and the prompt's background
+      // thoughts. A skipped topic has not been acted on or resolved.
+      final thoughts = sessionId.isNotEmpty
+          ? availableThoughts
+          : await ConversationThoughtSpacing.forTurn(
+              thoughts: availableThoughts,
+              recent: recent,
+              user: user,
+              readTraces: () async => TurnRecallTrace.read(await db.database),
+            );
       final conversationPlan = ConversationInitiativePolicy.select(
         snapshot: desire,
         thoughts: thoughts,

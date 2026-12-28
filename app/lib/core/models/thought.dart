@@ -118,6 +118,14 @@ class CompanionThought {
       (lifecycleState == 'active' || lifecycleState == 'fixation');
   bool get isResidual => lifecycleState == 'residual';
   bool get isDormant => lifecycleState == 'dormant';
+  // Explicit resolution writes this existing combination. A deferral or a
+  // change of subject also sets lastSatisfiedAt, but leaves a residual.
+  bool get isSettledConversation =>
+      provenance == ThoughtProvenance.realUserMessage &&
+      isDormant && strength <= 0.08 && residualStrength == 0 &&
+      lastSatisfiedAt != null &&
+      !lastSatisfiedAt!.isBefore(lastFedAt ?? bornAt);
+
   ThoughtProvenance get provenance => ThoughtProvenancePolicy.fromSource(source);
 
   factory CompanionThought.fromDb(Map<String, Object?> row) {

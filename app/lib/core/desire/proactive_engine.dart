@@ -1984,11 +1984,11 @@ ${jsonEncode({
               'title': String.fromCharCodes(linkedThread.title.runes.take(160)),
               'detail': String.fromCharCodes(linkedThread.detail.runes.take(340)),
             },
-            'temporal_grounding': MemoryGroundingPolicy.thoughtTemporalNote(
-              provenance: intentThought.provenance.key,
-              sourceTime: cedarOutcomeAt ??
-                  (intentThought.provenance == ThoughtProvenance.memory
-                      ? intentMemoryEvidenceAt : intentThought.updatedAt),
+            'temporal_grounding': await MemoryGroundingPolicy.selectedThoughtTemporalNote(
+              await db.database,
+              intentThought,
+              gameOutcomeTime: cedarOutcomeAt,
+              memoryTime: intentMemoryEvidenceAt,
               now: evaluationStartedAt,
             ),
             if (isCedarGameShare) ...<String, Object?>{

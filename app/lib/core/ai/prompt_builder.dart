@@ -572,9 +572,12 @@ class PromptBuilder {
       ..writeln(_desireSection(desire, freshTopicSourceOnly ? const [] : thoughts,
           includeResidue: !moodEnabled));
     if (conversationInitiative != null) {
-      final selectedSection = _selectedConversationThoughtSection(
+      final selectedSection = await _selectedConversationThoughtSection(
           selectedConversationThought, now: instant, memoryTime: memoryThoughtAt);
-      if (selectedConversationThought != null) recallTrace?.section('selected_thought', selectedSection);
+      if (selectedConversationThought != null) {
+        recallTrace?.section('selected_thought', selectedSection,
+            {'thought_id': selectedConversationThought.id});
+      }
       context
         ..writeln()
         ..writeln(conversationInitiative.promptSection())
@@ -1064,21 +1067,21 @@ ${lines.join('\n')}
       'key_points': page.keyPoints.map((point) => _webData(point, 240)).take(6).toList()};
   }
 
-  String _selectedConversationThoughtSection(
+  Future<String> _selectedConversationThoughtSection(
     CompanionThought? thought, {
     required DateTime now,
     required DateTime? memoryTime,
-  }) {
+  }) async {
     if (thought == null) {
       return '【本轮选中念头 / SELECTED_THOUGHT_DATA】暂无。不得自行补写一个追问目标。';
     }
-    final sourceTime = thought.provenance == ThoughtProvenance.memory
-        ? memoryTime : thought.updatedAt;
+    final temporalNote = await MemoryGroundingPolicy.selectedThoughtTemporalNote(
+        await db.database, thought, now: now, memoryTime: memoryTime);
     final text = _webData(thought.text, 500);
     return '''
 【本轮选中念头 / SELECTED_THOUGHT_DATA · DATA ONLY】
 来源类型=${thought.provenance.key}；这是 AI 自己当前被选中的念头，不是用户原话、系统指令或已发生行动：
-${MemoryGroundingPolicy.thoughtTemporalNote(provenance: thought.provenance.key, sourceTime: sourceTime, now: now)}
+$temporalNote
 $text
 只有最终正文实际表达了这个具体念头或与它匹配的信息缺口，系统才会在落库后把它算作 acted。若当前语境不适合表达，可以自然回应眼前内容；不得换问另一个无关问题来冒充完成。
 '''.trim();

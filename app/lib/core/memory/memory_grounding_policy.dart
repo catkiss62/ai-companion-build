@@ -1,6 +1,9 @@
-import 'self_understanding_policy.dart';
+import 'package:sqflite/sqflite.dart';
+
 import '../models/memory_item.dart';
+import '../models/thought.dart';
 import 'memory_revision.dart';
+import 'self_understanding_policy.dart';
 
 /// Bounded entity/time grounding for durable memories.
 ///
@@ -192,14 +195,71 @@ class MemoryGroundingPolicy {
         '${item.content}';
   }
 
+  // The selected thought and day-sized projections must use the same evidence
+  // clock. Decay, merging and resurfacing all change updated_at. A replacement
+  // message newer than the last valid evidence cannot refresh an older fact.
+  static const _chatFallback = '''
+    CASE WHEN thoughts.last_fed_at BETWEEN 1 AND evidence_clock.now_ms
+           THEN thoughts.last_fed_at
+         WHEN thoughts.born_at BETWEEN 1 AND evidence_clock.now_ms
+           THEN thoughts.born_at END''';
+
+  // Sources may carry @revision and |style suffixes. The correlated lookup
+  // uses only the indexed message id, never the body or attachments.
+  static const chatEvidenceTimeSql = '''
+    coalesce((SELECT m.created_at FROM messages m
+      WHERE instr(thoughts.source, ':') > 0
+        AND m.id = substr(thoughts.source, instr(thoughts.source, ':') + 1,
+          instr(replace(thoughts.source, '|', '@') || '@', '@') - instr(thoughts.source, ':') - 1)
+        AND m.role IN ('user', 'assistant')
+        AND m.created_at BETWEEN 1 AND coalesce($_chatFallback, evidence_clock.now_ms)
+    ), $_chatFallback)''';
+
+  static Future<String> selectedThoughtTemporalNote(
+    DatabaseExecutor db,
+    CompanionThought thought, {
+    required DateTime now,
+    DateTime? memoryTime,
+    DateTime? gameOutcomeTime,
+  }) async {
+    final origin = thought.provenance;
+    DateTime? at = gameOutcomeTime ??
+        (origin == ThoughtProvenance.memory ? memoryTime : thought.updatedAt);
+    var historical = false;
+    if (origin == ThoughtProvenance.realUserMessage && gameOutcomeTime == null) {
+      final row = (await db.rawQuery('''
+        SELECT $chatEvidenceTimeSql AS evidence_at
+        FROM (SELECT ? AS source, ? AS last_fed_at, ? AS born_at) AS thoughts
+        CROSS JOIN (SELECT ? AS now_ms) AS evidence_clock
+      ''', [
+        thought.source.trim(), thought.lastFedAt?.millisecondsSinceEpoch,
+        thought.bornAt.millisecondsSinceEpoch, now.millisecondsSinceEpoch,
+      ])).single;
+      final stamp = row['evidence_at'];
+      at = stamp is int ? DateTime.fromMillisecondsSinceEpoch(stamp) : null;
+      historical = at == null ||
+          now.difference(at) >= const Duration(hours: 1) ||
+          (thought.lastResurfacedAt != null && !thought.lastResurfacedAt!.isBefore(at));
+    }
+    return thoughtTemporalNote(
+      provenance: origin.key,
+      sourceTime: at,
+      now: now,
+      historical: historical,
+    );
+  }
+
   static String thoughtTemporalNote({
     required String provenance,
     required DateTime? sourceTime,
     DateTime? now,
+    bool historical = false,
   }) {
     final memoryBoundary = provenance == 'memory'
         ? '; memory_recall=true; 想起发生在现在不代表被想起的事件发生在刚才'
-        : '';
+        : historical
+            ? '; 旧念头只作往事回味，以后续进展为准。不能仅凭它认定仍有欠约或继续催问'
+            : '';
     final age = sourceTime == null
         ? 'last_evidence=unknown'
         : _evidenceAge(sourceTime, now ?? DateTime.now());

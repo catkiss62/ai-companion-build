@@ -9178,6 +9178,12 @@ class AppDatabase {
       if (workFence != null && !await workFence.matches(txn)) return 'work_fence';
       if (backgroundRecall != null && !await backgroundRecall.matches(txn, DateTime.now())) return 'background_recall_changed';
       if (memoryThoughtGuard != null && !await memoryThoughtGuard(txn)) return 'memory_thought_changed';
+      if (actedThoughtId != null && expectedPublicWebShare == null) {
+        final rows = await txn.query('thoughts', where: 'id = ?', whereArgs: [actedThoughtId], limit: 1);
+        if (rows.isNotEmpty && CompanionThought.fromDb(rows.single).isSettledConversation) {
+          return 'conversation_thought_settled';
+        }
+      }
       if(qqEvidence!=null && !await qqEvidence.matches(txn)) return 'qq_source_changed';
       if(qqShare!=null && !await qqShare.matches(txn)) return 'qq_share_changed';
       if (wishSourceGuard != null && !await wishSourceGuard(txn)) return 'wish_source_changed';
@@ -11927,6 +11933,45 @@ class AppDatabase {
     return _filterThoughtMemories(sql, rows, limit);
   }
 
+  /// A replacement can finish an older promise even after the subject
+  /// changed. Text overlap nominates candidates only, never a resolution.
+  Future<List<CompanionThought>> reviewConversationThoughts({
+    required List<CompanionThought> active,
+    required String userText,
+    required DateTime at,
+  }) async {
+    final tokens = MemoryRetrievalPolicy.tokensFor(userText);
+    if (tokens.isEmpty) return active;
+    final sql = await database;
+    const fed = 'COALESCE(NULLIF(last_fed_at, 0), born_at)';
+    final rows = await sql.query('thoughts',
+      where: "lifecycle_state = 'dormant' AND topic_key <> '' "
+          "AND (source GLOB 'conversation_turn:*' OR source GLOB 'user_message:*' OR source = 'conversation') "
+          "AND $fed BETWEEN ? AND ? AND ${TurnContextSource.thought}",
+      whereArgs: [at.subtract(const Duration(days: 7)).millisecondsSinceEpoch,
+        at.millisecondsSinceEpoch],
+      orderBy: '$fed DESC, id', limit: 32);
+    final seen = {for (final t in active) (t.driveKey, t.topicKey)};
+    final matches = <({CompanionThought thought, int overlap})>[];
+    for (final row in rows) {
+      final t = CompanionThought.fromDb(row);
+      if (t.isSettledConversation || t.topicKey.trim().isEmpty ||
+          !seen.add((t.driveKey, t.topicKey))) continue;
+      final common = MemoryRetrievalPolicy.tokensFor(t.text).intersection(tokens);
+      if (common.isEmpty || (common.length == 1 &&
+          !MemoryRetrievalPolicy.hasDirectTextEvidence(userText, t.text))) continue;
+      matches.add((thought: t, overlap: common.length));
+    }
+    if (matches.isEmpty) return active;
+    matches.sort((a, b) {
+      final score = b.overlap.compareTo(a.overlap);
+      return score != 0 ? score : (b.thought.lastFedAt ?? b.thought.bornAt)
+          .compareTo(a.thought.lastFedAt ?? a.thought.bornAt);
+    });
+    final extra = matches.take(2).map((e) => e.thought);
+    return [...active.take(8 - extra.length), ...extra];
+  }
+
   /// Metadata-only Thought read for redacted diagnostics. The SQL substitutes
   /// an empty text value so the private Thought body is never read from disk.
   Future<List<CompanionThought>> activeThoughtMetadata({int limit = 40}) async {
@@ -11965,19 +12010,37 @@ class AppDatabase {
   Future<List<CompanionThought>> currentThoughtsForPresentation({int limit = 30, DateTime? start, DateTime? end}) async {
     final db = await database;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final dated = start!=null && end!=null;
-    final rows = await db.query(
-      'thoughts',
-      where: "lifecycle_state IN ('active','fixation') AND ${TurnContextSource.thought} AND "
-          '(snoozed_until IS NULL OR snoozed_until <= ?)' +
-          (dated ? " AND updated_at>=? AND updated_at<? AND (source GLOB 'relationship/*' "
-            "OR source GLOB 'conversation_turn:*' OR source GLOB '${MemoryThoughtSource.prefix}?*' OR source IN "
-            "('self_drive/thread','self_drive/memory','deferred_followup'))" : ''),
-      whereArgs: [now,if(dated) start.millisecondsSinceEpoch,if(dated) end.millisecondsSinceEpoch],
-      orderBy: 'strength DESC, updated_at DESC',
-      limit: limit + 24,
-    );
+    final live = "lifecycle_state IN ('active','fixation') AND ${TurnContextSource.thought} AND "
+        '(snoozed_until IS NULL OR snoozed_until <= ?)';
+    final rows = start != null && end != null
+        ? await _datedCareRows(db, now, '''
+            $live AND (source GLOB 'relationship/*' OR source GLOB 'conversation_turn:*'
+              OR source GLOB '${MemoryThoughtSource.prefix}?*' OR source IN
+              ('self_drive/thread','self_drive/memory','deferred_followup'))
+            AND care_at >= ? AND care_at < ?
+            ORDER BY strength DESC, care_at DESC LIMIT ?
+          ''', [now, start.millisecondsSinceEpoch, end.millisecondsSinceEpoch, limit + 24])
+        : await db.query('thoughts', where: live, whereArgs: [now],
+            orderBy: 'strength DESC, updated_at DESC', limit: limit + 24);
     return _filterThoughtMemories(db, rows, limit);
+  }
+
+  // Compute and filter the source day before ranking, so a batch of old
+  // resurfaced thoughts cannot crowd out current ones. Only this read-only
+  // projection substitutes the evidence timestamp for the maintenance clock.
+  Future<List<Map<String, Object?>>> _datedCareRows(
+      DatabaseExecutor db, int now, String predicate, List<Object?> args) async {
+    final rows = await db.rawQuery('''
+      SELECT thoughts.*, CASE WHEN thoughts.source GLOB 'conversation_turn:*'
+          THEN ${MemoryGroundingPolicy.chatEvidenceTimeSql}
+          ELSE thoughts.updated_at END AS care_at
+      FROM thoughts CROSS JOIN (SELECT ? AS now_ms) AS evidence_clock
+      WHERE $predicate
+    ''', [now, ...args]);
+    return [
+      for (final row in rows)
+        if (row['care_at'] is int) {...row, 'updated_at': row['care_at']},
+    ];
   }
 
   Future<List<CompanionThought>> _filterThoughtMemories(DatabaseExecutor db,
@@ -12206,6 +12269,26 @@ class AppDatabase {
     return rows.map(CompanionThought.fromDb).toList();
   }
 
+  // Jobs can be retried out of order. Compare the actual source turns,
+  // never the maintenance timestamp or the order in which jobs finished.
+  static Future<bool> _hasNewerConversationBasis(
+    DatabaseExecutor txn, CompanionThought thought, String incomingId,
+  ) async {
+    if (thought.provenance != ThoughtProvenance.realUserMessage) return false;
+    final rows = await txn.rawQuery('''
+      SELECT 1 FROM messages incoming JOIN messages basis
+      ON basis.id = COALESCE((
+        SELECT source_id FROM derived_source_links
+        WHERE owner_kind='thought' AND owner_id=? AND valid=1
+          AND dependency_role=CASE incoming.role WHEN 'user' THEN 'user_basis' ELSE 'assistant_basis' END
+        LIMIT 1
+      ), ?)
+      WHERE incoming.id=? AND incoming.role=basis.role
+        AND basis.created_at>incoming.created_at LIMIT 1
+    ''', [thought.id, thought.source.split(':').skip(1).join(':'), incomingId]);
+    return rows.isNotEmpty;
+  }
+
   Future<bool> markThoughtResponseReceivedAtomic({
     required String thoughtId,
     required double responseQuality,
@@ -12228,18 +12311,21 @@ class AppDatabase {
       final base = max(thought.residualStrength, thought.strength);
       final residual = (base * (0.78 - quality * 0.20)).clamp(0.16, 0.64).toDouble();
       final now = DateTime.now().millisecondsSinceEpoch;
-      await txn.update(
-        'thoughts',
-        {
-          'lifecycle_state': 'residual',
-          'strength': residual,
-          'residual_strength': residual,
-          'last_outbound_message_id': null,
-          'updated_at': now,
-        },
-        where: 'id = ?',
-        whereArgs: [thoughtId],
-      );
+      if (!thought.isSettledConversation &&
+          !await _hasNewerConversationBasis(txn, thought, responseMessageId)) {
+        await txn.update(
+          'thoughts',
+          {
+            'lifecycle_state': 'residual',
+            'strength': residual,
+            'residual_strength': residual,
+            'last_outbound_message_id': null,
+            'updated_at': now,
+          },
+          where: 'id = ?',
+          whereArgs: [thoughtId],
+        );
+      }
       await txn.insert('thought_lifecycle_events', {
         'id': _uuid.v4(),
         'thought_id': thoughtId,
@@ -12312,20 +12398,27 @@ class AppDatabase {
           break;
       }
       final nowMs = now.millisecondsSinceEpoch;
-      await txn.update(
-        'thoughts',
-        {
-          'lifecycle_state': state,
-          'strength': residual,
-          'residual_strength': residual,
-          'last_satisfied_at': nowMs,
-          'snoozed_until': snooze?.millisecondsSinceEpoch,
-          'last_outbound_message_id': null,
-          'updated_at': nowMs,
-        },
-        where: 'id = ?',
-        whereArgs: [thoughtId],
-      );
+      final settlesChat = normalizedOutcome == 'resolved' &&
+          thought.provenance == ThoughtProvenance.realUserMessage;
+      // A second classifier may acknowledge the very reply which settled
+      // this thought. Record its receipt without undoing the closure.
+      if (!thought.isSettledConversation &&
+          !await _hasNewerConversationBasis(txn, thought, responseMessageId)) {
+        await txn.update(
+          'thoughts',
+          {
+            'lifecycle_state': settlesChat ? 'dormant' : state,
+            'strength': settlesChat ? 0.08 : residual,
+            'residual_strength': settlesChat ? 0.0 : residual,
+            'last_satisfied_at': nowMs,
+            'snoozed_until': snooze?.millisecondsSinceEpoch,
+            'last_outbound_message_id': null,
+            'updated_at': nowMs,
+          },
+          where: 'id = ?',
+          whereArgs: [thoughtId],
+        );
+      }
       await txn.insert('thought_lifecycle_events', {
         'id': _uuid.v4(),
         'thought_id': thoughtId,
@@ -12654,6 +12747,8 @@ class AppDatabase {
       } else {
         final thought = CompanionThought.fromDb(matches.first);
         thoughtId = thought.id;
+        if (thought.isSettledConversation && continuity == 'continued') return true;
+        if (await _hasNewerConversationBasis(txn, thought, sourceMessageId)) return true;
         final changedUnderstanding = continuity == 'revised' || continuity == 'resolved';
         final settled = continuity == 'resolved' ||
             (continuity == 'continued' && thought.lifecycleState == 'dormant' &&
@@ -12677,6 +12772,8 @@ class AppDatabase {
             'lifecycle_state': settled ? 'dormant' : fixation ? 'fixation' : 'active',
             if (changedUnderstanding) 'residual_strength': 0.0,
             if (settled) 'last_satisfied_at': now,
+            if (settled) 'last_outbound_message_id': null,
+            if (continuity == 'revised') 'last_satisfied_at': null,
             'last_fed_at': now,
             'updated_at': now,
             if (thought.topicKey.isEmpty && normalizedTopic.isNotEmpty)
@@ -12734,6 +12831,8 @@ class AppDatabase {
     final now = DateTime.now();
     return db.transaction<bool>((txn) async {
       final all = <CompanionThought>[primary, ...duplicates];
+      // Merging adds strength and can inadvertently wake a closed topic.
+      if (all.any((t) => t.isSettledConversation)) return false;
       // Thought consolidation works from an in-memory snapshot. If a chat,
       // relationship event or lifecycle worker changed any candidate after the
       // scan, abandon this merge instead of deleting/replacing fresh evidence.
@@ -21100,10 +21199,10 @@ class AppDatabase {
     }
     final cares = <String, CompanionCareView>{};
     if (careIds.isNotEmpty) {
-      final rows = await db.query('thoughts',
-          where: "lifecycle_state IN ('active','fixation') AND id IN (${slots(careIds)}) "
+      final rows = await _datedCareRows(db, DateTime.now().millisecondsSinceEpoch,
+          "lifecycle_state IN ('active','fixation') AND id IN (${slots(careIds)}) "
               "AND ${TurnContextSource.thought}",
-          whereArgs: careIds.toList());
+          careIds.toList());
       for (final thought in await _filterThoughtMemories(db, rows, rows.length)) {
         // A topic can have a distinct snapshot on each day. Dedupe is local
         // to the original selection, never across unrelated days here.
@@ -21131,7 +21230,13 @@ class AppDatabase {
           },
           currentCare: (old) {
             final current = cares[old.id];
-            return current != null && current.topicKey == old.topicKey &&
+            if (current == null) return false;
+            // Sealed legacy snapshots can still contain a resurfacing on
+            // the wrong day. Filter their projection, never rewrite the diary.
+            if (current.source.startsWith('conversation_turn:') &&
+                (current.updatedAt.isBefore(record.windowStart) ||
+                 !current.updatedAt.isBefore(record.windowEnd))) return false;
+            return current.topicKey == old.topicKey &&
                 old.text == DailyContinuityRecord.compact(current.text, 240);
           },
           currentMoment: (old) {

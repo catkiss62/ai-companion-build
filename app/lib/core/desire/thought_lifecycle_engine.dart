@@ -196,7 +196,7 @@ class ThoughtLifecycleEngine {
     required bool forceForDebug,
   }) async {
     if (t.snoozedUntil?.isAfter(now) ?? false) return;
-    if (t.resurfacedCount >= 4) return;
+    if (t.isSettledConversation || t.resurfacedCount >= 4) return;
     final reference = t.lastResurfacedAt ?? t.updatedAt;
     if (now.difference(reference) < const Duration(days: 2)) return;
     final base = max(t.residualStrength, t.strength);
@@ -232,12 +232,19 @@ class ThoughtLifecycleEngine {
     )) {
       return;
     }
+    final fromChat = thought.provenance == ThoughtProvenance.realUserMessage;
+    if (fromChat) {
+      final current = await db.thoughtById(thought.id);
+      if (current == null || current.isSettledConversation ||
+          current.updatedAt != thought.updatedAt) return;
+    }
     final now = DateTime.now();
     final residual = (thought.strength * (thought.isFixation ? 0.82 : 0.68))
         .clamp(0.12, 0.78)
         .toDouble();
-    await db.updateThoughtLifecycle(
+    final changed = await db.updateThoughtLifecycle(
       thought.id,
+      expectedUpdatedAt: fromChat ? thought.updatedAt : null,
       lifecycleState: 'acted',
       actionCount: thought.actionCount + 1,
       lastActedAt: now,
@@ -245,6 +252,7 @@ class ThoughtLifecycleEngine {
       lastOutboundMessageId: messageId,
       clearSnooze: true,
     );
+    if (!changed) return;
     await db.addThoughtLifecycleEvent(
       thoughtId: thought.id,
       eventType: 'acted',
@@ -271,7 +279,7 @@ class ThoughtLifecycleEngine {
     }
     // Compatibility path for callers without a durable response message ID.
     final thought = await db.thoughtById(thoughtId);
-    if (thought == null) return;
+    if (thought == null || thought.isSettledConversation) return;
     final quality = responseQuality.clamp(0.0, 1.0).toDouble();
     final base = max(thought.residualStrength, thought.strength);
     final residual = (base * (0.78 - quality * 0.20)).clamp(0.16, 0.64).toDouble();
@@ -281,6 +289,7 @@ class ThoughtLifecycleEngine {
       strength: residual,
       residualStrength: residual,
       clearOutboundMessage: true,
+      expectedUpdatedAt: thought.updatedAt,
     );
   }
 
@@ -303,8 +312,10 @@ class ThoughtLifecycleEngine {
     }
     // Compatibility path for callers without a durable response message ID.
     final thought = await db.thoughtById(thoughtId);
-    if (thought == null) return;
+    if (thought == null || thought.isSettledConversation) return;
     final now = DateTime.now();
+    final settlesChat = outcome == 'resolved' &&
+        thought.provenance == ThoughtProvenance.realUserMessage;
     final r = resolution.clamp(0.0, 1.0).toDouble();
     final base = max(thought.residualStrength, thought.strength);
     late final String state;
@@ -342,13 +353,14 @@ class ThoughtLifecycleEngine {
     }
     await db.updateThoughtLifecycle(
       thought.id,
-      lifecycleState: state,
-      strength: residual,
-      residualStrength: residual,
+      lifecycleState: settlesChat ? 'dormant' : state,
+      strength: settlesChat ? 0.08 : residual,
+      residualStrength: settlesChat ? 0.0 : residual,
       lastSatisfiedAt: now,
       snoozedUntil: snooze,
       clearOutboundMessage: true,
       clearSnooze: snooze == null,
+      expectedUpdatedAt: thought.updatedAt,
     );
   }
 
