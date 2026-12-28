@@ -12,6 +12,7 @@ import '../../core/fishbowl/island_guide.dart';
 import '../../core/presentation/twilight_harbor.dart';
 import '../../core/fishbowl/island_calendar.dart';
 import 'island_calendar_page.dart';
+import 'island_conversations_page.dart';
 import 'island_songs.dart';
 import 'island_photos.dart';
 
@@ -343,6 +344,20 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
     if (mounted && fish?['binding'] == binding) _reloadReceipts();
   }
 
+  void _showConversations({required bool phone}) {
+    if (busy || fish?['enabled'] != true) return;
+    final binding = nonce;
+    final api = service;
+    Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => IslandConversationsPage(
+        title: phone ? '小手机' : '串门记录',
+        load: () => phone
+            ? api.browseIslandPhone(binding)
+            : api.browseIslandVisits(binding),
+      ),
+    ));
+  }
+
   // This is a one-off read. It must not refresh the wallet, mark a cached
   // itinerary as fresh, or display a previous binding's results after a switch.
   Future<void> _showGameRecord() async {
@@ -655,6 +670,20 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                 _IslandSessionsView(key: ValueKey(nonce), service: service, nonce: nonce),
               if ((f['heldMicros'] as int? ?? 0) > 0)
                 Card(child: _heldTile(f)),
+              if (f['enabled'] == true)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(children: [
+                    for (final phone in [false, true]) ...[
+                      if (phone) const SizedBox(width: 10),
+                      Expanded(child: OutlinedButton.icon(
+                        onPressed: busy ? null : () => _showConversations(phone: phone),
+                        icon: Icon(phone ? Icons.phone_android_rounded : Icons.forum_outlined, size: 19),
+                        label: Text(phone ? '小手机' : '串门记录'),
+                      )),
+                    ],
+                  ]),
+                ),
               if (f['enabled'] == true)
                 IslandSongTile(
                   key: ValueKey((nonce, f['synced'])),

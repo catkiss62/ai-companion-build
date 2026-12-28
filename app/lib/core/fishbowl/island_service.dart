@@ -54,6 +54,7 @@ part 'island_receiver.dart';
 part 'island_report_queue.dart';
 part 'island_events.dart';
 part 'island_visit.dart';
+part 'island_conversations.dart';
 part 'island_sprite.dart';
 
 typedef IslandRecap =

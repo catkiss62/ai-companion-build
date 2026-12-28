@@ -230,6 +230,20 @@ class IslandClient {
     return _send(token, 'paint_done', body: {'order_id': order, 'n': ?n});
   }
 
+  // GET visits lists the current fish's encounters. The cursor is the
+  // oldest started timestamp in seconds, never a URL supplied by the server.
+  static const visitPageSize = 10;
+
+  Future<Map<String, dynamic>> readVisits(String token, {int? before}) {
+    if (before != null && (before <= 0 || before > 4102444800)) {
+      throw const IslandError('串门记录的时间无效。');
+    }
+    return _send(token, 'visits', query: {
+      'limit': '$visitPageSize',
+      if (before != null) 'before': '$before',
+    });
+  }
+
   Future<Map<String, dynamic>> visitTranscript(String token, String id) {
     if (!_turnId.hasMatch(id)) throw const IslandError('串门记录号无效。');
     return _send(token, 'visits/$id');
