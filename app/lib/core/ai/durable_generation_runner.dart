@@ -669,7 +669,13 @@ class DurableGenerationRunner {
           }
         } on GenerationCancelledByUserException { rethrow; } catch (_) { /* Retry through the game window. */ }
       }
-      if (!islandDirect) {
+      // A follow-up about the island can be ordinary conversation with no
+      // island tool call. An active Cedar game alone cannot claim it.
+      final islandFollowUp = cedarSession != null && !islandDirect &&
+          explicitCedarGameId.isEmpty && answeredQuestion.isEmpty &&
+          !RegExp(r'游戏厅|这款游戏|这局游戏|街机厅|筹码|游戏币|兑奖|轮盘|庄家|21点').hasMatch(user.content) &&
+          islandOwner.referenceContext(recentIslandContext).isNotEmpty;
+      if (!islandDirect && !islandFollowUp && !songOnly && sessionId.isEmpty) {
         await cedarActivityStore.rememberUserAdvice(
           user.content, allowSessionAdvice: !mentionsCatalogGame,
           gameId: explicitCedarGameId, sourceId: user.id, sourceAt: user.createdAt, answeredQuestion: answeredQuestion,

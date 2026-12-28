@@ -80,7 +80,7 @@ class CedarPlayOutcomeBookkeeper {
     final successfulStateChange =
         !outcome.isError && !CedarPlatformActionPolicy.explicitlyRejected(outcome.text) &&
         !CedarActionFeedback.noProgress(outcome.text) &&
-        session.events.isNotEmpty && session.events.last.isReadOnly == false &&
+        session.events.isNotEmpty && session.events.last.isQueryFor(session.gameId) == false &&
         CedarSoloEpisodePolicy.isStateChangingAction(action);
     final realtime = (session.mode.supportsSharedParticipation &&
             session.invitationApproved) ||

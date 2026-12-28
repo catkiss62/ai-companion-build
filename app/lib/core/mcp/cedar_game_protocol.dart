@@ -76,7 +76,22 @@ abstract final class CedarActionFeedback {
     }
     return text;
   }
-  static bool parameterError(String text)=>_explicitEnumError(text) || RegExp(
+  // Only an explicit protocol response warrants a guide check. A character
+  // saying they don't know somebody is not a protocol error.
+  static final _unknownCommand = RegExp(
+    r'^\s*(?:错误[:：]\s*)?(?:未知(?:指令|命令)|不认识(?:指令|命令)|unknown command\b|'
+    r'不认识「[a-z][a-z0-9_ .:-]{0,80}」[。.!！]?\s*试试\s*(?:cmd\()?[^\n]{0,8}help\b)',
+    caseSensitive: false);
+
+  static final _possibleUnknown = RegExp('未知|不认识|unknown', caseSensitive: false);
+  static bool unknownCommand(String text) =>
+      _possibleUnknown.hasMatch(text) && _unknownCommand.hasMatch(businessText(text));
+  static bool repairableRejection(String gameId, String action, String text) =>
+      !CedarPlatformActionPolicy.isPlatformAction(action) &&
+      (parameterError(text) || (gameId == 'arcade' && action == 'cmd' &&
+          RegExp(r'已经拿过了|你已经有了|已经装上了|只赢到\s*\d+\s*winnings')
+              .hasMatch(businessText(text))));
+  static bool parameterError(String text)=>unknownCommand(text) || _explicitEnumError(text) || RegExp(
     r'^\s*(?:错误[:：]\s*)?(?:这杯目前调不出来|未知(?:指令|命令|配方)|参数无效|缺少必填|unknown (?:command|recipe)|invalid (?:command|recipe|argument))',
     caseSensitive:false,multiLine:true).hasMatch(businessText(text));
   static bool _explicitEnumError(String text)=>RegExp(r'^\s*(?:错误[:：]\s*)?(?:可选值|允许值)(?:为|是)[:：]?\s*[^\n]+',multiLine:true).hasMatch(businessText(text)) || RegExp(
@@ -279,6 +294,27 @@ class CedarPlatformActionPolicy {
   }
 
   static bool isPlatformAction(String action) => actions.contains(action);
+
+  /// Gameplay bookkeeping only. A first visit can initialize a server save,
+  /// so these queries never expand permissions for retries or reconciliation.
+  static String? arcadeQueryCommand(
+      String gameId, String action, Map<String, Object?> params) {
+    if (gameId != 'arcade' || action != 'cmd' ||
+        params.keys.any((key) => key != 'command' && key != 'slot')) return null;
+    final slot = params['slot'];
+    if (params.containsKey('slot') &&
+        (slot is! int || slot < 1 || slot > 5)) return null;
+    final raw = params['command'];
+    if (raw is! String || raw.contains(RegExp(r'[^a-zA-Z \t]'))) return null;
+    final command = raw.trim().toLowerCase().replaceAll(RegExp(r'[ \t]+'), ' ');
+    return const {'chips', 'prize browse', 'prize mine'}.contains(command)
+        ? command : null;
+  }
+
+  static bool isGameQuery(
+      String gameId, String action, Map<String, Object?> params) =>
+      isReadOnlyCall(action, params) ||
+      arcadeQueryCommand(gameId, action, params) != null;
 
   static bool isReadOnly(String action) => isResultSnapshot(action) || const <String>{
         'state',
@@ -756,11 +792,15 @@ class CedarGameAdvicePolicy {
 
   static const maxNotes = 3;
   static const maxNoteChars = 500;
+  static const lifetime = Duration(hours: 24);
+
+  static bool fresh(int? written, int now) => written != null && written > 0 &&
+      written <= now && now - written < lifetime.inMilliseconds;
 
   // A current game alone is not evidence that an ordinary chat message
   // concerns it. Also filter the legacy three-item cache on deserialization.
   static final _other = RegExp(
-    r'鱼缸岛|鱼缸小镇|鲸鱼岛|岛服|上岛|鲸遇|鲸币|上牌|车牌|买车|购车|车行|下班|上班|'
+    r'鱼缸岛|鱼缸小镇|鲸鱼岛|岛服|上岛|鲸遇|鲸币|镇公所|饭票|上牌|车牌|买车|购车|车行|下班|上班|'
     r'午休|吃饭|睡觉|晚安|改代码|跑代码|修改代码|工作模式|QQ群|群聊|GPT',
     caseSensitive: false,
   );
@@ -777,10 +817,14 @@ class CedarGameAdvicePolicy {
   /// Keep only the piece explicitly tied to this game in mixed messages.
   /// Never use an island instruction as a switch, correction or a hint.
   static String scoped(String text, {String gameId = '', String title = ''}) {
+    // Older island follow-ups could omit the island name entirely. Keep
+    // building mechanics available to games which actually use them.
+    bool foreign(String part) => _other.hasMatch(part) || (gameId == 'arcade' &&
+        RegExp(r'建筑|限高|楼层|楼高|盖楼|层高|地块|买地|民宿').hasMatch(part));
     final clean = text.trim();
-    if (!_other.hasMatch(clean)) return clean;
+    if (!foreign(clean)) return clean;
     return clean.split(RegExp(r'[，,。！？!?；;\n]'))
-        .where((part) => !_other.hasMatch(part) &&
+        .where((part) => !foreign(part) &&
             (title.isNotEmpty && part.contains(title) ||
              gameId.isNotEmpty && part.toLowerCase().contains(gameId.toLowerCase())))
         .join('，').trim();
@@ -797,6 +841,22 @@ class CedarGameAdvicePolicy {
     return clean.length <= maxNoteChars
         ? clean
         : '${clean.substring(0, maxNoteChars)}…';
+  }
+
+  // A successful lookup can settle a request to *look*. It never settles
+  // a purchase, a standing preference, or an unrelated next move.
+  static bool fulfilled(String note, String gameId, String action, Map<String,Object?> params) {
+    if (!RegExp(r'看|查|瞅|逛|浏览|确认').hasMatch(note) ||
+        RegExp(r'每次|总是|一直|以后都|每局|不要|别再|然后|再去|之后|顺便').hasMatch(note)) return false;
+    final cmd = CedarPlatformActionPolicy.arcadeQueryCommand(gameId, action, params);
+    if (cmd != null) {
+      if (RegExp(r'已有|拥有|持有|领过|换过|我的奖品').hasMatch(note)) return cmd == 'prize mine';
+      if (RegExp(r'余额|筹码|额度|winnings|chips').hasMatch(note)) return cmd == 'chips';
+      if (RegExp(r'兑换|兑奖|奖品|奖柜').hasMatch(note)) return cmd == 'prize browse';
+    }
+    return RegExp(r'规则|帮助|指南').hasMatch(note) &&
+        (action == 'help' || (action == 'cmd' && params['command'] == 'help')) &&
+        CedarPlatformActionPolicy.isGameQuery(gameId, action, params);
   }
 }
 

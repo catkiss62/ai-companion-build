@@ -18,8 +18,10 @@ class CedarLiveSharePolicy {
 
   Future<String> recentShares() async {
     final messages = await db.recentMessages(limit: 48);
-    final shares = messages.where((m) => m.isAssistant &&
-        m.id.startsWith('cedar-share:')).take(5);
+    // recentMessages returns its window oldest first. Keep the latest five
+    // and present those five in chronological order.
+    final shares = messages.reversed.where((m) => m.isAssistant &&
+        m.id.startsWith('cedar-share:')).take(5).toList().reversed;
     return '【最近实际游戏分享，可能含其他游戏；仅用于避免重复】' +
         jsonEncode(shares.map((m) => {'at': m.createdAt.toIso8601String(),
           'text': m.content.length > 700 ? m.content.substring(0, 700) : m.content}).toList());
@@ -32,7 +34,7 @@ class CedarLiveSharePolicy {
       .where(
         (event) =>
             event.kind == 'outcome' &&
-            event.isReadOnly == false &&
+            event.isQueryFor(session.gameId) == false &&
             !CedarActionFeedback.noProgress(event.summary) &&
             !CedarPlatformActionPolicy.isPlatformAction(event.action) &&
             !CedarPlatformActionPolicy.isResultSnapshot(event.action) &&

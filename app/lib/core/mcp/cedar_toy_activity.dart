@@ -12,6 +12,7 @@ import '../database/app_database.dart';
 import '../database/conversation_source_store.dart';
 import '../models/chat_message.dart';
 import '../database/brain_work_fence.dart';
+import '../ai/generation_cancellation.dart';
 import '../database/generation_attempt_fence.dart';
 import '../agent/turn_execution_store.dart';
 import 'cedar_agent_loop_policy.dart';
@@ -150,6 +151,28 @@ class CedarGameEvent {
     } catch (_) { /* Old truncated payloads cannot establish a write. */ }
     return CedarPlatformActionPolicy.isReadOnly(action) ? true : null;
   }
+
+  // Historical read_only describes transport safety. Derive progress from
+  // complete inputs without rewriting the stored receipt or its fingerprint.
+  ({String command, int? slot})? _arcadeQuery(String gameId) {
+    if (gameId != 'arcade' || action != 'cmd') return null;
+    try {
+      final args = jsonDecode(inputJson);
+      if (args is! Map<String, dynamic>) return null;
+      final command = CedarPlatformActionPolicy.arcadeQueryCommand(gameId, action, args);
+      if (command == null) return null;
+      final target = targetIdentity;
+      if (target != null && (target.keys.any((k) => k != 'slot') ||
+          target['slot'] != args['slot'])) return null;
+      return (command: command, slot: args['slot'] as int?);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  bool? isQueryFor(String gameId) =>
+      _arcadeQuery(gameId) != null ? true : isReadOnly;
+
   final List<String> contentKinds;
   final String viewerUrl;
   final bool notable;
@@ -269,6 +292,7 @@ class CedarGameSession {
     this.seenRoomMessageKeys = const <String>[],
     this.ownRoomAliases = const <String>[],
     this.adviceNotes = const <String>[],
+    this.adviceAt = const <String, int>{},
     this.ruleCorrections = const <CedarGameCorrection>[],
     this.arrangementSaveEpochs = const <String, String>{},
     this.pendingTerminalKey = '',
@@ -316,6 +340,16 @@ class CedarGameSession {
   final List<String> seenRoomMessageKeys;
   final List<String> ownRoomAliases;
   final List<String> adviceNotes;
+  final Map<String, int> adviceAt;
+
+  // A session can be refreshed many times without a new user suggestion.
+  // Never use updatedAt to give undated historical advice a new lease.
+  List<String> activeAdvice([DateTime? now]) {
+    final at = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    return adviceNotes.where((text) => CedarGameAdvicePolicy.fresh(adviceAt[text], at))
+        .toList(growable: false);
+  }
+
   final List<CedarGameCorrection> ruleCorrections;
   final Map<String, String> arrangementSaveEpochs;
   final String pendingTerminalKey;
@@ -422,13 +456,27 @@ class CedarGameSession {
 
   /// New queries may supply missing facts. Only reuse evidence since the last
   /// accepted mutation; failures never invalidate an already-read snapshot.
-  bool repeatsUnchangedRead(String action, Map<String,Object?> params) {
-    if (!CedarPlatformActionPolicy.isReadOnlyCall(action, params)) return false;
+  bool repeatsUnchangedRead(String action, Map<String,Object?> params, {DateTime? now}) {
+    final arcade = CedarPlatformActionPolicy.arcadeQueryCommand(gameId, action, params);
+    if (arcade == null && !CedarPlatformActionPolicy.isReadOnlyCall(action, params)) return false;
+    final defaultSlot = arcade != null && CedarSaveSlotPolicy.supportsFiveSlots(guide) ? 1 : null;
+    final instant = now ?? DateTime.now();
     for (final event in events.reversed) {
+      if (event.kind == 'guide' && event.action == 'guide_changed') break;
+      // A prolonged absence, external account activity or a restore can
+      // invalidate a cabinet snapshot even without a local play command.
+      if (arcade != null && (event.createdAt.isAfter(instant) ||
+          instant.difference(event.createdAt) >= const Duration(hours: 1))) break;
       if (event.kind != 'outcome') continue;
-      if (event.isReadOnly != true &&
+      final prior = event._arcadeQuery(gameId);
+      if (prior == null && event.isReadOnly != true &&
           !CedarPlatformActionPolicy.isResultSnapshot(event.action)) break;
       if (event.action != action) continue;
+      if (arcade != null) {
+        if (prior != null && arcade == prior.command &&
+            (params['slot'] ?? defaultSlot) == (prior.slot ?? defaultSlot)) return true;
+        continue;
+      }
       if (event.parameterFingerprint.isNotEmpty) {
         if (event.parameterFingerprint == turnPayloadHash(params)) return true;
         continue;
@@ -480,6 +528,7 @@ class CedarGameSession {
     List<String>? seenRoomMessageKeys,
     List<String>? ownRoomAliases,
     List<String>? adviceNotes,
+    Map<String, int>? adviceAt,
     List<CedarGameCorrection>? ruleCorrections,
     Map<String, String>? arrangementSaveEpochs,
     String? pendingTerminalKey,
@@ -524,6 +573,7 @@ class CedarGameSession {
             seenRoomMessageKeys ?? this.seenRoomMessageKeys,
         ownRoomAliases: ownRoomAliases ?? this.ownRoomAliases,
         adviceNotes: adviceNotes ?? this.adviceNotes,
+        adviceAt: adviceAt ?? this.adviceAt,
         ruleCorrections: ruleCorrections ?? this.ruleCorrections,
         arrangementSaveEpochs: arrangementSaveEpochs ?? this.arrangementSaveEpochs,
         pendingTerminalKey: clearPendingTerminal
@@ -562,6 +612,7 @@ class CedarGameSession {
         'seen_room_message_keys': seenRoomMessageKeys,
         'own_room_aliases': ownRoomAliases,
         'advice_notes': adviceNotes,
+        'advice_at': [for (final text in adviceNotes) adviceAt[text] ?? 0],
         'rule_corrections': ruleCorrections.map((v)=>v.toJson()).toList(),
         'arrangement_save_epochs': arrangementSaveEpochs,
         'pending_terminal_key': pendingTerminalKey,
@@ -572,6 +623,20 @@ class CedarGameSession {
 
   factory CedarGameSession.fromJson(Map<Object?, Object?> json) {
     final nextMillis = (json['next_action_at'] as num?)?.toInt() ?? 0;
+    String scoped(String text) => CedarGameAdvicePolicy.scoped(text,
+        gameId: json['game_id']?.toString() ?? '', title: json['game_title']?.toString() ?? '');
+    final advice = <String, int>{};
+    final rawNotes = json['advice_notes'];
+    final times = json['advice_at'];
+    if (rawNotes is List) {
+      for (var i = 0; i < rawNotes.length && advice.length < CedarGameAdvicePolicy.maxNotes; i++) {
+        if (rawNotes[i] is! String) continue;
+        final note = scoped(rawNotes[i] as String);
+        if (note.isEmpty || note.length > CedarGameAdvicePolicy.maxNoteChars) continue;
+        final at = times is List && times.length == rawNotes.length ? times[i] : null;
+        advice[note] = at is int ? at : 0;
+      }
+    }
     return CedarGameSession(
       id: json['id']?.toString() ?? '',
       gameId: json['game_id']?.toString() ?? '',
@@ -613,15 +678,10 @@ class CedarGameSession {
       arrangementSaveEpochs: (json['arrangement_save_epochs'] is Map)
           ? (json['arrangement_save_epochs'] as Map).map((k,v)=>MapEntry(k.toString(),v.toString()))
           : const <String, String>{},
-      ruleCorrections: CedarGameCorrection.decode(json['rule_corrections']),
-      adviceNotes: (json['advice_notes'] as List?)
-              ?.map((item) => CedarGameAdvicePolicy.scoped(item.toString(),
-                  gameId: json['game_id']?.toString() ?? '',
-                  title: json['game_title']?.toString() ?? ''))
-              .where((item) => item.trim().isNotEmpty)
-              .take(CedarGameAdvicePolicy.maxNotes)
-              .toList(growable: false) ??
-          const <String>[],
+      ruleCorrections: CedarGameCorrection.decode(json['rule_corrections'])
+          .where((item) => scoped(item.text) == item.text).toList(growable: false),
+      adviceNotes: advice.keys.toList(growable: false),
+      adviceAt: advice,
       pendingTerminalKey: json['pending_terminal_key']?.toString() ?? '',
       pendingTerminalSummary:
           json['pending_terminal_summary']?.toString() ?? '',
@@ -928,6 +988,9 @@ class CedarToyActivityStore {
   static String guideRevisionKey(String gameId) => 'cedar_guide_revision_$gameId';
   static const catalogUpdatedAtKey = 'cedar_toy_catalog_updated_at_v1';
   static const playProtocolSettingKey = 'cedar_toy_play_protocol_v2';
+  static const _protocolOrigin = 'cedar_toy_play_protocol_origin_v1';
+  static const _protocolUpdated = 'cedar_toy_play_protocol_updated_at_v1';
+  static const _protocolAttempt = 'cedar_toy_play_protocol_attempt_at_v1';
   static const realtimeDiagnosticsSettingKey =
       'cedar_toy_realtime_diagnostics_v1';
   static const viewingPaceSettingKey = 'cedar_toy_viewing_pace_v1';
@@ -1223,14 +1286,111 @@ class CedarToyActivityStore {
     }
   }
 
+  static final _playerOrigin = Uri.parse(CedarToyClient.baseUrl).origin;
+
+  static Map<String, String> _protocolSettings(String clean, String origin, DateTime now) => {
+    playProtocolSettingKey: clean,
+    _protocolOrigin: origin,
+    _protocolUpdated: now.millisecondsSinceEpoch.toString(),
+    _protocolAttempt: '',
+  };
+
   Future<void> savePlayProtocol(String protocol) async {
     final clean = CedarToyClient.playerSafeGuide(protocol).trim();
     if (clean.isEmpty || clean.length > 60 * 1024) return;
-    await db.setSetting(playProtocolSettingKey, clean);
+    final fence = await db.captureBrainWorkFence();
+    if (fence != null) {
+      await db.setSettingsAtomically(_protocolSettings(clean, _playerOrigin, DateTime.now()),
+          workFence: fence);
+    }
   }
 
-  Future<String> loadPlayProtocol() async =>
-      (await db.getSetting(playProtocolSettingKey) ?? '').trim();
+  Future<String> loadPlayProtocol() async {
+    final handle = await db.database;
+    // A play step needs just one indexed read. Avoid a write transaction.
+    final rows = await handle.rawQuery('''
+      SELECT value FROM settings WHERE key = ? AND length(value) <= ?
+        AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ? AND value <> ?)
+    ''', [playProtocolSettingKey, 60 * 1024, _protocolOrigin, _playerOrigin]);
+    return rows.isEmpty ? '' : (rows.first['value'] as String? ?? '').trim();
+  }
+
+  /// Discovery only. No additional calls on play, guide, continuation or retry.
+  /// The endpoint path contains the player token. Only persist the public origin.
+  Future<String> refreshPlayProtocolIfDue(CedarToyClient client, {
+    required DateTime now,
+    required BrainWorkFence sourceFence,
+    GenerationCancellationToken? cancellationToken,
+    GenerationAttemptFence? attemptFence,
+    String executionId = '',
+  }) async {
+    cancellationToken?.throwIfCancelled();
+    final fence = await db.extendBrainWorkFence(sourceFence, settingKeys: [
+      'cedar_toy_enabled', playProtocolSettingKey, _protocolOrigin, _protocolUpdated,
+      _protocolAttempt, if (executionId.isNotEmpty) executionFenceSettingKey,
+    ]);
+    if (fence == null) return '';
+    final settings = fence.expectedSettings;
+    if (settings['cedar_toy_enabled'] == '0' ||
+        executionId.isNotEmpty && settings[executionFenceSettingKey] != executionId) return '';
+    final origin = client.transport.endpoint.origin;
+    final oldOrigin = settings[_protocolOrigin]!;
+    final sameServer = oldOrigin.isEmpty ? origin == _playerOrigin : origin == oldOrigin;
+    final cached = sameServer ? settings[playProtocolSettingKey]!.trim() : '';
+    final stamp = now.millisecondsSinceEpoch;
+    final updated = int.tryParse(settings[_protocolUpdated]!) ?? 0;
+    if (cached.isNotEmpty && updated > 0 && updated <= stamp) {
+      final last = DateTime.fromMillisecondsSinceEpoch(updated, isUtc: now.isUtc);
+      if (last.year == now.year && last.month == now.month && last.day == now.day) return cached;
+    }
+    final attempted = int.tryParse(settings[_protocolAttempt]!) ?? 0;
+    if (sameServer && attempted > 0 && attempted <= stamp &&
+        stamp - attempted < const Duration(hours: 1).inMilliseconds) return cached;
+
+    // A slow tools/list must not consume the normal game wait budget.
+    final request = GenerationCancellationToken();
+    cancellationToken?.whenCancelled.then((_) => request.cancel());
+    var fresh = '';
+    try {
+      final response = await client.getPlayerPlayProtocol(cancellationToken: request)
+          .timeout(const Duration(seconds: 4), onTimeout: () {
+        request.cancel();
+        return '';
+      });
+      if (response.isNotEmpty && response.length <= 60 * 1024) {
+        final safe = CedarToyClient.playerSafeGuide(response).trim();
+        final tool = jsonDecode(safe);
+        final schema = tool is Map && tool['name'] == 'play' ? tool['input_schema'] : null;
+        if (safe.length <= 60 * 1024 && schema is Map && schema.isNotEmpty &&
+            (!schema.containsKey('type') || schema['type'] == 'object') &&
+            (!schema.containsKey('properties') || schema['properties'] is Map) &&
+            (!schema.containsKey('required') || schema['required'] is List)) {
+          fresh = safe;
+        }
+      }
+    } on GenerationCancelledByUserException {
+      rethrow;
+    } on GenerationSuspendedByRuntimeGateException {
+      rethrow;
+    } catch (_) {
+      // A missing tool, malformed schema or older endpoint cannot erase a known signature.
+    }
+    cancellationToken?.throwIfCancelled();
+    final handle = await db.database;
+    return handle.transaction((txn) async {
+      if (!await fence.matches(txn) ||
+          attemptFence != null && !await attemptFence.matches(txn)) return '';
+      cancellationToken?.throwIfCancelled();
+      // Replace the whole signature so fields removed upstream cease to be
+      // required. The current game's own explicit requirements still apply.
+      if (fresh.isNotEmpty) {
+        await writeSettingsInTransaction(txn, _protocolSettings(fresh, origin, now));
+      } else if (sameServer) {
+        await writeSettingsInTransaction(txn, {_protocolAttempt: stamp.toString()});
+      }
+      return fresh.isEmpty ? cached : fresh;
+    });
+  }
 
   Future<String> loadCatalog() async =>
       (await db.getSetting(catalogSettingKey) ?? '').trim();
@@ -1254,9 +1414,11 @@ class CedarToyActivityStore {
       await loadCatalog(),
       gameId,
     );
+    final changed = existing != null && existing.guide != clean && complete;
     final event = CedarGameEvent(
       id: 'guide-${now.microsecondsSinceEpoch}',
       kind: complete ? 'guide' : 'guide_too_long',
+      action: changed ? 'guide_changed' : '',
       summary: complete
           ? '已取得完整真实指南，可以按指南盲玩。'
           : '当前玩家指南为空或超出完整判断容量，需要重新取得可用指南。',
@@ -1270,7 +1432,6 @@ class CedarToyActivityStore {
     // Refreshing a guide is metadata, not a new game transition. Preserve an
     // existing room's actor, next_call, messages, aliases and pause state; the
     // previous implementation silently reset all of them to guideReady.
-    final changed = existing != null && existing.guide != clean && complete;
     final session = existing == null
         ? CedarGameSession(
             id: 'cedar-${now.microsecondsSinceEpoch}',
@@ -1461,6 +1622,7 @@ class CedarToyActivityStore {
     Duration delay = const Duration(seconds: 15),
     String executionId = '',
     DateTime? now,
+    bool commandCheckFailed = false,
   }) async {
     final state = await loadState();
     final session = state.sessions[gameId];
@@ -1470,6 +1632,12 @@ class CedarToyActivityStore {
       sessions: Map<String, CedarGameSession>.from(state.sessions)
         ..[gameId] = session.copyWith(
           nextActionAt: instant.add(delay),
+          events: commandCheckFailed ? _append(session.events, CedarGameEvent(
+            id: 'guide-check-${instant.microsecondsSinceEpoch}',
+            kind: 'guide_check_failed',
+            summary: '指令未识别，重查指南暂未成功，保留原局面。',
+            createdAt: instant,
+          )) : null,
           updatedAt: instant,
         ),
       clearExecution: true,
@@ -1802,6 +1970,26 @@ class CedarToyActivityStore {
     final explicitTurn = McpTurnStateResolver.resolveStructured(outcome.structuredContent) ??
         outcome.content.where((block) => block.kind == McpContentKind.text).map((block) => McpTurnStateResolver.resolve(block.text)).nonNulls.firstOrNull;
     if (mode.playsAlone && explicitTurn == null && const {'user', 'shared'}.contains(nextActor)) nextActor = 'companion';
+    // A rejected solo command has no verification pass. Its local fallback
+    // actor "wait" is not a server turn. Keep the retry delay below, but
+    // allow a fresh plan after it. Never release an actual wait or replay.
+    if (outcome.isError && nextActor == 'wait' && mode == CedarParticipationMode.solo &&
+        existing.nextActor == 'companion' && existing.companionCanContinue &&
+        explicitTurn == null && rawContinuation == null && !existing.hasContinuationCall &&
+        existing.continuationWaitScope.isEmpty && existing.waitingReason.isEmpty &&
+        resumeAfterSeconds == 0 && pendingRoomMessage.isEmpty && !roomMessageSent &&
+        existing.ownRoomAliases.isEmpty && !existing.hasPendingTerminalDelivery &&
+        CedarActionFeedback.repairableRejection(gameId, action, outcome.text)) {
+      // The dispatch marker for this exact call is still held until the
+      // receipt is committed. It must not be mistaken for a previous write.
+      final pending = await unresolvedWrite(gameId);
+      if (pending == null || (executionId.isNotEmpty &&
+          pending['state'] == 'dispatching' && pending['execution_id'] == executionId &&
+          pending['action'] == action && _matchesWrite(pending, submittedParams) &&
+          turnPayloadHash(pending['params']) == turnPayloadHash(submittedParams))) {
+        nextActor = 'companion';
+      }
+    }
     final normalizedActor = const <String>{
       'companion', 'user', 'shared', 'wait', 'finished',
     }.contains(nextActor)
@@ -1899,8 +2087,15 @@ class CedarToyActivityStore {
         mode: mode, goal: investigationGoal, actor: normalizedActor,
         serverTurn: explicitTurn?.nextActor ?? '', scheduled: scheduledWait || continuation != null,
         succeeded: !outcome.isError && !CedarPlatformActionPolicy.explicitlyRejected(fullText));
+    final settled = resetSuccessful && !CedarPlatformActionPolicy.explicitlyRejected(fullText) &&
+        !CedarActionFeedback.noProgress(fullText);
+    final remainingAdvice = existing.activeAdvice(now).where((text) =>
+        !settled || (normalizedActor != 'finished' &&
+        !CedarGameAdvicePolicy.fulfilled(text, gameId, action, submittedParams))).toList();
     final next = existing.copyWith(
       puzzle: puzzle,
+      adviceNotes: remainingAdvice,
+      adviceAt: {for (final text in remainingAdvice) text: existing.adviceAt[text]!},
       arrangementSaveEpochs: arrangementEpochs,
       mode: mode,
       // An explicit MCP error means this action did not succeed; it is a
@@ -1964,7 +2159,7 @@ class CedarToyActivityStore {
           )
         : next;
     final playedRound = !outcome.isError &&
-        !CedarPlatformActionPolicy.isReadOnlyCall(action, submittedParams) &&
+        !CedarPlatformActionPolicy.isGameQuery(gameId, action, submittedParams) &&
         !CedarPlatformActionPolicy.explicitlyRejected(fullText) &&
         !CedarActionFeedback.noProgress(fullText) &&
         CedarSoloEpisodePolicy.isStateChangingAction(action) &&
@@ -1984,7 +2179,7 @@ class CedarToyActivityStore {
       updatedAt: now,
     );
     state = _withExtractedNotices(state, storedNext, onlyEvent: event);
-    final receipts = outcome.isError || CedarPlatformActionPolicy.isReadOnlyCall(action, submittedParams) ||
+    final receipts = outcome.isError || CedarPlatformActionPolicy.isGameQuery(gameId, action, submittedParams) ||
         CedarPlatformActionPolicy.explicitlyRejected(fullText) ||
         CedarPlatformActionPolicy.isPlatformAction(action) ? null :
         WishGameEvidence.append(raw: await db.getSetting(WishGameEvidence.key) ?? '',
@@ -2412,8 +2607,12 @@ class CedarToyActivityStore {
     if (!session.continuable && avoid == null && !correction && !retract) return;
     final now = DateTime.now();
     final note = CedarGameAdvicePolicy.bounded(replied ? original : text);
-    final values = [...session.adviceNotes.where((item) => item != note), note];
-    final notes = correction || retract || replied ? session.adviceNotes : values.skip(
+    final record = !correction && !retract && !replied && !switchGame;
+    final written = (sourceAt ?? now).millisecondsSinceEpoch;
+    if (record && !CedarGameAdvicePolicy.fresh(written, now.millisecondsSinceEpoch)) return;
+    final active = session.activeAdvice(now);
+    final values = [...active.where((item) => item != note), note];
+    final notes = !record ? active : values.skip(
         (values.length - CedarGameAdvicePolicy.maxNotes)
             .clamp(0, values.length).toInt()).toList();
     final corrections = retract ? <CedarGameCorrection>[] : correction
@@ -2424,6 +2623,8 @@ class CedarToyActivityStore {
       switchAwayFromGameId: avoid,
       sessions: Map<String, CedarGameSession>.from(state.sessions)
         ..[session.gameId] = session.copyWith(adviceNotes: notes,
+          adviceAt: {for (final text in notes) text: record && text == note
+              ? written : session.adviceAt[text]!},
           puzzle: replied ? CedarPuzzleState(preference: session.puzzle.preference, note: note) : null,
           phase: replied ? CedarActivityPhase.active : null, nextActor: replied ? 'companion' : null,
           nextActionAt: replied ? now : null, waitingReason: replied ? '' : null,
@@ -2609,7 +2810,7 @@ terminal_delivery_pending=${session.hasPendingTerminalDelivery}
 terminal_summary=${session.pendingTerminalSummary}
 recent_game_episode=$recentEpisode
 ${session.mode == CedarParticipationMode.puzzle ? '解谜笔记：${session.puzzle.note}；上一调查目标：${session.puzzle.goal}。有新证据可以继续；未取得新线索时避免重复猜测。只有真的通过聊天求助才等待主人。' : ''}
-recent_user_game_advice=${session.adviceNotes.join(' | ')}
+recent_user_game_advice=${session.activeAdvice().join(' | ')}
 ${includeRuleCorrections ? CedarGameCorrection.prompt(session.ruleCorrections) : ''}
 latest_platform_event=$latestPlatformEvent
 recent_submitted_inputs=${session.events.where((e) => e.inputJson.isNotEmpty).toList().reversed.take(6).map((e) => '${e.action}: ${e.inputJson}').join(' | ')}

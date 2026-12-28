@@ -4,6 +4,7 @@ import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/desire/daily_wake_store.dart';
+import 'package:ai_companion_localfirst/core/mcp/cedar_execution_repair.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_play_session_policy.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_timed_play_task.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_toy_activity.dart';
@@ -407,6 +408,49 @@ void main() {
         if (actor == 'user') expect(after.nextActionAt, isNull);
       },
     );
+  }
+
+  for (final failed in [false, true]) {
+    test('same-day unknown command rechecks once without replaying play (failure $failed)', () async {
+      const guide = '单人游戏。cmd 执行，help 查看帮助。';
+      final old = await store.recordGuide(gameId: 'mystery_fixture', guide: guide);
+      arcade.guide = failed ? '' : guide;
+      await store.save(old.copyWith(
+        mode: CedarParticipationMode.solo, phase: CedarActivityPhase.active));
+      final execution = await store.beginExecution(gameId: old.gameId, action: 'cmd');
+      const params = {'command': 'obsolete'};
+      const refusal = McpToolOutcome(isError: true, content: [
+        McpContentBlock(kind: McpContentKind.text, text: '未知指令 obsolete'),
+      ]);
+      expect(await store.admitRemoteDispatch(gameId: old.gameId, action: 'cmd',
+          params: params, executionId: execution), isTrue);
+      final session = await store.recordPlay(gameId: old.gameId, action: 'cmd',
+        submittedParams: params, mode: CedarParticipationMode.solo,
+        nextActor: 'wait', shareLevel: 'quiet', invitationApproved: false,
+        outcome: refusal, executionId: execution, keepExecution: true);
+      expect(await store.unresolvedWrite(old.gameId), isNotNull);
+      await store.resolveRemoteDispatch(gameId: old.gameId, action: 'cmd',
+          params: params, executionId: execution, authoritative: true, outcome: refusal);
+      await store.finishExecution(executionId: execution);
+      expect(await store.unresolvedWrite(old.gameId), isNull);
+      final rejected = session.events.last;
+      expect(rejected.kind, 'failure');
+      expect(session.nextActor, 'companion');
+      expect(session.nextActionAt, isNotNull);
+      final result = await engine.continueDue(now: await makeDue(session));
+      expect(result.state, failed ? 'guide_refresh_failed' : 'guide_refreshed');
+      expect(arcade.guides, ['mystery_fixture']);
+      expect(arcade.plays, isEmpty);
+      expect(decisions, 0);
+      final kept = (await store.load())!;
+      expect(kept.guide, guide);
+      expect(kept.guideComplete, isTrue);
+      expect(kept.id, old.id);
+      expect(kept.lastOutcome, rejected.summary);
+      expect(CedarExecutionRepair.needsGuideCheck(kept, DateTime.now()), isFalse);
+      expect(CedarExecutionRepair.needsGuideCheck(kept.copyWith(
+        events: [...kept.events, rejected]), DateTime.now()), isFalse);
+    });
   }
 
   test(

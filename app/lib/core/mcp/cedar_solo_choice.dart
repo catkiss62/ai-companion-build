@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../database/brain_work_fence.dart';
+import 'cedar_game_protocol.dart';
 import 'cedar_play_outcome_bookkeeper.dart';
 import 'cedar_play_session_policy.dart';
 import 'cedar_solo_episode_policy.dart';
@@ -57,10 +58,35 @@ abstract final class CedarSoloChoice {
   static bool needsResolution(CedarGameSession session) =>
       _pending.hasMatch(session.lastOutcome);
 
-  static bool _played(CedarGameEvent event) =>
+  static bool _played(String gameId, CedarGameEvent event) =>
       event.kind == 'outcome' &&
-      event.isReadOnly == false &&
-      CedarSoloEpisodePolicy.isStateChangingAction(event.action);
+      event.isQueryFor(gameId) == false &&
+      CedarSoloEpisodePolicy.isStateChangingAction(event.action) &&
+      !CedarActionFeedback.noProgress(event.summary);
+
+  // Only offer the existing local pause/browse options when the last real
+  // move was already settled. A timeout or a lost write is never settlement.
+  static bool _stalledAfterSettlement(CedarGameSession game) {
+    var refused = 0;
+    var matchedLast = false;
+    for (final e in game.events.reversed) {
+      if ((e.kind == 'guide' && e.action != 'guide_changed') ||
+          e.kind == 'guide_check_failed') continue;
+      if (e.summary.isEmpty || _pending.hasMatch(e.summary)) return false;
+      if (!matchedLast && !game.lastOutcome.startsWith(e.summary)) return false;
+      matchedLast = true;
+      if (e.kind == 'failure' &&
+          CedarActionFeedback.repairableRejection(game.gameId, e.action, e.summary)) {
+        refused++;
+        continue;
+      }
+      if (e.kind == 'outcome' && e.isQueryFor(game.gameId) == true &&
+          !CedarPlatformActionPolicy.isPlatformAction(e.action)) continue;
+      return refused >= 3 && _played(game.gameId, e) &&
+          _complete.hasMatch(e.summary);
+    }
+    return false;
+  }
 
   static bool atBreak(CedarToyActivityState state) {
     final game = state.activeSession;
@@ -77,17 +103,17 @@ abstract final class CedarSoloChoice {
         game.waitingReason.isNotEmpty ||
         state.queuedSwitches.isNotEmpty ||
         state.switchAwayFromGameId.isNotEmpty ||
-        needsResolution(game) ||
-        !_complete.hasMatch(game.lastOutcome)) {
+        needsResolution(game)) {
       return false;
     }
+    if (!_complete.hasMatch(game.lastOutcome)) return _stalledAfterSettlement(game);
     final last = game.events.reversed
         .where((event) => event.kind != 'guide')
         .firstOrNull;
     return last != null &&
-        _played(last) &&
+        _played(game.gameId, last) &&
         game.lastOutcome.startsWith(last.summary) &&
-        game.events.where(_played).length >=
+        game.events.where((e) => _played(game.gameId, e)).length >=
             CedarSoloEpisodePolicy.stateChangeLimit;
   }
 
@@ -104,7 +130,7 @@ abstract final class CedarSoloChoice {
       DateTime? last;
       for (final event in game.events) {
         final age = now.difference(event.createdAt);
-        if (!_played(event) ||
+        if (!_played(game.gameId, event) ||
             age.isNegative ||
             age >= const Duration(days: 30)) {
           continue;

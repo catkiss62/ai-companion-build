@@ -39,7 +39,7 @@ for token in ('share_previous_outcome', 'planningContext(session, now)',
               'directForProgress: true', 'episode.antiAddictionPresent && sustained'):
     assert token in engine, token
 share = read('lib/core/mcp/cedar_live_share_policy.dart')
-for token in ('isResultSnapshot', 'isReadOnly', "state['evaluated']",
+for token in ('isResultSnapshot', 'event.isQueryFor(session.gameId) == false', "state['evaluated']",
               "state['pending']", 'sharedThrough', 'queueDirectShare'):
     assert token in share, token
 assert 'completeJson(' not in share and 'streamChat(' not in share

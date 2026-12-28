@@ -521,7 +521,7 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
           event.createdAt.millisecondsSinceEpoch<=((item.metadata['formed_at'] as num?)?.toInt()??event.createdAt.millisecondsSinceEpoch))continue;
         final currentEvent=live.events.where((e)=>e.id==event.id).firstOrNull;
         if(currentEvent==null||!successfulReceipt(currentEvent)||_digest(currentEvent.toJson())!=_digest(event.toJson()))continue;
-        if(item.metadata['completion_basis']!='state' && currentEvent.isReadOnly != false) continue;
+        if(item.metadata['completion_basis']!='state' && currentEvent.isQueryFor(live.gameId) != false) continue;
         final current=await _get(txn,item.id);
         if(current==null||current.factState!='ongoing'||current.snapshot!=item.snapshot||!await _validMetadata(txn,current.metadata))continue;
         await _put(txn,CedarGameNote({...current.data,'state':'completed','metadata':{...current.metadata,

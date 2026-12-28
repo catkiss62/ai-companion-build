@@ -258,7 +258,8 @@ class CedarAgentActionPlanner {
           correction: attempt == 1
               ? ''
               : '上一方案未形成可执行调用（可能为空、缺少必填参数、重复只读查询、动作不在指南、会直接揭底或游戏 ID 错误）。'
-                  '不要解释，不要重复已有查询；现在调用一次 cedar_toy_play，选择指南允许且能补齐缺失事实或推进目标的调用，并补全全部必填参数。$problem',
+                  '不要解释，不要重复已有查询；现在调用一次 cedar_toy_play，选择指南允许且能补齐缺失事实或推进目标的调用，并补全全部必填参数。'
+                  '${soloChoices ? "也可以选择 cedar_solo_break 暂离。" : ""}$problem',
           puzzleChoices: puzzleChoices,
           soloChoices: soloChoices,
           thinking: attempt == 1,
@@ -814,13 +815,18 @@ class CedarToyAutonomyEngine {
     return _runExecution(store: store, gameId: 'catalog', action: '刷新游戏目录', now: now, sourceFence:sourceFence, body: (scope) async {
       scope.throwIfPreempted();
       await db.setSetting(attemptKey, now.millisecondsSinceEpoch.toString());
-      final outcome = await _client(token).listGames(cancellationToken: scope.cancellation);
+      final client = _client(token);
+      final outcome = await client.listGames(cancellationToken: scope.cancellation);
       scope.throwIfPreempted();
       final text = CedarToyClient.redactSecrets(outcome.text);
       if (outcome.isError || CedarCatalogParser.parse(text).isEmpty) {
         return const CedarAutonomyProgress('catalog_refresh_failed_cached');
       }
       await store.saveCatalog(text, executionId: scope.executionId, now: now);
+      scope.throwIfPreempted();
+      await store.refreshPlayProtocolIfDue(client, now: now, sourceFence: sourceFence,
+          executionId: scope.executionId, cancellationToken: scope.cancellation);
+      scope.throwIfPreempted();
       return const CedarAutonomyProgress('catalog_refreshed');
     });
   }
@@ -928,8 +934,10 @@ class CedarToyAutonomyEngine {
       strongestGameThought = max(strongestGameThought, thought.strength);
     }
     final pace = await store.currentViewingPace(now: now);
-    final recentActionCount = session.events
-        .where((event) => event.kind == 'outcome')
+    final moves = session.events.where((event) => event.kind == 'outcome' &&
+        event.isQueryFor(session.gameId) == false &&
+        !CedarActionFeedback.noProgress(event.summary)).toList(growable: false);
+    final recentActionCount = moves
         .where((event) => now.difference(event.createdAt) <= const Duration(hours: 6))
         .length;
     final activityActivation = pace.isWatching
@@ -941,12 +949,10 @@ class CedarToyAutonomyEngine {
     );
     final engagement = GameEngagementPolicy.evaluate(
       now: now,
-      outcomeTimes: session.events
-          .where((event) => event.kind == 'outcome')
-          .where((event) => event.isReadOnly == false)
+      outcomeTimes: moves
           .map((event) => event.createdAt),
-      notableTimes: session.events
-          .where((event) => event.kind == 'outcome' && event.notable)
+      notableTimes: moves
+          .where((event) => event.notable)
           .map((event) => event.createdAt),
       positiveActivation: fatigueAffect.positiveActivation,
       negativeRestlessness: fatigueAffect.negativeRestlessness,
@@ -1103,7 +1109,7 @@ class CedarToyAutonomyEngine {
     }
     final outcomes = session.events
         .where((event) => event.kind == 'outcome')
-        .where((event) => event.isReadOnly == false)
+        .where((event) => event.isQueryFor(session.gameId) == false)
         .toList(growable: false);
     return GameEngagementPolicy.evaluate(
       now: now,
@@ -1901,17 +1907,34 @@ $selectionCatalog''',
   }
 
   Future<CedarAutonomyProgress?> _refreshPlayingGuide(DateTime now, CedarToyClient client,
-      CedarToyActivityStore store, CedarGameSession session, _CedarExecutionScope scope) async {
-    if (!session.guideNeedsRefresh(DateTime.now())) return null;
-    final outcome = await client.getGuide(session.gameId, cancellationToken: scope.cancellation);
-    scope.throwIfPreempted();
-    if (outcome.isError) {
+      CedarToyActivityStore store, CedarGameSession session, _CedarExecutionScope scope,
+      {bool checkCommand = false}) async {
+    final instant = DateTime.now();
+    final mandatory = session.guideNeedsRefresh(instant);
+    final repair = !mandatory && checkCommand &&
+        CedarExecutionRepair.needsGuideCheck(session, instant);
+    if (!mandatory && !repair) return null;
+    Future<CedarAutonomyProgress> failed() async {
       await store.deferContinuation(gameId: session.gameId, executionId: scope.executionId,
-          delay: const Duration(minutes: 2), now: now);
+          delay: const Duration(minutes: 2), now: now, commandCheckFailed: repair);
       return const CedarAutonomyProgress('guide_refresh_failed');
     }
+    final McpToolOutcome outcome;
+    try {
+      outcome = await client.getGuide(session.gameId, cancellationToken: scope.cancellation);
+    } on Exception {
+      scope.throwIfPreempted();
+      if (!repair) rethrow;
+      return failed();
+    }
+    scope.throwIfPreempted();
+    if (outcome.isError) return failed();
+    final guide = CedarToyClient.playerSafeGuideOutcome(outcome);
+    if (repair && (guide.isEmpty || guide.length > CedarToyActivityStore.maxGuidePromptChars)) {
+      return failed();
+    }
     final updated = await store.recordGuide(gameId: session.gameId,
-        guide: CedarToyClient.playerSafeGuideOutcome(outcome), executionId: scope.executionId);
+        guide: guide, executionId: scope.executionId);
     return CedarAutonomyProgress(updated.guideComplete ? 'guide_refreshed' : 'guide_incomplete');
   }
 
@@ -2123,7 +2146,8 @@ $selectionCatalog''',
     required _CedarExecutionScope scope,
     bool readOnlyRecovery = false,
   }) async {
-    final refreshedGuide = await _refreshPlayingGuide(now, client, store, session, scope);
+    final refreshedGuide = await _refreshPlayingGuide(now, client, store, session, scope,
+        checkCommand: !readOnlyRecovery);
     if (refreshedGuide != null) return refreshedGuide;
     readOnlyRecovery = readOnlyRecovery || session.waitingReason == '正在核对游戏回合';
     final state = await store.loadState();
@@ -2276,7 +2300,7 @@ ${arrangements.prompt}'''.trim(),
     final serverSessionStarted = session.hasContinuationCall ||
         session.ownRoomAliases.isNotEmpty ||
         !requiresNewMode && session.events.any((event) => event.kind == 'outcome' &&
-            event.isReadOnly == false && CedarGameResultPolicy.succeeded(event.summary) &&
+            event.isQueryFor(session.gameId) == false && CedarGameResultPolicy.succeeded(event.summary) &&
             !CedarPlatformActionPolicy.isPlatformAction(event.action));
     if (!platformAction &&
         mode.requiresInvitation &&
@@ -2799,7 +2823,7 @@ $outcomeText''',
 game=${session.gameId}
 对方最新房间消息=${session.pendingRoomMessage}
 内部表达意图=$intent
-本局近期用户建议=${session.adviceNotes.join(' | ')}
+本局近期用户建议=${session.activeAdvice().join(' | ')}
 将提交的真实 action=$action
 将提交的真实参数=${jsonEncode(params)}
 真实最新 Outcome=${_bounded(session.lastOutcome, 6000)}''',

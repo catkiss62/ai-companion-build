@@ -525,7 +525,7 @@ class AgentToolRunner {
       return _readPhone(call.arguments);
     }
     if (call.toolId == AgentToolRegistry.cedarToyListGames.id) {
-      return _cedarListGames(toolChainScopeId, cancellationToken);
+      return _cedarListGames(toolChainScopeId, cancellationToken, attempt: attempt);
     }
     if (call.toolId == AgentToolRegistry.cedarToyGetGuide.id) {
       return _cedarGetGuide(
@@ -709,28 +709,16 @@ class AgentToolRunner {
 
   Future<AgentToolResult> _cedarListGames(
     String scope,
-    GenerationCancellationToken? cancellationToken,
-  ) async {
+    GenerationCancellationToken? cancellationToken, {
+    GenerationAttemptFence? attempt,
+  }) async {
+    final sourceFence = attempt?.brainFence ?? await db.captureBrainWorkFence();
     final client = await _cedarToyClient();
-    if (client == null) return _cedarUnavailable(AgentToolRegistry.cedarToyListGames.id);
+    if (client == null || sourceFence == null) return _cedarUnavailable(AgentToolRegistry.cedarToyListGames.id);
     final activityStore = CedarToyActivityStore(db);
-    var playerProtocol = await activityStore.loadPlayProtocol();
-    if (playerProtocol.isEmpty) {
-      try {
-        playerProtocol = await client.getPlayerPlayProtocol(
-          cancellationToken: cancellationToken,
-        );
-        if (playerProtocol.isNotEmpty) {
-          await activityStore.savePlayProtocol(playerProtocol);
-        }
-      } on GenerationCancelledByUserException {
-        rethrow;
-      } catch (_) {
-        // Catalog discovery remains usable if an older Cedar endpoint cannot
-        // return tools/list. The audited parameter-only appendix is the safe
-        // fallback for a known compact-guide omission.
-      }
-    }
+    final playerProtocol = await activityStore.refreshPlayProtocolIfDue(client,
+      now: DateTime.now(), sourceFence: sourceFence, cancellationToken: cancellationToken,
+      attemptFence: attempt);
     final outcome = await client.listGames(cancellationToken: cancellationToken);
     if (!outcome.isError && outcome.text.trim().isNotEmpty) {
       if (_cedarGameListsByScope.length >= 12) {

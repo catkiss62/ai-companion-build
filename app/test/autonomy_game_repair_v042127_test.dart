@@ -31,6 +31,14 @@ class _ResumeProbe extends CedarToyAutonomyEngine {
 class _CatalogClient extends CedarToyClient {
   _CatalogClient() : super(token:'ctai_v1_test');
   int calls=0;
+  int protocolCalls=0;
+  String protocol = '';
+  Future<void> Function()? whileReadingProtocol;
+  @override Future<String> getPlayerPlayProtocol({GenerationCancellationToken? cancellationToken}) async {
+    protocolCalls++;
+    await whileReadingProtocol?.call();
+    return protocol;
+  }
   bool fail=false;
   @override Future<McpToolOutcome> listGames({GenerationCancellationToken? cancellationToken}) async {
     calls++;
@@ -71,6 +79,56 @@ void main(){
     expect(await store.loadCatalog(),old);
     expect((await engine.refreshCatalogIfDue(now.add(const Duration(days:1,minutes:5)))).state,'catalog_refresh_backoff');
     expect(client.calls,2);
+    expect(client.protocolCalls,1);
+  });
+  test('daily player schema refresh replaces obsolete requirements without merging old declarations',()async{
+    final client=_CatalogClient();final ai=DeepSeekClient();addTearDown(ai.close);
+    final engine=CedarToyAutonomyEngine(db:db,ai:ai,secureConfig:SecureConfig.instance,
+      tokenReader:()async=>'ctai_v1_test',clientFactory:(_)=>client);
+    final store=CedarToyActivityStore(db);
+    final now=DateTime(2026,10,23,12);
+    String signature(String field) => jsonEncode({'name':'play','input_schema':{
+      'type':'object','properties':{'action':{'const':'cast'},'params':{'required':[field]}}}});
+    await db.setSetting(CedarToyActivityStore.playProtocolSettingKey,signature('obsolete'));
+    client.protocol=signature('current');
+    expect((await engine.refreshCatalogIfDue(now)).state,'catalog_refreshed');
+    final fresh=await store.loadPlayProtocol();
+    expect(fresh,client.protocol);
+    expect(CedarExecutableCallPolicy.missingExplicitRequiredFields(action:'cast',params:const {},
+      guide:'cast：bait 必填',playProtocol:fresh),unorderedEquals(['current','bait']));
+    Future<String> probe(DateTime at) async => store.refreshPlayProtocolIfDue(client,now:at,
+      sourceFence:(await db.captureBrainWorkFence())!);
+    expect(await probe(now),fresh);
+    expect(client.protocolCalls,1);
+    final tomorrow=now.add(const Duration(days:1));
+    client.protocol='{"name":"play","input_schema":null}';
+    expect(await probe(tomorrow),fresh);
+    expect(await probe(tomorrow.add(const Duration(minutes:5))),fresh);
+    expect(client.protocolCalls,2);
+    client.protocol=signature('new_parameter');
+    expect(await probe(tomorrow.add(const Duration(hours:1))),client.protocol);
+    expect(await store.loadPlayProtocol(),client.protocol);
+    expect(client.protocolCalls,3);
+  });
+  test('protocol refresh discards stale execution, cancellation and late results after cache replacement',()async{
+    final client=_CatalogClient()..protocol='{"name":"play","input_schema":{"type":"object"}}';
+    final store=CedarToyActivityStore(db);
+    await db.setSetting(CedarToyActivityStore.playProtocolSettingKey,'old');
+    final now=DateTime.now();
+    Future<String> probe({String id='',GenerationCancellationToken? token}) async =>
+      store.refreshPlayProtocolIfDue(client,now:now,sourceFence:(await db.captureBrainWorkFence())!,
+        executionId:id,cancellationToken:token);
+    final token=GenerationCancellationToken();
+    client.whileReadingProtocol=() async {token.cancel();};
+    await expectLater(probe(token:token),throwsA(isA<GenerationCancelledByUserException>()));
+    expect(await store.loadPlayProtocol(),'old');
+    await db.setSetting(CedarToyActivityStore.executionFenceSettingKey,'first');
+    client.whileReadingProtocol=() async {await db.setSetting(CedarToyActivityStore.executionFenceSettingKey,'second');};
+    expect(await probe(id:'first'),isEmpty);
+    expect(await store.loadPlayProtocol(),'old');
+    client.whileReadingProtocol=() async {await store.savePlayProtocol('newer');};
+    expect(await probe(),isEmpty);
+    expect(await store.loadPlayProtocol(),'newer');
   });
   test('complete lightweight catalog and confirmed aliases reach the same semantic target',()async{
     final catalog=[for(var i=0;i<70;i++)'game_$i·游戏$i，单人·test',

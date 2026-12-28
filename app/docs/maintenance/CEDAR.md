@@ -27,6 +27,9 @@
 
 ## 回归入口
 
+- R26.7.1 区分游戏进度与传输权限。街机的单条余额、奖柜和持有清单查询不计游玩，同一槽位一小时内无进展时避免重复。首次访问仍可能产生平台写入。旧事件按原指令解释，保留未决写保护。成功查询核销对应临时建议，过期或没有时间依据的建议不进规划。长期记忆整理和游戏笔记扩展另排。
+- 目录维护和聊天列目录按日刷新玩家参数说明。明确指令失效可限次重查当前指南，原局保留。三次明确拒绝后仅在上次实际动作已结算且满足原单人安全条件时允许暂离。核对[同日重查](../../test/cedar_guide_revision_test.dart)、[局内纠错](../../test/r2671_cedar_repair_test.dart)、[临时建议](../../test/cedar_rule_corrections_v042201_test.dart)和[协议更新](../../test/autonomy_game_repair_v042127_test.dart)。
+
 - [旧记录、通用偏好和删除](../../test/cedar_notebook_v586_test.dart)
 - [窄屏展示、归档和删除确认](../../test/cedar_notebook_window_v586_test.dart)
 - [单人暂离和重选](../../test/cedar_solo_choice_v042342_test.dart)

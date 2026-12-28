@@ -211,6 +211,19 @@ void main() {
     expect(await CedarToyActivityStore(db).load(), isNotNull);
   });
 
+  test('recent shares use the newest five in chronological order', () async {
+    final at = DateTime(2026, 11, 1);
+    for (var i = 1; i <= 7; i++) {
+      await db.insertMessage(ChatMessage(
+        id: 'cedar-share:fixture-$i', role: 'assistant', content: 'share_$i',
+        createdAt: at.add(Duration(minutes: i)),
+      ));
+    }
+    final prompt = await CedarLiveSharePolicy(db).recentShares();
+    expect(RegExp(r'share_[0-9]').allMatches(prompt).map((m) => m[0]).toList(),
+        ['share_3', 'share_4', 'share_5', 'share_6', 'share_7']);
+  });
+
   test(
     'structured quiet results can be shared, and queued evidence coalesces',
     () async {

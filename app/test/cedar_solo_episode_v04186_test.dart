@@ -1,9 +1,32 @@
+import 'package:ai_companion_localfirst/core/mcp/cedar_game_protocol.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_solo_episode_policy.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_play_outcome_bookkeeper.dart';
 import 'package:ai_companion_localfirst/core/mcp/mcp_protocol.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('arcade has only three extra single-command gameplay queries', () {
+    for (final command in ['chips', 'prize browse', 'prize mine']) {
+      final params = <String, Object?>{'command': command, 'slot': 2};
+      expect(CedarPlatformActionPolicy.isGameQuery('arcade', 'cmd', params), isTrue);
+      expect(CedarPlatformActionPolicy.isGameQuery('garden', 'cmd', params), isFalse);
+      expect(CedarPlatformActionPolicy.isGameQuery('arcade', 'new', params), isFalse);
+      expect(CedarPlatformActionPolicy.isReadOnlyCall('cmd', params), isFalse);
+      expect(CedarPlatformActionPolicy.isStateQuery('cmd', params), isFalse);
+    }
+    for (final params in <Map<String, Object?>>[
+      {'command': 'prize buy test'}, {'command': 'gacha'},
+      {'command': 'chips; prize mine'}, {'command': 'chips\nprize buy test'},
+      {'command': 'prize mine', 'message': 'hi'}, {'command': 'chips', 'reset': true},
+      {'command': 'chips', 'confirm': false}, {'command': 'chips', 'slot': 0},
+      {'command': 'chips', 'slot': 6}, {'command': 'chips', 'slot': '1'},
+      {'command': 'prize mine extra'}, {'command': 'chips', 'room_id': 'x'},
+    ]) {
+      expect(CedarPlatformActionPolicy.isGameQuery('arcade', 'cmd', params), isFalse,
+          reason: params.toString());
+    }
+  });
+
   test('foreground resume resets only an already-due solo checkpoint', () {
     final now = DateTime(2026, 9, 23, 12);
     final active = CedarSoloEpisodeState(

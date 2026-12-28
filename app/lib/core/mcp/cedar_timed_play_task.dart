@@ -432,8 +432,8 @@ class CedarTimedPlayTaskStore {
 
   // Use the same test both live and during recovery. An MCP outcome records
   // receipt of a reply, even when the game explicitly declined to advance.
-  static bool _countsProgress(CedarGameEvent event) =>
-      event.kind == 'outcome' && event.isReadOnly == false &&
+  static bool _countsProgress(String gameId, CedarGameEvent event) =>
+      event.kind == 'outcome' && event.isQueryFor(gameId) == false &&
       CedarSoloEpisodePolicy.isStateChangingAction(event.action) &&
       !const {'wait', 'poll'}.contains(event.action) &&
       !CedarPlatformActionPolicy.explicitlyRejected(event.summary) &&
@@ -442,7 +442,7 @@ class CedarTimedPlayTaskStore {
   Future<void> recordProgress(CedarGameSession session) async {
     if (session.events.isEmpty) return;
     final event = session.events.last;
-    if (!_countsProgress(event)) return;
+    if (!_countsProgress(session.gameId, event)) return;
     for (var retry = 0; retry < 3; retry++) {
       final raw = await db.getSetting(activeKey) ?? '';
       final task = decode(raw);
@@ -575,7 +575,7 @@ class CedarTimedPlayTaskStore {
     final started = (current['startedAt'] as num?)?.toInt();
     final events = started != null && session != null && session.id == current['sessionId']
         ? session.events.where((event) =>
-            event.createdAt.millisecondsSinceEpoch >= started && _countsProgress(event)).toList()
+            event.createdAt.millisecondsSinceEpoch >= started && _countsProgress(session.gameId, event)).toList()
         : <CedarGameEvent>[];
     // The session keeps only a bounded history. Keep earlier recorded moves
     // while recovering any recent move committed just before interruption.

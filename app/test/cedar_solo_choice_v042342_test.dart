@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/mcp/cedar_live_share_policy.dart';
+import 'package:ai_companion_localfirst/core/mcp/cedar_play_outcome_bookkeeper.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_play_session_policy.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_solo_choice.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_solo_episode_policy.dart';
@@ -407,6 +409,84 @@ void main() {
       expect(recent, isNot(contains('PRIVATE')));
     },
   );
+
+  test('legacy arcade receipts separate queries from play without changing transport safety', () async {
+    final original = await table();
+    final state = await store.loadState();
+    final now = DateTime.now();
+    var seq = 0;
+    CedarGameEvent event(String command, {String kind = 'outcome', int slot = 1}) =>
+        CedarGameEvent.fromJson({
+          'id': 'evt-${seq++}', 'kind': kind, 'action': 'cmd',
+          'read_only': false, 'created_at': now.millisecondsSinceEpoch,
+          'input_json': jsonEncode({'command': command, 'slot': slot}),
+          'target_identity': {'slot': slot},
+          'summary': _finished,
+        });
+    final query = event('prize browse');
+    expect(query.isQueryFor(_table), isTrue);
+    expect(query.isQueryFor('garden'), isFalse);
+    expect(query.isReadOnly, isFalse);
+    expect(query.toJson()['read_only'], isFalse);
+    final events = [
+      for (var i = 0; i < 8; i++) event('bj deal 1'),
+      for (var i = 0; i < 4; i++) event('slots spin 1'),
+      for (var i = 0; i < 3; i++) event('chips'),
+      for (var i = 0; i < 3; i++) event('prize browse'),
+      for (var i = 0; i < 2; i++) event('prize mine'),
+      event('prize buy test', kind: 'failure'),
+    ];
+    final session = original.copyWith(events: events, guide: 'slot=1-5');
+    final recent = CedarSoloChoice.recentPlay(
+        state.copyWith(sessions: {_table: session}), now);
+    expect(recent, contains('12次操作'));
+    expect(recent, contains('bj×8'));
+    expect(recent, contains('slots×4'));
+    expect(CedarLiveSharePolicy.evidence(session, now), hasLength(12));
+    expect(session.repeatsUnchangedRead('cmd', {'command': 'prize browse', 'slot': 1}), isTrue);
+    expect(session.repeatsUnchangedRead('cmd', {'command': ' CHIPS '}), isTrue);
+    expect(session.repeatsUnchangedRead('cmd', {'command': 'chips'},
+        now: now.add(const Duration(hours: 1))), isFalse);
+    expect(session.repeatsUnchangedRead('cmd', {'command': 'chips', 'slot': 2}), isFalse);
+    expect(session.copyWith(events: [...events, event('slots spin 5')])
+        .repeatsUnchangedRead('cmd', {'command': 'chips', 'slot': 1}), isFalse);
+    for (final changed in [false, true]) {
+      final refreshed = session.copyWith(events: [...events, CedarGameEvent(
+        id: 'guide', kind: 'guide', summary: '', createdAt: now,
+        action: changed ? 'guide_changed' : '',
+      )]);
+      expect(refreshed.repeatsUnchangedRead('cmd', {'command': 'chips', 'slot': 1}), !changed);
+    }
+  });
+
+  test('arcade queries leave three actual solo steps available', () async {
+    await store.recordGuide(gameId: _table, guide: _guide);
+    final book = CedarPlayOutcomeBookkeeper(db);
+    Future<void> submit(String command) async {
+      final result = _outcome(_finished);
+      final session = await store.recordPlay(
+        gameId: _table, action: 'cmd', submittedParams: {'command': command, 'slot': 1},
+        outcome: result, mode: CedarParticipationMode.solo, nextActor: 'companion',
+        shareLevel: 'quiet', invitationApproved: false,
+      );
+      await book.record(now: DateTime.now(), session: session, action: 'cmd',
+          outcome: result, origin: CedarPlayBookkeepingOrigin.autonomous);
+    }
+    for (final command in ['prize mine', 'rl spin red 10', 'chips', 'slots spin 20']) {
+      await submit(command);
+    }
+    final before = (await book.loadSoloEpisode())!;
+    expect(before.stateChangeCount, 2);
+    expect(before.checkpointPending, isFalse);
+    expect((await store.loadState()).completedPlayRounds, 2);
+    expect(CedarSoloChoice.atBreak(await store.loadState()), isFalse);
+    await submit('prize browse');
+    await submit('prize buy test');
+    final after = (await book.loadSoloEpisode())!;
+    expect(after.stateChangeCount, 3);
+    expect(after.checkpointPending, isTrue);
+    expect((await store.loadState()).completedPlayRounds, 3);
+  });
 
   test(
     'ninth game keeps eight unfinished activities and reclaims a terminal entry first',
