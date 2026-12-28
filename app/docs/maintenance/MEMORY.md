@@ -41,6 +41,7 @@
 - 原话范围、日期、索引更替、相邻订正与停止请求见 `test/memory_repair_v606_test.dart`。QQ、岛和游戏须同时守住入口与最终发送材料边界。
 - 用户轮及主动消息的候选仍记检索审计。实际送入按成功回复对应的最终系统消息、记忆 ID 与版本确认，只有强文本重合才计表达，不能当成因果证明。见 `test/memory_continuity_v04266_test.dart`。
 - 日记、牵挂、梦境材料超限与自主抽样见 `test/long_review_v608_test.dart`；深反思只用通过当前来源校验的正文。旧日记不批量补写。
+- R26.6 普通聊天提取见 `lib/core/memory/island_memory_origin.dart`、`test/r266_island_*_test.dart`。本轮明确提及、直接承接的分享或相关有效记忆可提示模型保留岛友出处。同名不定身份。仅有既有记忆时不自动补标签。新共同经历仍归原聊天，独立标签「鱼缸岛」不能替代 `fishbowl:` 来源检查。梦境只读相关背景，保留撤销过滤。复查时同时跑 `test/memory_repair_v606_test.dart`。
 
 ### +609 的读取与撤回边界
 

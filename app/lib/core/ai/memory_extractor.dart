@@ -16,6 +16,8 @@ import 'package:crypto/crypto.dart';
 import '../database/app_database.dart';
 import '../database/conversation_source_store.dart';
 import '../database/turn_context_source.dart';
+import '../fishbowl/island_recall.dart';
+import '../memory/island_memory_origin.dart';
 import '../wishes/wish_store.dart';
 import '../database/conversation_summary_store.dart';
 import '../database/brain_work_fence.dart';
@@ -29,6 +31,7 @@ import '../desire/proactive_outcome_fit_policy.dart';
 import '../desire/thought_lifecycle_engine.dart';
 import '../diagnostics/conversation_initiative_telemetry.dart';
 import '../models/chat_message.dart';
+import '../models/memory_item.dart';
 import '../models/desire_state.dart';
 import '../models/proactive_feedback.dart';
 import '../models/unfinished_thread.dart';
@@ -373,10 +376,15 @@ class MemoryExtractor {
       final threadId = proactiveFeedback?.threadId;
       final proactiveThread = threadId == null || threadId.isEmpty
           ? null : await db.unfinishedThreadById(threadId);
-      final proactiveContext = await _buildProactiveContext(proactiveFeedback, proactiveThread);
-      final previousAssistant = proactiveFeedback == null
-          ? await _previousOrdinaryAssistant(user.createdAt)
-          : null;
+      final outbound = proactiveFeedback == null
+          ? null : await db.messageById(proactiveFeedback.proactiveMessageId);
+      final proactiveContext = await _buildProactiveContext(proactiveFeedback, proactiveThread, outbound);
+      final previous = proactiveFeedback == null
+          ? await db.messagesBefore(user.createdAt, limit: 8,
+              notBefore: await db.conversationContextResetAt())
+          : const <ChatMessage>[];
+      final previousAssistant = previous.reversed
+          .where((m) => m.isAssistant && !m.isProactive).firstOrNull;
       final previousConversationPlan = previousAssistant == null
           ? null
           : await ConversationInitiativeTelemetry.planForAssistant(
@@ -432,9 +440,11 @@ ${previousAssistant.content}
               '只允许 scope=user_preference 或 relationship_permission';
       final gameArrangements = originalTimeFence == null ? null :
           await CedarGameArrangementStore(db).captureExtraction(originalTimeFence!, assistant.createdAt);
+      final islandScope = IslandRecallScope(mode: 'extraction');
       final memoryCandidates = (await db.memoryCandidatesForExtraction(
         '${user.promptContent}\n${assistant.content}',
         limit: 12,
+        islandScope: islandScope,
       )).where((m) => !CedarGameArrangementStore.isArrangement(m)).toList();
       final memoryCandidateContext = memoryCandidates.isEmpty
           ? '当前没有明显相关的既有长期记忆。'
@@ -444,6 +454,7 @@ ${previousAssistant.content}
                 'fact=${m.factState}',
                 'attention=${m.attentionState}',
                 'recall=${m.recallPolicy}',
+                if (m.isActive && !m.isInference && m.tags.contains('鱼缸岛')) '标签=鱼缸岛',
                 if (m.pinned) 'PINNED',
                 'evidence=${m.evidenceCount}',
                 if (m.factVersion > 1) 'v${m.factVersion}',
@@ -502,6 +513,11 @@ ${previousAssistant.content}
               'tool':r['tool_id'], 'status':r['status'], 'finished_at':r['finished_at'],
               'result_count':r['result_count']}).toList();
         final extractionModel = await FirstChannelModel.read(db);
+        final islandOrigin = !memoryEnabled || usedQqReference || style.key.isNotEmpty ||
+                worldBookContext.knowledgeSources.isNotEmpty || db.isSimulation
+            ? IslandMemoryOrigin.none
+            : await _islandOrigin(user, assistant, personalText, memoryCandidates,
+                islandScope, outbound, previous.lastOrNull);
         if (requested) {
           await _guardPostTurnJob(job);
           await (await db.database).transaction((tx) async {
@@ -667,7 +683,7 @@ $thoughtContext
 只处理本轮确实触及的念头；修订或解决时复用对应drive与topic_key，不相关的不要更新。
 
 【相关既有长期记忆】
-$memoryCandidateContext
+$memoryCandidateContext${islandOrigin.hint}
 
 【本轮回应的主动消息】
 $proactiveContext
@@ -699,6 +715,9 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         // Replace any model-supplied value: this authority belongs exclusively
         // to the pre-request local read, including on durable worker replay.
         result.remove(PostTurnReextract.requestKey);
+        result.remove(IslandMemoryOrigin.checkpointKey);
+        final islandMatches = islandOrigin.confirmed(result['memories']);
+        if (islandMatches.isNotEmpty) result[IslandMemoryOrigin.checkpointKey] = islandMatches;
         result['_local_followup_version_v1'] = AppDatabase.proactiveThreadVersion(proactiveThread);
         result['_local_video_discussion'] = video;
         result['_local_wish_ids'] = openWishes.map((w) => w['id']).toList();
@@ -789,6 +808,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           userMessageId: user.id,
           proactiveReply: proactiveFeedback != null,
           localSnapshots: result['_local_memory_revision_snapshots_v1'],
+          localIslandProposals: result[IslandMemoryOrigin.checkpointKey],
           localTimeSources: result['_local_memory_time_sources_v1'],
           requireTimeSources: result.containsKey('_local_memory_time_sources_v1'),
           sourceContextJson: result['_local_memory_source_context_v1'] as String? ??
@@ -1245,9 +1265,8 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
   }
 
   Future<String> _buildProactiveContext(
-      ProactiveFeedback? feedback, UnfinishedThread? thread) async {
+      ProactiveFeedback? feedback, UnfinishedThread? thread, ChatMessage? outbound) async {
     if (feedback == null) return '无。本轮不是对 AI 主动消息的回应。';
-    final outbound = await db.messageById(feedback.proactiveMessageId);
     final thought = feedback.thoughtId == null ? null : await db.thoughtById(feedback.thoughtId!);
     return '''
 feedback_id=${feedback.id}
@@ -1261,16 +1280,21 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
 '''.trim();
   }
 
-  Future<ChatMessage?> _previousOrdinaryAssistant(DateTime before) async {
-    final messages = await db.messagesBefore(
-      before,
-      limit: 8,
-      notBefore: await db.conversationContextResetAt(),
+  Future<IslandMemoryOrigin> _islandOrigin(ChatMessage user, ChatMessage assistant,
+      String personalText, List<MemoryItem> candidates, IslandRecallScope scope,
+      ChatMessage? outbound, ChatMessage? last) async {
+    // IslandStories can deliver without a feedback row. Only the immediately
+    // preceding share in this chat window may supply that missing context.
+    final share = outbound ?? (last != null && last.id.startsWith('fishbowl:') ? last : null);
+    final recent = share != null && share.createdAt.isBefore(user.createdAt) &&
+        user.createdAt.difference(share.createdAt) < const Duration(hours: 2);
+    final story = recent && share.id.startsWith('fishbowl:');
+    if (story) await scope.resolve();
+    return IslandMemoryOrigin.forTurn(
+      user: personalText, assistant: assistant.content, candidates: candidates,
+      outbound: recent ? share : null,
+      verifiedStory: story && scope.allows(share.id),
     );
-    for (final message in messages.reversed) {
-      if (message.isAssistant && !message.isProactive) return message;
-    }
-    return null;
   }
 
   Future<void> _applyOrdinaryDesireOutcome(
@@ -1632,6 +1656,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     required String userMessageId,
     bool proactiveReply = false,
     required Object? localSnapshots,
+    Object? localIslandProposals,
     Object? localTimeSources,
     bool requireTimeSources = false,
     String sourceContextJson = '',
@@ -1664,6 +1689,11 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     }
     final proposals = rawMemories.take(5).whereType<Map>()
         .map((raw) => Map<String, dynamic>.from(raw)).toList();
+    final islandItems = <Map<String, dynamic>>{
+      if (localIslandProposals is List)
+        for (final index in localIslandProposals.whereType<int>())
+          if (index >= 0 && index < proposals.length) proposals[index],
+    };
     bool isRevision(Map<String, dynamic> item) =>
         const {'correct', 'replace'}.contains(item['action']) ||
         const {'correction', 'change'}.contains(item['revision_kind']);
@@ -1833,12 +1863,20 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         rejected++;
         continue;
       }
+      final island = islandItems.contains(item) && !hasSpecialStyle && !knowledgeReferenceActive &&
+          !externalQqReference && videoCorrectionQuote.isEmpty && kind == 'shared_experience' &&
+          semantic == 'shared_experience' && !revision && action == 'append';
+      final storedContent = island ? IslandMemoryOrigin.withOrigin(content) : content;
+      if (island && claimedContents.contains(storedContent.trim())) {
+        rejected++;
+        continue;
+      }
       final accepted = await db.insertMemory(
         kind: kind,
-        content: content,
+        content: storedContent,
         importance: importance,
         confidence: confidence,
-        tags: tags,
+        tags: island ? IslandMemoryOrigin.canonicalTags(tags) : tags,
         source: 'conversation_turn:$sourceMessageId@r${assistantSource?.stamp.revision ?? 0}${hasSpecialStyle ? '|special_style:${style.key}|trial:$specialStyleTrialId' : ''}',
         subjectKey: subjectKey,
         topicKey: topicKey,
