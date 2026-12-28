@@ -3,7 +3,8 @@ part of 'fishbowl_page.dart';
 /// The same observation can remain on the device after syncing is disabled.
 /// Keep both timestamps and the sync indicator on the artwork itself.
 class _HarborCard extends StatelessWidget {
-  const _HarborCard(this.fish, this.time, {required this.refreshingOrFailed});
+  const _HarborCard(this.fish, this.time, {required this.refreshingOrFailed, required this.onRead});
+  final ValueChanged<bool>? onRead;
   final bool refreshingOrFailed;
   final Map<String, dynamic> fish;
   final String Function(int) time;
@@ -44,6 +45,7 @@ class _HarborCard extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(19),
       child: Stack(
+        alignment: Alignment.centerLeft,
         children: [
           const Positioned.fill(child: TwilightHarbor(island: true)),
           const Positioned.fill(
@@ -115,6 +117,39 @@ class _HarborCard extends StatelessWidget {
               ),
             ),
           ),
+          // Share the existing card height so receipts keep their position.
+          if (enabled)
+            Align(
+              alignment: Alignment.centerRight,
+              heightFactor: 1,
+              child: FractionallySizedBox(
+                widthFactor: .24,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final phone in [false, true])
+                        FilledButton(
+                          onPressed: onRead == null ? null : () => onRead!(phone),
+                          style: FilledButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            backgroundColor: const Color(0xe0373255),
+                            side: const BorderSide(color: Color(0x66e0d7ef)),
+                            padding: const EdgeInsets.symmetric(horizontal: 5),
+                            minimumSize: const Size(0, 38),
+                          ),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(phone ? '小手机' : '串门记录'),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

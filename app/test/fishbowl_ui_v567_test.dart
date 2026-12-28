@@ -178,6 +178,8 @@ void main() {
     final trip = _Trip()..action = 'walk'..stage = '待核对'..failed = true;
     await _show(tester, trip);
     expect(find.byTooltip('岛上相册'), findsOneWidget);
+    expect(find.text('串门记录').hitTestable(), findsOneWidget);
+    expect(find.text('小手机').hitTestable(), findsOneWidget);
     expect(find.text('待核对　¥0.20'), findsOneWidget);
     final reads = trip.dayReads;
     trip.stage = '已到达';
@@ -344,6 +346,8 @@ void main() {
       ..enabled = false
       ..error = '无法打开本机记录';
     await _show(tester, trip);
+    expect(find.text('串门记录'), findsNothing);
+    expect(find.text('小手机'), findsNothing);
     expect(find.text(recordButton), findsNothing);
     expect(trip.recordReads, 0);
     await _tap(tester, '她的决定');

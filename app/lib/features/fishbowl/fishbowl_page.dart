@@ -344,7 +344,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
     if (mounted && fish?['binding'] == binding) _reloadReceipts();
   }
 
-  void _showConversations({required bool phone}) {
+  void _showConversations(bool phone) {
     if (busy || fish?['enabled'] != true) return;
     final binding = nonce;
     final api = service;
@@ -652,6 +652,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                 f,
                 _time,
                 refreshingOrFailed: _confirmedBinding != nonce || message != null,
+                onRead: busy ? null : _showConversations,
               ),
               const SizedBox(height: 5),
               if (f['stale'] == true && f['balanceAt'] is int)
@@ -670,20 +671,6 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                 _IslandSessionsView(key: ValueKey(nonce), service: service, nonce: nonce),
               if ((f['heldMicros'] as int? ?? 0) > 0)
                 Card(child: _heldTile(f)),
-              if (f['enabled'] == true)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Row(children: [
-                    for (final phone in [false, true]) ...[
-                      if (phone) const SizedBox(width: 10),
-                      Expanded(child: OutlinedButton.icon(
-                        onPressed: busy ? null : () => _showConversations(phone: phone),
-                        icon: Icon(phone ? Icons.phone_android_rounded : Icons.forum_outlined, size: 19),
-                        label: Text(phone ? '小手机' : '串门记录'),
-                      )),
-                    ],
-                  ]),
-                ),
               if (f['enabled'] == true)
                 IslandSongTile(
                   key: ValueKey((nonce, f['synced'])),
