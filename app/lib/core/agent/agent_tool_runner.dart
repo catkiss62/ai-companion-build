@@ -1132,6 +1132,7 @@ class AgentToolRunner {
         recordedEventId = recorded.events.isEmpty ? '' : recorded.events.last.id;
       } else {
         final recorded = await activityStore.recordPlay(
+          receiptAccount: client.receiptAccount,
           submittedParams: params,
           gameId: game,
           action: action,

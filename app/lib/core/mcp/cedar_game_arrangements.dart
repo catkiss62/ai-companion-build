@@ -6,10 +6,12 @@ import 'package:sqflite/sqflite.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../database/conversation_source_store.dart';
+import '../memory/cedar_memory_scope.dart';
 import '../memory/memory_revision.dart';
 import '../models/chat_message.dart';
 import '../models/memory_item.dart';
 import 'cedar_game_protocol.dart';
+import 'cedar_receipt_book.dart';
 import 'cedar_toy_activity.dart';
 
 part 'cedar_notebook_scope.dart';
@@ -128,13 +130,27 @@ class CedarArrangementExtraction {
 
 class CedarArrangementReviewBundle {
   const CedarArrangementReviewBundle({this.scope, this.items = const [], this.events = const [], this.fence,
-    this.preferencePrompt = ''});
-  final String preferencePrompt;
+    this.preferencePrompt = '', this.receiptPrompt = '', this.receiptOwner = '',
+    this.purchaseEvidence = const {}});
+  final String preferencePrompt, receiptPrompt, receiptOwner;
+  final Map<String, CedarReceiptNote> purchaseEvidence;
+
+  String purchaseIssue(CedarGameSession session, String action, Map<String, Object?> params) {
+    final command = params['command'];
+    if (receiptOwner.isEmpty || session.gameId != 'arcade' || !session.mode.playsAlone ||
+        session.hasContinuationCall || action != 'cmd' || command is! String ||
+        params.keys.any((k) => k != 'command' && k != 'slot')) return '';
+    final slot = CedarReceiptNote.slotFor(session.guide, params);
+    final receipt = purchaseEvidence[slot];
+    if (receipt == null || session.receiptFor(receiptOwner, slot)?.version != receipt.version) return '';
+    return receipt.issue(command, DateTime.now());
+  }
+
   final CedarArrangementScope? scope;
   final List<CedarGameNote> items;
   final List<CedarGameEvent> events;
   final BrainWorkFence? fence;
-  String get prompt => [if(preferencePrompt.isNotEmpty)preferencePrompt,if(items.isNotEmpty)_localPrompt].join('\n');
+  String get prompt => [if(preferencePrompt.isNotEmpty)preferencePrompt,if(items.isNotEmpty)_localPrompt,if(receiptPrompt.isNotEmpty)receiptPrompt].join('\n');
   String get _localPrompt => '''【本存档游戏记事本 · 待办与持续偏好】
 ${jsonEncode({'scope':scope!.toJson(),'arrangements':items.map((m)=>{'id':m.id,'text':m.content,
   'lifetime':m.persistent?'persistent':'once','kind':m.metadata['kind']??'arrangement','condition':m.metadata['condition'],
@@ -150,7 +166,12 @@ kind=impression是用户随口提及留下的印象，不是命令，不要求�
 }
 
 class CedarGameArrangementStore {
-  CedarGameArrangementStore(this.db);
+  CedarGameArrangementStore(this.db, {this.receiptAccountReader});
+  final Future<String> Function()? receiptAccountReader;
+  Future<String> _account() async {
+    try { return await receiptAccountReader?.call() ?? ''; } catch (_) { return ''; }
+  }
+
   final AppDatabase db;
   static const tag = 'cedar_game_arrangement_v1'; // +354 migration identity.
   static const metadataKey = 'cedar_game_arrangement_v1';
@@ -307,7 +328,32 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
       await BrainWorkFence.value(txn,key),
   ]);
 
+  // Project the live session into the notebook UI only. These rows are
+  // excluded from extraction targets, preference retrieval and task review.
+  Iterable<CedarGameNote> _receipts(CedarToyActivityState state, String account,
+      String identity, DateTime now) sync* {
+    if (account.isEmpty) return;
+    for (final session in state.sessions.values) {
+      if (!session.mode.playsAlone) continue;
+      final owner = CedarReceiptNote.owner(account, identity, session.gameId, session.id);
+      for (final slot in session.receiptNotes.keys) {
+        final receipt = session.receiptFor(owner, slot);
+        if (receipt == null) continue;
+        final text = receipt.describe(now);
+        if (text.isEmpty) continue;
+        yield CedarGameNote({
+          'id': 'receipt:${receipt.scope}', 'state': 'ongoing',
+          'text': text, 'version': receipt.version,
+          'metadata': {'kind': 'receipt', 'formed_at': receipt.latest, 'scope': {
+            'game': session.gameId, 'title': session.displayName, 'slot': slot,
+          }},
+        }, viewIdentity: identity);
+      }
+    }
+  }
+
   Future<({List<CedarGameNote> notes,int isolatedCount})> notebookSnapshot({bool includeArchived=false}) async {
+    final account = await _account();
     final sql=await db.database;
     return sql.transaction((txn) async {
       final out=<CedarGameNote>[];
@@ -322,24 +368,46 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
         if(await _validNote(txn,note)){out.add(CedarGameNote(note.data,viewIdentity:identity));}
         else if(note.factState=='ongoing'){isolated++;}
       }
+      if (account.isNotEmpty) {
+        out.addAll(_receipts(await _state(txn), account, identity, DateTime.now()));
+      }
       return (notes:out,isolatedCount:isolated);
     });
   }
   Future<bool> deleteNote(String id) => _delete(id);
   Future<bool> deleteSnapshot(CedarGameNote note) => _delete(note.id,expected:note);
   Future<bool> _delete(String id,{CedarGameNote? expected}) async {
+    final receipt = id.startsWith('receipt:');
+    final account = receipt ? await _account() : '';
     final sql=await db.database;
     return sql.transaction((txn) async {
       // A user can delete while the companion is paused; transfer/recovery
       // still owns the database exclusively.
       if(await BrainWorkFence.value(txn,'transfer_lock')=='1'||
         (await BrainWorkFence.value(txn,'snapshot_recovery_pending_v1')).isNotEmpty)return false;
-      final note=await _get(txn,id);
-      if(note==null||note.factState=='deleted')return false;
-      if(expected!=null && (expected.viewIdentity!=await _viewIdentity(txn)||
-          expected.snapshot!=note.snapshot||!await _validMetadata(txn,note.metadata)))return false;
-      // Tombstone blocks cached extraction and legacy migration resurrection.
-      await _put(txn,CedarGameNote({'id':id,'state':'deleted','version':(note.data['version'] as num? ?? 0).toInt()+1}));
+      if (receipt) {
+        final identity = await _viewIdentity(txn);
+        if (expected == null || account.isEmpty || expected.viewIdentity != identity) return false;
+        final state = await _state(txn);
+        final current = _receipts(state, account, identity, DateTime.now())
+            .where((n) => n.id == id).firstOrNull;
+        if (current == null || current.snapshot != expected.snapshot) return false;
+        final scope = _map(current.metadata['scope']);
+        final session = state.sessions[scope['game']]!;
+        final remaining = Map<String, CedarReceiptNote>.from(session.receiptNotes)
+          ..remove(scope['slot']);
+        final updated = state.copyWith(sessions: {...state.sessions,
+          session.gameId: session.copyWith(receiptNotes: remaining)});
+        await CedarToyActivityStore.writeSettingsInTransaction(txn,
+            CedarToyActivityStore.stateSettingValues(updated));
+      } else {
+        final note=await _get(txn,id);
+        if(note==null||note.factState=='deleted')return false;
+        if(expected!=null && (expected.viewIdentity!=await _viewIdentity(txn)||
+            expected.snapshot!=note.snapshot||!await _validMetadata(txn,note.metadata)))return false;
+        // Tombstone blocks cached extraction and legacy migration resurrection.
+        await _put(txn,CedarGameNote({'id':id,'state':'deleted','version':(note.data['version'] as num? ?? 0).toInt()+1}));
+      }
       final revision=int.tryParse(await BrainWorkFence.value(txn,deletionRevisionKey))??0;
       await txn.insert('settings',{'key':deletionRevisionKey,'value':'${revision+1}'},conflictAlgorithm:ConflictAlgorithm.replace);
       await _advancePlanningRevision(txn);
@@ -406,7 +474,11 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
             !scope.matchesSession(live.sessions[scope.game]!))continue;
         final scopeId = scope?.id ?? _hallId;
         final content = global ? uq : text;
-        final lifetime = global ? 'persistent' :
+        final temporary = userProof && actor != 'ai' &&
+            !const {'experience', 'impression'}.contains(p['kind']) &&
+            CedarMemoryScope.temporaryAdvice(user.content);
+        if (global && temporary) continue;
+        final lifetime = global ? 'persistent' : temporary ? 'once' :
             (_oneSequence.hasMatch(evidence)||p['completion_basis']=='action'&&_singleUse.hasMatch(evidence)) &&
             !_recurring.hasMatch(evidence)
               ? 'once' : p['lifetime'];
@@ -427,6 +499,7 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
           old=choices.single;
           if(old.factState!='ongoing'||targets[old.id]!=old.snapshot||!await _validMetadata(txn,old.metadata)||old.metadata['scope_id']!=scopeId)continue;
           if(old.actorKey!='ai'&&!userProof)continue;
+          if(temporary && old.persistent && operation!='cancel')continue;
           final changeAt=old.actorKey=='ai'?a.stamp.observedAt:u.stamp.observedAt;
           if(changeAt.millisecondsSinceEpoch<=((old.metadata['formed_at'] as num?)?.toInt()??changeAt.millisecondsSinceEpoch))continue;
         } else if(target.isNotEmpty||same.isNotEmpty) {continue;}
@@ -464,7 +537,8 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
       CedarPlatformActionPolicy.isPlatformAction(event.action)||CedarSaveSlotPolicy.isNewOrResetAction(event.action))return false;
     return CedarGameResultPolicy.succeeded(event.summary);
   }
-  Future<CedarArrangementReviewBundle> captureReview(CedarGameSession session) async {
+  Future<CedarArrangementReviewBundle> captureReview(CedarGameSession session,
+      {String receiptAccount = ''}) async {
     final sql=await db.database;
     return sql.transaction((txn) async {
       if(!await BrainWorkFence.workAllowed(txn))return const CedarArrangementReviewBundle();
@@ -480,7 +554,28 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
       final scope=live==null?null:CedarArrangementScope.current(live);
       if(live==null||live.id!=session.id)return const CedarArrangementReviewBundle();
       final preferencePrompt=await _preferences(txn,notes);
-      if(scope==null)return CedarArrangementReviewBundle(fence:fence,preferencePrompt:preferencePrompt);
+      final owner = CedarReceiptNote.owner(receiptAccount, CedarReceiptNote.identity(fence.identity),
+          live.gameId, live.id);
+      final last = live.events.reversed.where((e) =>
+          (e.kind == 'outcome' || e.kind == 'failure') &&
+          !CedarPlatformActionPolicy.isPlatformAction(e.action)).firstOrNull;
+      final slot = last == null || last.receiptOwner != owner || !live.mode.playsAlone
+          ? '' : CedarArrangementScope.slotForEvent(live, last);
+      final summary = live.receiptFor(owner, slot)?.describe(DateTime.now(), compact: true) ?? '';
+      final purchases = <String, CedarReceiptNote>{
+        if (live.mode.playsAlone && live.gameId == 'arcade')
+          for (final entry in live.receiptNotes.entries)
+            if (live.receiptFor(owner, entry.key) != null) entry.key: entry.value,
+      };
+      final receipt = summary.isEmpty ? '' :
+          '【局内记录 · ${slot == 'session' ? '本局' : '存档 $slot'}】以最新回执为准，旧查询不能证明当前额度，记录不代表授权。\n$summary';
+      // A failed action in a different slot cannot borrow the last successful
+      // slot's arrangements or submit completion evidence for them.
+      if(scope==null || (owner.isNotEmpty && live.mode.playsAlone &&
+          last != null && last.receiptOwner.isNotEmpty && slot != scope.slot)) {
+        return CedarArrangementReviewBundle(fence:fence,preferencePrompt:preferencePrompt,
+            receiptOwner:owner,receiptPrompt:receipt,purchaseEvidence:purchases);
+      }
       final items=<CedarGameNote>[];
       for(final m in notes) {
         if(m.factState=='ongoing'&&m.data['scope_review']==1&&m.metadata['scope_id']==scope.id&&await _validMetadata(txn,m.metadata)) {
@@ -489,8 +584,13 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
           items.add(m);
         }
       }
-      final events=live.events.where(successfulReceipt).where((e)=>CedarArrangementScope.slotForEvent(live,e)==scope.slot)
-        .toList()..sort((a,b)=>b.createdAt.compareTo(a.createdAt));
+      final events = live.events.reversed
+          .takeWhile((e) => !(e.kind == 'guide' && e.action == 'guide_changed') &&
+              e.id != live.arrangementSaveEpochs[scope.slot])
+          .where((e) => owner.isEmpty || e.receiptOwner == owner)
+          .where(successfulReceipt)
+          .where((e) => CedarArrangementScope.slotForEvent(live, e) == scope.slot)
+          .toList()..sort((a,b)=>b.createdAt.compareTo(a.createdAt));
       // Persistent restrictions are always visible. One-shot tasks have their
       // own rotating budget, so neither newer tasks nor preferences starve them.
       final pending=items.where((m)=>!m.persistent).toList()..sort((a,b)=>a.id.compareTo(b.id));
@@ -501,7 +601,8 @@ user安排须逐字user_quote，ai计划须逐字assistant_quote，shared须双�
       final selected=[for(var n=0;n<pending.length&&n<8;n++)pending[(start+n)%pending.length]];
       if(pending.isNotEmpty)await txn.insert('settings',{'key':cursorKey,
         'value':pending[(start+selected.length)%pending.length].id},conflictAlgorithm:ConflictAlgorithm.replace);
-      return CedarArrangementReviewBundle(scope:scope,preferencePrompt:preferencePrompt,items:[...items.where((m)=>m.persistent),...selected],events:events.take(8).toList(),fence:fence);
+      return CedarArrangementReviewBundle(scope:scope,preferencePrompt:preferencePrompt,
+          receiptOwner:owner,receiptPrompt:receipt,purchaseEvidence:purchases,items:[...items.where((m)=>m.persistent),...selected],events:events.take(8).toList(),fence:fence);
     });
   }
   Future<int> completeReviewed(CedarArrangementReviewBundle bundle, Object? reviews) async {

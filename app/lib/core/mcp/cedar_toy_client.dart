@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../ai/generation_cancellation.dart';
+import 'cedar_receipt_book.dart';
 import 'mcp_http_client.dart';
 
 class CedarToyClient {
@@ -22,6 +23,7 @@ class CedarToyClient {
       RegExp(r'^ctai_v1_[A-Za-z0-9_-]+$');
 
   final String token;
+  String get receiptAccount => CedarReceiptNote.account(token);
   final McpHttpClient transport;
 
   static Uri endpointForToken(String token) {

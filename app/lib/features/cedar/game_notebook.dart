@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../core/database/app_database.dart';
 import '../../core/mcp/cedar_game_arrangements.dart';
+import '../../core/mcp/cedar_receipt_book.dart';
+import '../../core/storage/secure_config.dart';
 
 /// The settings sheet and the floating activity window read the same saved
 /// notes. A viewer heartbeat is deliberately not a reason to query the store.
@@ -39,7 +41,9 @@ class GameNotebook extends StatefulWidget {
 
 class _GameNotebookState extends State<GameNotebook> {
   late final _store =
-      widget.store ?? CedarGameArrangementStore(AppDatabase.instance);
+      widget.store ?? CedarGameArrangementStore(AppDatabase.instance,
+          receiptAccountReader: () async => CedarReceiptNote.account(
+              await SecureConfig.instance.readCedarToyToken() ?? ''));
   List<CedarGameNote>? _notes;
   int _isolated = 0;
   int _readId = 0;
@@ -94,7 +98,9 @@ class _GameNotebookState extends State<GameNotebook> {
       builder: (dialog) => AlertDialog(
         title: const Text('删除这条笔记？'),
         scrollable: true,
-        content: Text('${note.content}\n\n删除后，她将不再参考这条笔记。游戏进度会保留。'),
+        content: Text(note.metadata['kind'] == 'receipt'
+            ? '将清除这个存档的局内记录。游戏进度会保留，以后收到新结果时可再次记录。'
+            : '${note.content}\n\n删除后，她将不再参考这条笔记。游戏进度会保留。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialog, false),
@@ -300,6 +306,7 @@ class _NoteRow extends StatelessWidget {
     final (label, color) = switch ((note.factState, note.metadata['kind'])) {
       ('completed', _) => ('已完成', colors.onSurfaceVariant),
       ('cancelled', _) => ('已取消', colors.onSurfaceVariant),
+      ('ongoing', 'receipt') => ('局内记录', colors.primary),
       ('ongoing', 'experience') => (
         '经验',
         dark ? Colors.lightBlue.shade200 : Colors.blue.shade800,

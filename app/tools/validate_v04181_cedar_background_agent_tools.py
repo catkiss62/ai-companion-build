@@ -37,8 +37,9 @@ require(
     "missing_tool_call",
     "wrong_game",
     "non_executable_action",
-    "session.repeatsUnchangedRead(candidate.action, hydrated)",
-    "session.repeatsUnchangedRead(action, params)",
+    "final evidence = session.planningEvidence(arrangements.receiptOwner)",
+    "evidence.repeatsUnchangedRead(candidate.action, hydrated)",
+    "evidence.repeatsUnchangedRead(action, params)",
     "_recordAgentActionRetry",
 )
 

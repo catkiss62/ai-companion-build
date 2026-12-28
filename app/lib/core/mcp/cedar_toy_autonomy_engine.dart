@@ -2061,6 +2061,7 @@ $selectionCatalog''',
       }
       final resolved = _resolveMcpTurnState(outcome);
       final updated = await store.recordPlay(
+        receiptAccount: client.receiptAccount,
         submittedParams: params,
         gameId: session.gameId,
         action: action,
@@ -2152,12 +2153,13 @@ $selectionCatalog''',
     readOnlyRecovery = readOnlyRecovery || session.waitingReason == '正在核对游戏回合';
     final state = await store.loadState();
     final playProtocol = await store.loadPlayProtocol();
-    final shareContext = await CedarLiveSharePolicy(db).planningContext(session, now);
     final dreamContext = await DreamStore(db).prompt(game: true);
     final conversationContext = await CedarConversationContext.load(db, now, gameTitle: session.gameTitle);
     final arrangementStore = CedarGameArrangementStore(db);
-    final arrangements = await arrangementStore.captureReview(session);
+    final arrangements = await arrangementStore.captureReview(session, receiptAccount: client.receiptAccount);
     if(arrangements.fence==null)return const CedarAutonomyProgress('notebook_snapshot_unavailable');
+    final evidence = session.planningEvidence(arrangements.receiptOwner);
+    final shareContext = await CedarLiveSharePolicy(db).planningContext(evidence, now);
     final soloChoice = readOnlyRecovery || session.id != state.activeSession?.id
         ? null : await CedarSoloChoice.offer(store, state, scope.executionId);
     await CedarTimedPlayTaskStore(db).recordWork(gameId:session.gameId,
@@ -2195,7 +2197,7 @@ $selectionCatalog''',
         if (CedarPuzzleState.revealsSolution(mode, candidate.action, hydrated, guide: session.guide, automatic: session.puzzle.preference == 'auto')) return false;
         if (!session.permitsRevisedCall(candidate.action, hydrated)) return false;
         if (readOnlyRecovery && !CedarPlatformActionPolicy.isReadOnlyCall(candidate.action, hydrated)) return false;
-        if (!session.continuationNeedsReview && session.nextActor == 'companion' && session.repeatsUnchangedRead(candidate.action, hydrated)) return false;
+        if (!session.continuationNeedsReview && session.nextActor == 'companion' && evidence.repeatsUnchangedRead(candidate.action, hydrated)) return false;
         if (CedarSaveSlotPolicy.blocksAutonomousAction(
           guide: session.guide,
           lastOutcome: session.lastOutcome,
@@ -2212,7 +2214,11 @@ $selectionCatalog''',
           playProtocol: playProtocol,
         ).isEmpty;
       },
-      decisionProblem:(candidate)=>CedarExecutionRepair.issue(session,candidate.action,candidate.params),
+      decisionProblem: (candidate) {
+        final issue = arrangements.purchaseIssue(evidence, candidate.action, candidate.params);
+        return issue.isNotEmpty ? issue :
+            CedarExecutionRepair.issue(evidence, candidate.action, candidate.params);
+      },
       instruction: '''${CedarToyArcadeSkill.prompt}
 
 你是 AI 伴侣的后台 Agent，正在推进一局真实 Cedar Toy 游戏。选择一个工具。可用 puzzle_pause_or_ask 时，想求助或留题可选择该工具；正常操作选择 cedar_toy_play。每次只调用一次，不输出正文或自由 JSON。参数必须来自完整指南与本机真实局面，不得猜造游戏、房间、revision、棋步或结果。
@@ -2225,10 +2231,10 @@ ${CedarSoloChoice.recentPlay(state, now)}
 本段单人游玩可暂离。依据实际进展和自己的兴趣重新选择。想继续或试试同款游戏里的别的玩法，就用 cedar_toy_play 执行当前指南里的动作。喜欢的玩法可以再玩，不必照搬上一步。想另选游戏或休息就用 cedar_solo_break。遇到一手未完、待结算或有后续承诺，先完成它。''',
         '''
 ${readOnlyRecovery ? '当前定时任务仍有效，但远端等待未给next_call或唤醒时间。只从真实指南选择一次只读状态/规则查询，查清究竟应由谁行动及如何继续；不下注、不重开、不重放之前操作。' : ''}
-${store.sessionPrompt(session, state: state, includeRuleCorrections: true)}
+${store.sessionPrompt(evidence, state: state, includeRuleCorrections: true)}
 
 $shareContext
-${CedarExecutionRepair.prompt(session)}
+${CedarExecutionRepair.prompt(evidence)}
 $dreamContext
 $conversationContext
 ${arrangements.prompt}'''.trim(),
@@ -2360,7 +2366,7 @@ ${arrangements.prompt}'''.trim(),
     if (!session.permitsRevisedCall(action, params)) return const CedarAutonomyProgress('guide_recheck_required');
     if (!platformAction && !session.continuationNeedsReview &&
         session.nextActor == 'companion' &&
-        session.repeatsUnchangedRead(action, params)) {
+        evidence.repeatsUnchangedRead(action, params)) {
       await store.deferContinuation(
         gameId: session.gameId,
         delay: const Duration(seconds: 15),
@@ -2409,7 +2415,7 @@ ${arrangements.prompt}'''.trim(),
       params = CedarRoomActionPayload.withMessage(params, roomMessage);
     }
     scope.throwIfPreempted();
-    await CedarLiveSharePolicy(db).offer(session,
+    await CedarLiveSharePolicy(db).offer(evidence,
       share: decision.sharePreviousOutcome, now: DateTime.now());
     await store.updateExecutionAction(
       executionId: scope.executionId,
@@ -2479,6 +2485,7 @@ ${arrangements.prompt}'''.trim(),
           // replans from that authoritative state; multiple rooms are never
           // chosen locally.
           final roomsSession = await store.recordPlay(
+            receiptAccount: client.receiptAccount,
             submittedParams: params,
             gameId: session.gameId,
             action: action,
@@ -2524,6 +2531,7 @@ ${arrangements.prompt}'''.trim(),
           stateOutcome = CedarPlatformActionPolicy.normalizeOutcome(
             stateOutcome, accepted: stateVerification.accepted);
           final hydratedSession = await store.recordPlay(
+            receiptAccount: client.receiptAccount,
             submittedParams: stateParams,
             gameId: session.gameId,
             action: 'state',
@@ -2556,7 +2564,7 @@ ${arrangements.prompt}'''.trim(),
         : await _verifyOutcome(
             apiKey: apiKey,
             endpoint: endpoint,
-            session: session,
+            session: session.planningEvidence(arrangements.receiptOwner, target: params),
             mode: mode,
             action: action,
             outcome: outcome,
@@ -2577,6 +2585,7 @@ ${arrangements.prompt}'''.trim(),
             keepExecution: true,
           )
         : await store.recordPlay(
+          receiptAccount: client.receiptAccount,
             submittedParams: params,
             gameId: session.gameId,
             action: action,

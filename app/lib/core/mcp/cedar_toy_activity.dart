@@ -19,6 +19,7 @@ import 'cedar_agent_loop_policy.dart';
 import 'cedar_game_protocol.dart';
 import 'cedar_play_session_policy.dart';
 import 'cedar_play_transition_log.dart';
+import 'cedar_receipt_book.dart';
 import 'cedar_solo_episode_policy.dart';
 import 'cedar_solo_choice.dart';
 import 'cedar_state_merge.dart';
@@ -110,6 +111,7 @@ class CedarGameEvent {
     this.readOnly,
     this.targetIdentity,
     this.parameterFingerprint = '',
+    this.receiptOwner = '',
     this.contentKinds = const <String>[],
     this.viewerUrl = '',
     this.notable = false,
@@ -127,6 +129,7 @@ class CedarGameEvent {
   final bool? readOnly;
   final Map<String, Object?>? targetIdentity;
   final String parameterFingerprint;
+  final String receiptOwner;
   Map<String, Object?>? get submittedIdentity {
     if (targetIdentity != null) return targetIdentity;
     try { final value = jsonDecode(inputJson);
@@ -194,6 +197,7 @@ class CedarGameEvent {
         readOnly: readOnly,
         targetIdentity: targetIdentity,
         parameterFingerprint: parameterFingerprint,
+        receiptOwner: receiptOwner,
         contentKinds: <String>{...contentKinds, 'image'}.toList(growable: false),
         viewerUrl: viewerUrl,
         notable: notable,
@@ -212,8 +216,9 @@ class CedarGameEvent {
           action: action,
           inputJson: inputJson,
           readOnly: readOnly,
-        targetIdentity: targetIdentity,
-        parameterFingerprint: parameterFingerprint,
+          targetIdentity: targetIdentity,
+          parameterFingerprint: parameterFingerprint,
+          receiptOwner: receiptOwner,
           contentKinds: contentKinds,
           viewerUrl: viewerUrl,
           notable: notable,
@@ -231,6 +236,7 @@ class CedarGameEvent {
         if (readOnly != null) 'read_only': readOnly,
         if (targetIdentity != null) 'target_identity': targetIdentity,
         if (parameterFingerprint.isNotEmpty) 'parameter_fingerprint': parameterFingerprint,
+        if (receiptOwner.isNotEmpty) 'receipt_owner': receiptOwner,
         'content_kinds': contentKinds,
         'viewer_url': viewerUrl,
         'notable': notable,
@@ -250,6 +256,7 @@ class CedarGameEvent {
         inputJson: json['input_json']?.toString() ?? '',
         readOnly: json['read_only'] is bool ? json['read_only'] as bool : null,
         targetIdentity: json['target_identity'] is Map ? captureTarget(Map<String,Object?>.from(json['target_identity'] as Map)) : null,
+        receiptOwner: json['receipt_owner'] is String ? json['receipt_owner'] as String : '',
         parameterFingerprint: json['parameter_fingerprint'] is String && RegExp(r'^[a-f0-9]{64}$').hasMatch(json['parameter_fingerprint'] as String) ? json['parameter_fingerprint'] as String : '',
         contentKinds: (json['content_kinds'] as List?)
                 ?.map((item) => item.toString())
@@ -295,6 +302,7 @@ class CedarGameSession {
     this.adviceAt = const <String, int>{},
     this.ruleCorrections = const <CedarGameCorrection>[],
     this.arrangementSaveEpochs = const <String, String>{},
+    this.receiptNotes = const <String, CedarReceiptNote>{},
     this.pendingTerminalKey = '',
     this.pendingTerminalSummary = '',
     this.pauseSource = '',
@@ -352,6 +360,15 @@ class CedarGameSession {
 
   final List<CedarGameCorrection> ruleCorrections;
   final Map<String, String> arrangementSaveEpochs;
+  final Map<String, CedarReceiptNote> receiptNotes;
+
+  CedarReceiptNote? receiptFor(String owner, String slot) {
+    final note = receiptNotes[slot];
+    if (note == null || owner.isEmpty || slot.isEmpty) return null;
+    return note.scope == CedarReceiptNote.key(owner, slot, arrangementSaveEpochs[slot])
+        ? note : null;
+  }
+
   final String pendingTerminalKey;
   final String pendingTerminalSummary;
   final String pauseSource;
@@ -454,6 +471,37 @@ class CedarGameSession {
         const {'budget_complete', 'solo_variety'}.contains(pauseSource));
   }
 
+  /// Limit planning context only. Room state, continuations, dispatch fences,
+  /// the player's history and unresolved write reconciliation stay untouched.
+  CedarGameSession planningEvidence(String owner, {Map<String, Object?>? target}) {
+    if (owner.isEmpty || gameId != 'arcade' || !mode.playsAlone ||
+        hasContinuationCall || hasPendingRoomMessage) return this;
+    final retained = <CedarGameEvent>[];
+    var seenPlay = false;
+    var keepLatest = false;
+    String? activeSlot = target == null ? null : CedarReceiptNote.slotFor(guide, target);
+    for (final event in events.reversed) {
+      if (event.kind == 'guide' && event.action == 'guide_changed') break;
+      if (event.kind != 'outcome' && event.kind != 'failure') {
+        retained.add(event);
+        continue;
+      }
+      if (event.receiptOwner != owner) break;
+      final args = event.submittedIdentity;
+      final slot = args == null ? '' : CedarReceiptNote.slotFor(guide, args);
+      if (!seenPlay) {
+        seenPlay = true;
+        activeSlot ??= slot;
+        keepLatest = slot.isNotEmpty && slot == activeSlot;
+      }
+      if (slot.isEmpty || slot != activeSlot) continue;
+      retained.add(event);
+      if (arrangementSaveEpochs[slot] == event.id) break;
+    }
+    return copyWith(events: retained.reversed.toList(),
+        lastAction: keepLatest ? lastAction : '', lastOutcome: keepLatest ? lastOutcome : '');
+  }
+
   /// New queries may supply missing facts. Only reuse evidence since the last
   /// accepted mutation; failures never invalidate an already-read snapshot.
   bool repeatsUnchangedRead(String action, Map<String,Object?> params, {DateTime? now}) {
@@ -531,6 +579,7 @@ class CedarGameSession {
     Map<String, int>? adviceAt,
     List<CedarGameCorrection>? ruleCorrections,
     Map<String, String>? arrangementSaveEpochs,
+    Map<String, CedarReceiptNote>? receiptNotes,
     String? pendingTerminalKey,
     String? pendingTerminalSummary,
     bool clearPendingTerminal = false,
@@ -576,6 +625,7 @@ class CedarGameSession {
         adviceAt: adviceAt ?? this.adviceAt,
         ruleCorrections: ruleCorrections ?? this.ruleCorrections,
         arrangementSaveEpochs: arrangementSaveEpochs ?? this.arrangementSaveEpochs,
+        receiptNotes: receiptNotes ?? this.receiptNotes,
         pendingTerminalKey: clearPendingTerminal
             ? ''
             : pendingTerminalKey ?? this.pendingTerminalKey,
@@ -615,6 +665,7 @@ class CedarGameSession {
         'advice_at': [for (final text in adviceNotes) adviceAt[text] ?? 0],
         'rule_corrections': ruleCorrections.map((v)=>v.toJson()).toList(),
         'arrangement_save_epochs': arrangementSaveEpochs,
+        if (receiptNotes.isNotEmpty) 'receipt_notes': receiptNotes.map((k, v) => MapEntry(k, v.toJson())),
         'pending_terminal_key': pendingTerminalKey,
         'pending_terminal_summary': pendingTerminalSummary,
         'pause_source': pauseSource,
@@ -675,6 +726,7 @@ class CedarGameSession {
               ?.map((item) => item.toString())
               .toList(growable: false) ??
             const <String>[],
+      receiptNotes: CedarReceiptNote.decode(json['receipt_notes']),
       arrangementSaveEpochs: (json['arrangement_save_epochs'] is Map)
           ? (json['arrangement_save_epochs'] as Map).map((k,v)=>MapEntry(k.toString(),v.toString()))
           : const <String, String>{},
@@ -1454,6 +1506,7 @@ class CedarToyActivityStore {
             guide: complete ? clean : existing.guide,
             guideComplete: complete,
             guideCheckedAt: now,
+            receiptNotes: changed ? const <String, CedarReceiptNote>{} : null,
             useRevisedGuide: changed || existing.useRevisedGuide,
             continuationWaitScope: changed && existing.hasContinuationCall &&
                 existing.continuationWaitScope != 'write_reconcile_once'
@@ -1911,6 +1964,7 @@ class CedarToyActivityStore {
   }
 
   Future<CedarGameSession> recordPlay({
+    String receiptAccount = '',
     Map<String, Object?> submittedParams = const {},
     required String gameId,
     required String action,
@@ -2020,7 +2074,10 @@ class CedarToyActivityStore {
       _ => CedarActivityPhase.active,
     };
     final fullText = outcome.text.trim();
+    final owner = CedarReceiptNote.owner(receiptAccount,
+        CedarReceiptNote.identity(state.sourceFence?.identity ?? const {}), gameId, existing.id);
     final event = CedarGameEvent(
+      receiptOwner: owner,
       id: 'play-${now.microsecondsSinceEpoch}',
       kind: outcome.isError ? 'failure' : 'outcome',
       summary: _bounded(fullText.isEmpty ? '远端没有返回可展示的内容。' : fullText,
@@ -2077,18 +2134,38 @@ class CedarToyActivityStore {
         : '';
     final arrangementEpochs = Map<String, String>.from(existing.arrangementSaveEpochs);
     final resetSuccessful = !outcome.isError && CedarGameResultPolicy.succeeded(fullText);
-    if (resetSuccessful && RegExp(r'(?:^|[_.:-])(new|reset|import)$', caseSensitive: false).hasMatch(action)) {
-      final rawSlot = submittedParams['slot'] ?? 1;
-      final slot = CedarSaveSlotPolicy.supportsFiveSlots(existing.guide)
-          ? (rawSlot is num && rawSlot == rawSlot.toInt() && rawSlot >= 1 && rawSlot <= 5 ? '${rawSlot.toInt()}' : '') : 'session';
-      if (slot.isNotEmpty) arrangementEpochs[slot] = event.id;
-    }
     final puzzle = existing.puzzle.afterAction(
         mode: mode, goal: investigationGoal, actor: normalizedActor,
         serverTurn: explicitTurn?.nextActor ?? '', scheduled: scheduledWait || continuation != null,
         succeeded: !outcome.isError && !CedarPlatformActionPolicy.explicitlyRejected(fullText));
     final settled = resetSuccessful && !CedarPlatformActionPolicy.explicitlyRejected(fullText) &&
         !CedarActionFeedback.noProgress(fullText);
+    final slot = CedarReceiptNote.slotFor(existing.guide, submittedParams);
+    final receiptsBySlot = Map<String, CedarReceiptNote>.from(existing.receiptNotes);
+    final reset = RegExp(r'(?:^|[_.:-])(new|reset|import)$', caseSensitive: false).hasMatch(action);
+    if (settled && reset && !CedarSaveSlotPolicy.outcomeIndicatesExistingSave(fullText)) {
+      if (slot.isNotEmpty) {
+        arrangementEpochs[slot] = event.id;
+        receiptsBySlot.remove(slot);
+      } else {
+        receiptsBySlot.clear();
+      }
+    } else if (!reset && mode.playsAlone && owner.isNotEmpty && slot.isNotEmpty &&
+        !CedarPlatformActionPolicy.isPlatformAction(action) &&
+        !submittedParams.containsKey('room_id') && !submittedParams.containsKey('message')) {
+      // A remote move may already have committed. A bad optional receipt
+      // must never abort the normal state commit or cause a repeat dispatch.
+      final previous = receiptsBySlot.remove(slot);
+      try {
+        final snapshot = CedarReceiptNote.update(previous: previous,
+            scope: CedarReceiptNote.key(owner, slot, arrangementEpochs[slot]),
+            event: event.id, now: now, game: gameId, action: action, params: submittedParams,
+            text: fullText, failed: outcome.isError, settled: settled);
+        if (snapshot != null) receiptsBySlot[slot] = snapshot;
+      } catch (_) {
+        // Discard unverified facts for this slot; retain the original event.
+      }
+    }
     final remainingAdvice = existing.activeAdvice(now).where((text) =>
         !settled || (normalizedActor != 'finished' &&
         !CedarGameAdvicePolicy.fulfilled(text, gameId, action, submittedParams))).toList();
@@ -2097,6 +2174,7 @@ class CedarToyActivityStore {
       adviceNotes: remainingAdvice,
       adviceAt: {for (final text in remainingAdvice) text: existing.adviceAt[text]!},
       arrangementSaveEpochs: arrangementEpochs,
+      receiptNotes: receiptsBySlot,
       mode: mode,
       // An explicit MCP error means this action did not succeed; it is a
       // recoverable service result, not proof that the durable game ended.

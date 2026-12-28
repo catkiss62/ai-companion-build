@@ -13,7 +13,9 @@ assert "result['_local_game_arrangements_v1'] = gameArrangements?.toJson()" in e
 assert 'CedarGameArrangementStore.instruction' in extract
 assert 'applyExtraction' in extract
 assert 'arrangement_save_epochs' in activity
-assert 'arrangementStore.captureReview(session)' in planner
+assert 'arrangementStore.captureReview(session, receiptAccount: client.receiptAccount)' in planner
+assert 'arrangements.purchaseIssue(evidence, candidate.action, candidate.params)' in planner
+assert 'receiptAccount: client.receiptAccount' in read('lib/core/agent/agent_tool_runner.dart')
 assert 'await arrangementStore.completeReviewed(arrangements, decision.arrangementReviews)' in planner
 assert '_parseArrangementReviews(call.arguments)' in planner
 assert "..remove('arrangement_reviews_json')" in planner

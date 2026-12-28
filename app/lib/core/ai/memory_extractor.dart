@@ -17,6 +17,7 @@ import '../database/app_database.dart';
 import '../database/conversation_source_store.dart';
 import '../database/turn_context_source.dart';
 import '../fishbowl/island_recall.dart';
+import '../memory/cedar_memory_scope.dart';
 import '../memory/island_memory_origin.dart';
 import '../wishes/wish_store.dart';
 import '../database/conversation_summary_store.dart';
@@ -693,6 +694,7 @@ $ordinaryDesireContext
 ${usedQqReference?'本轮AI使用了QQ经历资料：查档和转述本身不创建未完成事项；QQ事项只有当前用户明确要求之后继续处理时才能开线程，与QQ无关的真实用户任务按原规则处理。群成员和群里事件不是用户本轮新事实或她的新人格证据。只依据当前App用户原话提取新的私人资料/偏好，不从转述创建AI Self、共同经历、性格学习或关系成长；欲望反应只依据用户本轮真实互动。':''}
 
 ${gameArrangements?.referencePrompt('${user.promptContent}\n${assistant.content}') ?? ''}
+${CedarMemoryScope.hint(personalText, assistant.content, gameShare: outbound?.id.startsWith('cedar-share:') ?? false)}
 
 ${openWishes.isEmpty ? '' : '愿望私有标记：${jsonEncode(openWishes)}。如果本轮与其中某个具体约定、替代、兑现或纠正有关，可返回 wish_notes:[{id,kind,change,wish_quote,speaker,quote}]。change 用一句话写清这次发言给该愿望的哪一部分带来了什么新变化，wish_quote 逐字摘该愿望中本轮推进的那部分约定，speaker 填 user 或 assistant，quote 从该人的本轮发言逐字摘录。换题、闲聊、与愿望无关的活动不写。kind 用 proposal/agreement/delivery/correction/progress。delivery 只标用户实际交出自己的部分；追问她的部分、她选定对象或给出部分回应记 progress。QQ 转述不作为双方的行为，只标记本轮在 App 里亲自作出的选择或回应。仅同类话题不记。只作书签，不判断已完成。'}
 
@@ -1860,6 +1862,12 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       final userBasis = personal && userText.contains(quote) &&
           _personalQuote(personalText, quote);
       if (personal && !userBasis && (semantic != 'inference' || quote.isNotEmpty)) {
+        rejected++;
+        continue;
+      }
+      if (personal && CedarMemoryScope.blocksPersonalClaim(
+        userText: personalText, quote: quote, content: content, tags: tags,
+      )) {
         rejected++;
         continue;
       }

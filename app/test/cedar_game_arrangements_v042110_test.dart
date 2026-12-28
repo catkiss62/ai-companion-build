@@ -284,6 +284,26 @@ void main() {
     expect((await item()).snapshot,first.snapshot);
   });
 
+  test('a one-off user request cannot become a persistent state requirement', () async {
+    user = ChatMessage(id: 'try-user', role: 'user', content: '今天可以去种花养猫看看能买什么种子。',
+        createdAt: origin.add(const Duration(minutes: 3)));
+    assistant = ChatMessage(id: 'try-ai', role: 'assistant', content: '好，我去看看。',
+        createdAt: origin.add(const Duration(minutes: 3, seconds: 1)));
+    await db.insertMessage(user);
+    await db.insertMessage(assistant);
+    final sql = await db.database;
+    sources = {'user': (await ConversationSourceStore.qualifyMessage(sql, user.id))!.toJson(),
+      'assistant': (await ConversationSourceStore.qualifyMessage(sql, assistant.id))!.toJson()};
+    context = (await store.captureExtraction((await db.captureBrainWorkFence())!, assistant.createdAt))!;
+    final p = proposal(actor: 'user', scope: context.scopes.single.id)
+      ..['text'] = '查看当前可购买的种子。'
+      ..['condition'] = ''
+      ..['lifetime'] = 'persistent'
+      ..['completion_basis'] = 'state';
+    expect(await apply([p]), 1);
+    expect((await item()).data['lifetime'], 'once');
+  });
+
   test('persistent preferences survive a real successful operation',() async {
     final p=proposal()..['lifetime']='persistent';expect(await apply([p]),1);
     session=session.copyWith(events:[...session.events,event('new-plant')]);await saveSession(session);

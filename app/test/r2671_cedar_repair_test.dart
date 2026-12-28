@@ -58,13 +58,19 @@ void main() {
   });
 
   test('do not repeat long prize pages in repair context', () {
+    String prizeResult(List<CedarGameEvent> events) {
+      final prompt = CedarExecutionRepair.prompt(session(events), now: now);
+      final payload = jsonDecode(prompt.substring(prompt.indexOf('{'), prompt.indexOf('\n'))) as Map;
+      final rows = payload['last_verified_queries'] as List;
+      final prize = rows.singleWhere((row) => row['input'] == '{"command":"prize browse"}');
+      return prize['result'] as String;
+    }
     final page = event('prize browse', '奖柜${'物品' * 1300}尾部额度');
-    final same = CedarExecutionRepair.prompt(session([page]), now: now);
-    expect(same, contains('last_outcome'));
-    expect(same, isNot(contains('物品')));
-    final earlier = CedarExecutionRepair.prompt(session([page, chips]), now: now);
-    expect(earlier, contains('尾部额度'));
-    expect(earlier, isNot(contains('物品' * 400)));
+    expect(prizeResult([page]), '见本局 last_outcome');
+    final earlier = prizeResult([page, chips]);
+    expect(earlier, startsWith('奖柜'));
+    expect(earlier, endsWith('尾部额度'));
+    expect(earlier.length, lessThanOrEqualTo(600));
   });
 
   test('a stall can offer a local break only after a confirmed settlement', () {

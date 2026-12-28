@@ -34,7 +34,9 @@ commit = database.split('Future<bool> completeGenerationJobIfCurrent(', 1)[1].sp
 assert 'CedarTimedPlayTaskStore.commitStagedInTransaction(txn,' in commit
 assert "throw const TurnCommitRejected('timed_goal_changed_before_commit')" in commit
 engine = read('lib/core/mcp/cedar_toy_autonomy_engine.dart')
-for token in ('share_previous_outcome', 'planningContext(session, now)',
+for token in ('share_previous_outcome', 'planningContext(evidence, now)',
+              'CedarLiveSharePolicy(db).offer(evidence,',
+              'session.planningEvidence(arrangements.receiptOwner, target: params)',
               'share: decision.sharePreviousOutcome', 'timed_task_complete',
               'directForProgress: true', 'episode.antiAddictionPresent && sustained'):
     assert token in engine, token
