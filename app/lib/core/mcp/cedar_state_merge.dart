@@ -15,15 +15,23 @@ abstract final class CedarStateMerge {
   static Object? _merge(Object? base,Object? desired,Object? current,String field) {
     if(_same(base,desired))return current;
     if(_same(base,current) || _same(desired,current))return desired;
+    // Deleting the last receipt omits the map entirely. An already dispatched
+    // move must still commit its event without reviving a deleted slot.
+    if (field == 'receipt_notes' && base is Map && desired is Map &&
+        identical(current, _missing)) {
+      current = const <String, Object?>{};
+    }
     if(base is Map && desired is Map && current is Map) {
       if(field=='session' && base['id']!=current['id'])throw const _StateConflict();
       final result=<String,Object?>{};
       for(final key in {...base.keys,...current.keys,...desired.keys}) {
+        if (field == 'receipt_notes' && base.containsKey(key) &&
+            !current.containsKey(key)) continue;
         final value=_merge(base.containsKey(key)?base[key]:_missing,
           desired.containsKey(key)?desired[key]:_missing,current.containsKey(key)?current[key]:_missing,key.toString());
         if(!identical(value,_missing))result[key.toString()]=value;
       }
-      return result;
+      return field == 'receipt_notes' && result.isEmpty ? _missing : result;
     }
     if(field=='updated_at' && desired is int && current is int)return desired>current?desired:current;
     if(base is List && desired is List && current is List &&

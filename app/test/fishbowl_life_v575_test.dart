@@ -293,7 +293,10 @@ void main() {
       await poll('ot_over', lunch);
       expect(answers.last['plan']['stops'], [walk, soup]);
       expect(hints.last, contains('已确认日常花费 105 鲸币'));
-      expect(hints.last, contains('可按兴趣超出'));
+      expect(hints.last, contains('今天日常消费参考 100 鲸币'));
+      expect(hints.last, contains('一分钱不花也很好'));
+      expect(hints.last, contains('偶尔超出也没关系'));
+      expect(hints.last, isNot(matches('超出 5 鲸币|剩余 0 鲸币')));
       offers.clear();
       await poll('ot_free', free);
       expect(answers.last['plan']['stops'], [walk]);
@@ -390,6 +393,8 @@ void main() {
       expect(answers.single['world'], fx['world']);
       await poll('ot_zero', lunch);
       expect(answers.last['plan']['stops'], [walk, soup]);
+      expect(hints.last, contains('今天没有日常消费参考，自主决定花费'));
+      expect(hints.last, isNot(matches('花完参考金额|偶尔超出|每日参考金额')));
       expect((await service.current())!['coinPending'], 0);
       offers.add({...soup, 'paid': true});
       await poll('ot_zero_paid', lunch);

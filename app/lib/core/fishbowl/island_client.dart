@@ -79,6 +79,17 @@ class IslandClient {
           query: kind == IslandRead.receipts ? {'limit': '50'} : null,
         );
 
+  // The published album endpoint accepts a limit, not a page or cursor.
+  // Only the foreground browser opts into a larger metadata window.
+  static const albumWindows = [30, 60, 100, 200];
+
+  Future<Map<String, dynamic>> readAlbumWindow(String token, int limit) {
+    if (!albumWindows.contains(limit)) {
+      throw const IslandError('相册查询范围无效。');
+    }
+    return _send(token, IslandRead.album.path, query: {'limit': '$limit'});
+  }
+
   static Map<String, Object?> canonicalLook(Map w) => _filters(
     islandText(w['topic'], 30),
     Map<String, Object?>.from(w),

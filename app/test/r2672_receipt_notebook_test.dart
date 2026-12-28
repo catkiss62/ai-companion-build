@@ -1,5 +1,6 @@
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_game_arrangements.dart';
+import 'package:ai_companion_localfirst/core/mcp/cedar_state_merge.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_toy_activity.dart';
 import 'package:ai_companion_localfirst/core/mcp/mcp_protocol.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -156,6 +157,53 @@ void main() {
     await play('chips', '💰 筹码 400\n🏆 winnings 150');
     await db.setSetting('runtime_state_epoch_v1', 'restored-fixture');
     expect((await currentEvidence()).repeatsUnchangedRead('cmd', params), isFalse);
+  });
+
+  for (final otherSlot in [false, true]) {
+    test('deleting a note during commit preserves the move, other slot=$otherSlot', () async {
+      if (otherSlot) await play('prize buy bulb', bulb, slot: 2);
+      await play('prize buy dice', dice);
+      final note = (await receipts()).singleWhere((n) => n.content.contains('幸运骰'));
+      final before = (await activity.load())!;
+      final plan = await store.captureReview(before, receiptAccount: account);
+      final execution = await activity.beginExecution(gameId: 'arcade', action: 'cmd');
+      const params = {'slot': 1, 'command': 'chips'};
+      const text = '💰 筹码 300\n🏆 winnings 260';
+      const outcome = McpToolOutcome(
+        content: [McpContentBlock(kind: McpContentKind.text, text: text)],
+        isError: false,
+      );
+      expect(await activity.admitRemoteDispatch(gameId: 'arcade', action: 'cmd',
+          params: params, executionId: execution, planningFence: plan.fence), isTrue);
+      final delayed = CedarToyActivityStore(db, beforeStateCommit: () async {
+        expect(await store.deleteSnapshot(note), isTrue);
+      });
+      await delayed.recordPlay(gameId: 'arcade', action: 'cmd', receiptAccount: account,
+          submittedParams: params, outcome: outcome, mode: CedarParticipationMode.solo,
+          nextActor: 'companion', shareLevel: 'quiet', invitationApproved: false,
+          executionId: execution, keepExecution: true);
+      final after = (await activity.load())!;
+      expect(after.events.last.summary, text);
+      expect(after.lastOutcome, text);
+      expect(after.receiptNotes.containsKey('1'), isFalse);
+      expect(after.receiptNotes['2']?.version, before.receiptNotes['2']?.version);
+      expect(await receipts(), hasLength(otherSlot ? 1 : 0));
+      await activity.resolveRemoteDispatch(gameId: 'arcade', executionId: execution,
+          action: 'cmd', authoritative: true, params: params, outcome: outcome);
+      expect(await activity.unresolvedWrite('arcade'), isNull);
+      expect(await activity.admitRemoteDispatch(gameId: 'arcade', action: 'cmd',
+          params: params, executionId: execution, planningFence: plan.fence), isFalse);
+      await activity.finishExecution(executionId: execution);
+    });
+  }
+
+  test('independent writes to the same receipt still conflict', () {
+    Map<String, Object?> state(String version) => {
+      'sessions': [
+        {'id': 'solo', 'game_id': 'arcade', 'receipt_notes': {'1': {'version': version}}},
+      ],
+    };
+    expect(CedarStateMerge.merge(state('base'), state('move'), state('other')), isNull);
   });
 
   test('stale deletion fails and review never rebuilds deleted notes', () async {

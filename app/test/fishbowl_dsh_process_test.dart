@@ -523,11 +523,16 @@ void main() {
           for (final batch in history) {
             expect(batch[2]['role'], 'system');
             expect(batch[2]['content'], contains('日常消费参考'));
-            expect(batch[2]['content'], contains('10鲸币以内都是小钱'));
+            expect(batch[2]['content'], contains('体验岛上各种有趣的项目，想请朋友时也可以大方些'));
+            expect(batch[2]['content'], contains('10鲸币以内都是小钱，感兴趣就去体验'));
             expect(batch[2]['content'], contains('11到30鲸币是普通开销'));
             expect(batch[2]['content'], contains('31到99鲸币看自己有多感兴趣'));
             expect(batch[2]['content'], contains('100鲸币以上再想想体验值不值'));
-            expect(batch[2]['content'], contains('超过参考不代表没钱'));
+            expect(batch[2]['content'], contains('每日参考金额和钱包余额是两回事'));
+            expect(batch[2]['content'], contains('不用刻意接近或花完参考金额'));
+            expect(batch[2]['content'], contains('遇到特别喜欢的场景也可以多拍'));
+            expect(batch[2]['content'], isNot(matches('吃好喝好|想吃就吃|鲸币可以随心花|可按兴趣超出')));
+            expect('偶尔超出也没关系'.allMatches(jsonEncode(batch)), hasLength(1));
             expect(batch[2]['content'], contains('部分日常消费可由岛服用饭票自动补差'));
             expect(batch[3]['role'], 'user');
           }

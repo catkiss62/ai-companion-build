@@ -86,7 +86,10 @@ abstract final class IslandWallet {
         (profile['coinAwaitingReceipt'] ?? 0) > 0;
     return [
       if (limit.isNotEmpty && (islandMicros(limit) ?? 0) > 0)
-        '今天日常消费参考$estimate $limit 鲸币，可按兴趣超出。'
+        '今天日常消费参考$estimate $limit 鲸币。每日参考金额和钱包余额是两回事。'
+        '每日消费参考仅供你衡量当天的开销，花多少取决于当天的兴趣和安排。'
+        '没有省钱任务，也不用刻意接近或花完参考金额。'
+        '没遇到感兴趣的事情，一分钱不花也很好，遇到特别喜欢的事情，偶尔超出也没关系。'
       else
         '今天没有日常消费参考，自主决定花费。',
       if ((islandMicros(used) ?? 0) > 0)
@@ -139,7 +142,8 @@ abstract final class IslandWallet {
       if (remaining.isNotEmpty)
         '本周单独下单剩余${remaining.join('、')}，北京时间周一零点重置。'
         '${_photoPlan(profile['photoPlan'])}'
-        '这三类仍实际付费，不必为了日常参考金额放弃。根据自己的兴趣和本周剩余天数，合理分配剩余次数。',
+        '拍照和绘画单独计次，仍需实际付费，不占日常消费参考。'
+        '每周次数有限，记得给之后几天可能遇到的新鲜事留些机会，遇到特别喜欢的场景也可以多拍。',
       if (photoGuide)
         '普通照片通常接近原本形象，适合合影留念。艺术照片重在体验不同画风。'
         '两类都看店铺预设，参考公开介绍、方子名和看过的成片，资料少时也可试试。'

@@ -54,6 +54,64 @@ void main() {
     expect(calls.last.method, 'close');
   });
 
+  testWidgets('R27 songs remain reachable with no recent songs, loading once on demand', (tester) async {
+    var requests = 0, plays = 0;
+    var valid = true;
+    final pending = Completer<IslandOnlineAlbum>();
+    final first = IslandOnlineAlbum(const [], () async => valid, loadMore: () {
+      requests++;
+      return pending.future;
+    });
+    await tester.pumpWidget(MaterialApp(home: IslandPhotosPage(load: () async => first)));
+    await tester.pumpAndSettle();
+    expect(requests, 0);
+    await tester.tap(find.text('歌曲 0'));
+    await tester.pumpAndSettle();
+    expect(find.text('当前列表中没有歌曲'), findsOneWidget);
+    await tester.tap(find.text('查看更早'));
+    await tester.tap(find.text('查看更早'));
+    await tester.pump();
+    expect(requests, 1);
+    expect(find.text('正在读取…'), findsOneWidget);
+    pending.complete(IslandOnlineAlbum(const [], () async => valid, songs: [
+      IslandOnlineSong('早些时候的海风', () async {
+        plays++;
+        return [1, 2, 3];
+      }),
+    ]));
+    await tester.pumpAndSettle();
+    expect(find.text('早些时候的海风'), findsOneWidget);
+    expect(find.text('查看更早'), findsNothing);
+    expect(plays, 0);
+    valid = false;
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pump();
+    expect(find.text('早些时候的海风'), findsNothing);
+    expect(find.textContaining('同步状态已变化'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('R27 a failed history read keeps the existing list and permits retry', (tester) async {
+    var requests = 0;
+    final first = IslandOnlineAlbum(const [], () async => true,
+      songs: [IslandOnlineSong('海风', () async => [1])],
+      loadMore: () async {
+        requests++;
+        throw StateError('offline');
+      });
+    await tester.pumpWidget(MaterialApp(home: IslandPhotosPage(load: () async => first)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('歌曲 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看更早'));
+    await tester.pumpAndSettle();
+    expect(requests, 1);
+    expect(find.text('海风'), findsOneWidget);
+    expect(find.text('查看更早'), findsOneWidget);
+    expect(find.textContaining('稍后再试'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('album grid loads previews only and requests originals on selection and swipe', (tester) async {
     final previews = <int>[], originals = <int>[];
     final image = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOorq7+DwAFVwJxpcMgLAAAAABJRU5ErkJggg==');

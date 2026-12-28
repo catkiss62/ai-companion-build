@@ -154,7 +154,10 @@ void main() {
     expect(guide, contains('本周还剩1天（含今天）'));
     expect(guide, contains('今天普通照片已用1次'));
     expect(guide, contains('1单待核实'));
-    expect(guide, contains('合理分配剩余次数'));
+    expect(guide, contains('北京时间周一零点重置'));
+    expect(guide, contains('拍照和绘画单独计次，仍需实际付费，不占日常消费参考。'));
+    expect(guide, contains('每周次数有限，记得给之后几天可能遇到的新鲜事留些机会，遇到特别喜欢的场景也可以多拍。'));
+    expect(guide, isNot(matches('每天最多|每日上限|每天限')));
     expect(guide, contains('合影留念'));
     expect(guide, contains('店铺预设'));
     expect(guide, contains('自己构思'));

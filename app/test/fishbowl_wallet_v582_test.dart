@@ -72,7 +72,8 @@ void main() {
       expect(await hint(), contains('300 鲸币'));
       await IslandCoinLedger.sync(db, 'me', f.now, {'coinRate': '0.006'});
       final text = await hint();
-      expect(text, contains('参考 250 鲸币，可按兴趣超出'));
+      expect(text, contains('参考 250 鲸币。'));
+      expect(text, contains('没有省钱任务，也不用刻意接近或花完参考金额'));
       expect(text, contains('首次上牌和购置税单独结算'));
       expect(text, isNot(contains('元')));
       expect(text, isNot(contains('估算')));
@@ -92,9 +93,17 @@ void main() {
     await f.store.configure('me', 0, islandQuotas);
     final text = await f.service.chatIdentity('岛上今天消费了多少鲸币？');
     expect(text, contains('今天没有日常消费参考，自主决定花费'));
-    expect(text, contains('10鲸币以内都是小钱'));
-    expect(text, contains('没有省钱任务，也不用刻意花完'));
+    expect(text, contains('10鲸币以内都是小钱，感兴趣就去体验'));
+    expect(text, isNot(matches('没有省钱任务|偶尔超出|每日参考金额|花完参考金额')));
     expect(text, contains('实际余额、成交与扣款以最新查询和岛服回执为准'));
+    expect(text, isNot(contains('店铺预设')));
+    await f.store.configure('me', 100, {...islandQuotas, 'photo': 7});
+    final photo = await f.service.chatIdentity('你今天在岛上想拍照吗？');
+    expect(photo, contains('体验岛上各种有趣的项目，想请朋友时也可以大方些'));
+    expect(photo, contains('普通照片7/7次'));
+    expect(photo, contains('记得给之后几天可能遇到的新鲜事留些机会'));
+    expect(photo, contains('店铺预设'));
+    expect('偶尔超出也没关系'.allMatches(photo), hasLength(1));
     expect(await f.service.chatIdentity('岛上今天去了哪里？'),
         isNot(contains('鲸币以内都是小钱')));
   });
@@ -110,7 +119,10 @@ void main() {
     };
     final text = IslandWallet.allowanceText(values);
     expect(text, contains('已确认日常花费 385 鲸币'));
-    expect(text, contains('参考 300 鲸币，可按兴趣超出'));
+    expect(text, contains('参考 300 鲸币。'));
+    expect(text, contains('每日消费参考仅供你衡量当天的开销，花多少取决于当天的兴趣和安排。'));
+    expect(text, contains('没遇到感兴趣的事情，一分钱不花也很好，遇到特别喜欢的事情，偶尔超出也没关系。'));
+    expect(text, isNot(matches('可按兴趣超出|大致维持|剩余|超出 85')));
     expect(text, contains('另有订单等岛服核实'));
     expect(text, isNot(matches('上限|已用完|余额不足|暂缓|禁止|仅限')));
     expect(

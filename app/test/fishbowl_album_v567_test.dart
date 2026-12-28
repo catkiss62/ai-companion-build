@@ -74,12 +74,14 @@ void main() {
   late List<String> files;
   late List<String> thumbs;
   late int albumReads;
+  late List<String?> albumLimits;
   late List<int> body;
   late bool stale;
   late bool rich;
   late String account;
   const channel = MethodChannel('ai_companion/system');
   const imageId = 'al_00000000000000a1';
+  const mp3 = [0x49, 0x44, 0x33, 0x03, 0, 0, 0, 0, 0, 0];
   const entry = {
     'item_id': imageId,
     'kind': 'photo',
@@ -140,6 +142,7 @@ void main() {
     files = [];
     thumbs = [];
     albumReads = 0;
+    albumLimits = [];
     body = await _photoBytes();
     stale = false;
     rich = false;
@@ -151,11 +154,20 @@ void main() {
       client: IslandClient(
         open: () => MockClient((req) async {
           final action = req.url.pathSegments.last;
-          if (action == 'album') albumReads++;
+          if (action == 'album') {
+            albumReads++;
+            albumLimits.add(req.url.queryParameters['limit']);
+          }
           if (action == 'file' || action == 'thumb') {
             (action == 'file' ? files : thumbs).add(req.url.pathSegments[3]);
             expect(req.url.host, 'fishbowltown.com');
             expect(req.headers.containsKey('Authorization'), isFalse);
+            if (req.headers['accept'] == 'audio/mpeg') {
+              expect(action, 'file');
+              expect(req.followRedirects, isFalse);
+              return http.Response.bytes(mp3, 200,
+                  headers: {'content-type': 'audio/mpeg'});
+            }
             return http.Response.bytes(
               body,
               200,
@@ -319,6 +331,137 @@ void main() {
     expect(await album.current(), isFalse);
     await expectLater(album.photos.first.original(), throwsA(isA<IslandError>()));
     expect(files, [imageId]);
+  });
+
+  group('R27 manual island history', () {
+    String id(int n) => 'al_${n.toRadixString(16).padLeft(16, '0')}';
+    Map song(int n) => {
+      'item_id': id(n),
+      'kind': 'song',
+      'state': 'done',
+      'what': '曲目$n',
+      'url': '/town/api/album/${id(n)}/file',
+    };
+    List<Map> photos(int count) => [
+      for (var i = 1; i <= count; i++) {...entry, 'item_id': id(i)},
+    ];
+
+    test('one wider mixed list on demand, no files until playback', () async {
+      items = [song(90)];
+      await service.queueIslandPhoto('n', '最近');
+      expect(service.albumSongs('n').single.title, '曲目90');
+      expect(albumLimits, [null]);
+      items = photos(30);
+      final first = await service.browseIslandAlbum('n');
+      expect(albumLimits, [null, '30']);
+      expect(first.photos, hasLength(30));
+      expect(first.songs, isEmpty);
+      expect(first.loadMore, isNotNull);
+      items = [
+        ...photos(31),
+        song(32),
+        song(32),
+        {...song(33), 'private': true},
+        {...song(34), 'fish_id': 'other'},
+        {...song(35), 'state': 'finding'},
+        {...song(36), 'url': 'https://external.invalid/song'},
+        {...song(37), 'nsfw': true},
+        {...entry, 'item_id': id(38), 'private': true},
+        {...entry, 'item_id': id(39), 'fish_id': 'other'},
+      ];
+      final more = await first.loadMore!();
+      expect(albumLimits, [null, '30', '60']);
+      expect(more.photos, hasLength(31));
+      expect(more.songs.single.title, '曲目32');
+      expect(more.loadMore, isNull);
+      expect(thumbs, isEmpty);
+      expect(files, isEmpty);
+      expect(await more.songs.single.load(), orderedEquals(mp3));
+      expect(files, [id(32)]);
+      expect(service.albumSongs('n').single.title, '曲目90');
+      expect(await local.query('island_album_inbox'), isEmpty);
+      expect(await app.companionAlbumItems(), isEmpty);
+      expect(await app.allMediaBlobs(), isEmpty);
+    });
+
+    test('stop if the server clamps a wider request at 30', () async {
+      items = [...photos(29), song(30)];
+      final first = await service.browseIslandAlbum('n');
+      final second = await first.loadMore!();
+      expect(albumLimits, ['30', '60']);
+      expect(second.photos, hasLength(29));
+      expect(second.songs.single.title, '曲目30');
+      expect(second.loadMore, isNull);
+      expect(files, isEmpty);
+      expect(thumbs, isEmpty);
+    });
+
+    test('stop on duplicate rows and drop items no longer public', () async {
+      items = [...photos(29), song(30)];
+      final first = await service.browseIslandAlbum('n');
+      items = [
+        ...photos(28),
+        {...entry, 'item_id': id(29), 'private': true},
+        {...song(30), 'private': true},
+        ...photos(28),
+        ...photos(2),
+      ];
+      final second = await first.loadMore!();
+      expect(second.photos, hasLength(28));
+      await expectLater(first.photos.last.original(), throwsA(isA<IslandError>()));
+      await expectLater(first.songs.single.load(), throwsA(isA<IslandError>()));
+      expect(files, isEmpty);
+      expect(second.songs, isEmpty);
+      expect(second.loadMore, isNull);
+      expect(second.atLimit, isFalse);
+      expect(thumbs, isEmpty);
+      expect(files, isEmpty);
+    });
+
+    test('even an oversized response stays bounded at each manual step', () async {
+      items = photos(201);
+      var album = await service.browseIslandAlbum('n');
+      expect(album.photos, hasLength(30));
+      for (final size in [60, 100, 200]) {
+        expect(album.atLimit, isFalse);
+        album = await album.loadMore!();
+        expect(album.photos, hasLength(size));
+      }
+      expect(albumLimits, ['30', '60', '100', '200']);
+      expect(album.atLimit, isTrue);
+      expect(album.loadMore, isNull);
+      expect(files, isEmpty);
+      expect(thumbs, isEmpty);
+    });
+
+    for (final wrongAccount in [false, true]) {
+      test('reject ${wrongAccount ? 'foreign' : 'stale'} expanded metadata', () async {
+        items = photos(30);
+        final first = await service.browseIslandAlbum('n');
+        items = [...items, song(31)];
+        if (wrongAccount) {
+          account = 'f2';
+        } else {
+          stale = true;
+        }
+        await expectLater(first.loadMore!(), throwsA(isA<IslandError>()));
+        expect(first.songs, isEmpty);
+        expect(service.albumSongs('n'), isEmpty);
+        expect(files, isEmpty);
+      });
+    }
+
+    test('a new sync epoch retires both playback and expansion', () async {
+      items = [...photos(29), song(30)];
+      final first = await service.browseIslandAlbum('n');
+      await service.store.setEnabled('f1', false);
+      await service.store.setEnabled('f1', true);
+      expect(await first.current(), isFalse);
+      await expectLater(first.songs.single.load(), throwsA(isA<IslandError>()));
+      await expectLater(first.loadMore!(), throwsA(isA<IslandError>()));
+      expect(albumLimits, ['30']);
+      expect(files, isEmpty);
+    });
   });
 
   test('R12.6 rejects stale or wrong account lists and broken images', () async {

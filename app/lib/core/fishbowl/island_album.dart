@@ -134,10 +134,21 @@ final class IslandOnlinePhoto {
   Future<Uint8List> original() => _load(false);
 }
 
+final class IslandOnlineSong {
+  const IslandOnlineSong(this.title, this.load);
+  final String title;
+  final Future<List<int>> Function() load;
+}
+
 final class IslandOnlineAlbum {
-  const IslandOnlineAlbum(this.photos, this.current);
+  const IslandOnlineAlbum(this.photos, this.current, {
+    this.songs = const [], this.loadMore, this.atLimit = false,
+  });
   final List<IslandOnlinePhoto> photos;
+  final List<IslandOnlineSong> songs;
   final Future<bool> Function() current;
+  final Future<IslandOnlineAlbum> Function()? loadMore;
+  final bool atLimit;
 }
 
 // Only use the selected authenticated item and an exact completed order.
@@ -246,35 +257,79 @@ extension IslandAlbum on IslandService {
       if (!await current()) throw const IslandError('岛上账号或同步状态已变化。');
     }
 
-    final response = await _readIslandAlbum(fish, b['token'] as String, index: false);
-    await check();
-    final seen = <String>{};
-    final items = _islandImages(response, fish)
-        .where((m) => seen.add(m['item_id'] as String))
-        .toList();
-    // Keep server order for undated items and ties.
-    int time(Map m) => islandEpoch(m['ts'] ?? m['created_at']) ?? 0;
-    final order = List<int>.generate(items.length, (i) => i)
-      ..sort((a, b) {
-        final byTime = time(items[b]).compareTo(time(items[a]));
-        return byTime == 0 ? a.compareTo(b) : byTime;
-      });
-    final photos = <IslandOnlinePhoto>[];
-    for (final index in order) {
-      final item = items[index];
-      final id = item['item_id'] as String;
-      photos.add(IslandOnlinePhoto(
-        IslandPhotoLibrary.caption(item), item['kind'] == 'paint',
-        (thumb) async {
-          await check();
-          final bytes = await _readIslandFile(fish, id, thumb: thumb);
-          await check();
-          IslandPhotoLibrary.mime(bytes);
-          return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
-        },
-      ));
+    // A newer verified window may withdraw media. Recheck references that
+    // were already handed to a tile, including after an in-flight transfer.
+    var visible = <String, String>{};
+    Future<void> authorized(String id, String kind) async {
+      await check();
+      if (visible[id] != kind) throw const IslandError('相册记录已变化，请重新选择。');
     }
-    return IslandOnlineAlbum(List.unmodifiable(photos), current);
+
+    Future<Uint8List> picture(String id, bool thumb) async {
+      await authorized(id, 'image');
+      final bytes = await _readIslandFile(fish, id, thumb: thumb);
+      await authorized(id, 'image');
+      IslandPhotoLibrary.mime(bytes);
+      return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+    }
+
+    Future<IslandOnlineAlbum> window(
+      int step, Map<String, IslandOnlinePhoto> previous, Set<String> priorIds,
+    ) async {
+      await check();
+      final binding = await _require(nonce, enabled: true);
+      if (binding['id'] != fish) throw const IslandError('岛上账号已变化。');
+      final limit = IslandClient.albumWindows[step];
+      final response = await _readIslandAlbum(fish, binding['token'] as String,
+          index: false, window: limit);
+      await check();
+      // Re-authorize every entry from the newer list. Don't union with old
+      // entries: a private or removed item must disappear on the next read.
+      final raw = response['items'];
+      final page = <String, dynamic>{
+        ...response, if (raw is List) 'items': raw.take(limit).toList(),
+      };
+      final ids = <String>{};
+      final items = _islandImages(page, fish)
+          .where((m) => ids.add(m['item_id'] as String)).toList();
+      int time(Map m) => islandEpoch(m['ts'] ?? m['created_at']) ?? 0;
+      final order = List<int>.generate(items.length, (i) => i)
+        ..sort((a, b) {
+          final byTime = time(items[b]).compareTo(time(items[a]));
+          return byTime == 0 ? a.compareTo(b) : byTime;
+        });
+      final photos = <String, IslandOnlinePhoto>{};
+      for (final index in order) {
+        final item = items[index];
+        final id = item['item_id'] as String;
+        final caption = IslandPhotoLibrary.caption(item);
+        final painting = item['kind'] == 'paint';
+        final old = previous[id];
+        photos[id] = old != null && old.caption == caption && old.painting == painting
+            ? old : IslandOnlinePhoto(caption, painting, (thumb) => picture(id, thumb));
+      }
+      final songs = <IslandOnlineSong>[];
+      final scopes = {for (final id in photos.keys) id: 'image'};
+      for (final song in _albumSongs(page, fish)) {
+        if (!ids.add(song._id)) continue;
+        scopes[song._id] = 'song';
+        songs.add(IslandOnlineSong(song.title, () async {
+          Future<void> allowed() => authorized(song._id, 'song');
+          await allowed();
+          return _readAlbumAudio(fish, song._id, allowed);
+        }));
+      }
+      visible = scopes;
+      // Count the mixed list, not just the visible photo/song subset.
+      final full = raw is List && raw.length >= limit;
+      final grew = step == 0 || ids.difference(priorIds).isNotEmpty;
+      final last = step == IslandClient.albumWindows.length - 1;
+      return IslandOnlineAlbum(List.unmodifiable(photos.values), current,
+          songs: List.unmodifiable(songs), atLimit: full && grew && last,
+          loadMore: full && grew && !last ? () => window(step + 1, photos, ids) : null);
+    }
+
+    return window(0, const {}, const {});
   }
 
   List<IslandAlbumSong> albumSongs(String nonce) {
@@ -288,13 +343,20 @@ extension IslandAlbum on IslandService {
     if (!albumSongs(nonce).any((it) => it._id == song._id)) {
       throw const IslandError('请刷新相册后再选择歌曲。');
     }
-    await _readReady(fish, _albumReadLimit);
-    try {
-      final bytes = await client.albumSongFile(song._id);
+    return _readAlbumAudio(fish, song._id, () async {
       if (!await activeBinding(nonce) ||
           !albumSongs(nonce).any((it) => it._id == song._id)) {
         throw const IslandError('绑定或相册已变化，已停止加载。');
       }
+    });
+  }
+
+  Future<List<int>> _readAlbumAudio(
+      String fish, String id, Future<void> Function() check) async {
+    await _readReady(fish, _albumReadLimit);
+    try {
+      final bytes = await client.albumSongFile(id);
+      await check();
       return bytes;
     } on IslandError catch (e) {
       await _readFailure(fish, _albumReadLimit, e);
@@ -306,12 +368,15 @@ extension IslandAlbum on IslandService {
     String fish,
     String token, {
     bool index = true,
+    int? window,
   }) async {
     await _readReady(fish, _albumReadLimit);
     try {
       final b = await _binding();
-      final result = await client.read(IslandRead.album, token);
-      if (index &&
+      final result = window == null
+          ? await client.read(IslandRead.album, token)
+          : await client.readAlbumWindow(token, window);
+      if (index && window == null &&
           b != null &&
           b['id'] == fish &&
           b['token'] == token &&

@@ -10,6 +10,7 @@ import '../../core/fishbowl/island_client.dart';
 import '../../core/fishbowl/island_photo_library.dart';
 import '../../core/fishbowl/island_service.dart';
 import '../../core/platform/android_bridge.dart';
+import 'island_songs.dart';
 
 /// Called only by an explicit save. The existing Android gallery bridge
 /// needs a path, so keep a private staging file only until it returns.
@@ -49,6 +50,10 @@ class _IslandPhotosPageState extends State<IslandPhotosPage> with WidgetsBinding
   String? _error;
   Timer? _watch;
   bool _checking = false;
+  bool _expanding = false;
+  bool _songs = false;
+  bool _expanded = false;
+  Key _gridKey = UniqueKey();
   int? _index;
   PageController? _pages;
   bool _zoomed = false;
@@ -65,6 +70,8 @@ class _IslandPhotosPageState extends State<IslandPhotosPage> with WidgetsBinding
     _watch?.cancel();
     setState(() {
       _album = null;
+      _expanded = false;
+      _gridKey = UniqueKey();
       _error = null;
     });
     try {
@@ -74,6 +81,35 @@ class _IslandPhotosPageState extends State<IslandPhotosPage> with WidgetsBinding
       _watch = Timer.periodic(const Duration(seconds: 5), (_) => _check());
     } catch (e) {
       if (mounted) setState(() => _error = e is IslandError ? e.message : '暂时无法打开岛上相册');
+    }
+  }
+
+  Future<void> _more() async {
+    final shown = _album;
+    final fetch = shown?.loadMore;
+    if (_expanding || fetch == null || shown == null) return;
+    setState(() => _expanding = true);
+    try {
+      final next = await fetch();
+      if (!mounted || _album != shown) return;
+      if (!await next.current()) {
+        if (mounted && _album == shown) _invalidate();
+        return;
+      }
+      if (!mounted || _album != shown) return;
+      setState(() {
+        _album = next;
+        _expanded = true;
+      });
+    } catch (e) {
+      if (!mounted || _album != shown) return;
+      await _check();
+      if (!mounted || _album != shown) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(e is IslandError ? e.message : '暂时无法读取更早的记录，请稍后再试。'),
+      ));
+    } finally {
+      if (mounted) setState(() => _expanding = false);
     }
   }
 
@@ -94,6 +130,10 @@ class _IslandPhotosPageState extends State<IslandPhotosPage> with WidgetsBinding
       _checking = false;
     }
     if (!mounted || album != _album) return;
+    _invalidate();
+  }
+
+  void _invalidate() {
     _watch?.cancel();
     _closeViewer();
     setState(() {
@@ -119,6 +159,61 @@ class _IslandPhotosPageState extends State<IslandPhotosPage> with WidgetsBinding
     super.dispose();
   }
 
+  Widget _songList(IslandOnlineAlbum album) {
+    if (album.songs.isEmpty) return const Center(child: Text('当前列表中没有歌曲'));
+    return ListView.builder(
+      itemCount: album.songs.length,
+      itemBuilder: (context, index) {
+        final song = album.songs[index];
+        return ListTile(
+          leading: const Icon(Icons.music_note_outlined),
+          title: Text(song.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+          trailing: const Icon(Icons.play_circle_outline),
+          onTap: _expanding ? null : () => showDialog<void>(
+            context: context,
+            builder: (_) => IslandSongPlayer(
+              title: song.title, load: song.load, current: album.current,
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _tabs(IslandOnlineAlbum album) {
+    final canExpand = album.loadMore != null;
+    final hint = album.atLimit
+        ? '本次最多查看最近 ${IslandClient.albumWindows.last} 条媒体记录'
+        : !canExpand && _expanded
+            ? '已显示岛服本次返回的可见记录'
+            : _songs ? '点播时加载音频' : '点开查看原图';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SegmentedButton<bool>(
+          showSelectedIcon: false,
+          segments: [
+            ButtonSegment(value: false, label: Text('照片 ${album.photos.length}')),
+            ButtonSegment(value: true, label: Text('歌曲 ${album.songs.length}')),
+          ],
+          selected: {_songs},
+          onSelectionChanged: (values) => setState(() => _songs = values.single),
+        ),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Row(children: [
+            Expanded(child: Text(hint, style: Theme.of(context).textTheme.bodySmall)),
+            if (canExpand)
+              TextButton(
+                onPressed: _expanding ? null : _more,
+                child: Text(_expanding ? '正在读取…' : '查看更早'),
+              ),
+          ]),
+        ),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final album = _album;
@@ -135,64 +230,62 @@ class _IslandPhotosPageState extends State<IslandPhotosPage> with WidgetsBinding
           title: Text(viewing ? '${index + 1} / ${album.photos.length}' : '岛上相册'),
           actions: [
             if (!viewing && (album != null || _error != null))
-              IconButton(tooltip: '刷新相册', onPressed: _load, icon: const Icon(Icons.refresh)),
+              IconButton(tooltip: '刷新相册', onPressed: _expanding ? null : _load, icon: const Icon(Icons.refresh)),
           ],
         ),
         body: SafeArea(
           child: Stack(fit: StackFit.expand, children: [
-            if (album == null || album.photos.isEmpty)
+            if (album == null)
               Center(child: Padding(
                 padding: const EdgeInsets.all(24),
-                child: _error != null
-                    ? Text(_error!)
-                    : album == null
-                        ? const CircularProgressIndicator()
-                        : const Text('岛上最近还没有可看的照片或绘画'),
+                child: _error != null ? Text(_error!) : const CircularProgressIndicator(),
               ))
             else
               Offstage(
                 offstage: viewing,
                 child: Column(children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 14),
-                    child: Text('最近 ${album.photos.length} 张 · 在线浏览，点开查看原图',
-                        style: Theme.of(context).textTheme.bodySmall),
-                  ),
-                  Expanded(child: GridView.builder(
-                    key: ObjectKey(album),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    cacheExtent: 0,
-                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 3, crossAxisSpacing: 6, mainAxisSpacing: 6,
-                    ),
-                    itemCount: album.photos.length,
-                    itemBuilder: (context, i) {
-                      final photo = album.photos[i];
-                      return Semantics(
-                        button: true, label: photo.caption,
-                        child: GestureDetector(
-                          onTap: () => setState(() {
-                            _pages = PageController(initialPage: i);
-                            _index = i;
-                          }),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(12),
-                            child: ColoredBox(
-                              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                              child: Stack(fit: StackFit.expand, children: [
-                                _Picture(album: album, photo: photo, queue: _queue),
-                                if (photo.painting)
-                                  const Positioned(right: 6, bottom: 6, child: Icon(
-                                    Icons.palette_outlined, size: 18, color: Colors.white,
-                                    shadows: [Shadow(blurRadius: 4)],
-                                  )),
-                              ]),
+                  _tabs(album),
+                  if (_songs)
+                    Expanded(child: _songList(album))
+                  else if (album.photos.isEmpty)
+                    const Expanded(child: Center(child: Text('当前列表中没有照片或绘画')))
+                  else
+                    Expanded(child: GridView.builder(
+                      key: _gridKey,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      cacheExtent: 0,
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 3, crossAxisSpacing: 6, mainAxisSpacing: 6,
+                      ),
+                      itemCount: album.photos.length,
+                      itemBuilder: (context, i) {
+                        final photo = album.photos[i];
+                        return Semantics(
+                          key: ObjectKey(photo),
+                          button: true, label: photo.caption,
+                          child: GestureDetector(
+                            onTap: _expanding ? null : () => setState(() {
+                              _pages = PageController(initialPage: i);
+                              _index = i;
+                            }),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: ColoredBox(
+                                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                child: Stack(fit: StackFit.expand, children: [
+                                  _Picture(album: album, photo: photo, queue: _queue),
+                                  if (photo.painting)
+                                    const Positioned(right: 6, bottom: 6, child: Icon(
+                                      Icons.palette_outlined, size: 18, color: Colors.white,
+                                      shadows: [Shadow(blurRadius: 4)],
+                                    )),
+                                ]),
+                              ),
                             ),
                           ),
-                        ),
-                      );
-                    },
-                  )),
+                        );
+                      },
+                    )),
                 ]),
               ),
             if (viewing)
