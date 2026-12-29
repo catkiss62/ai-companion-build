@@ -26,7 +26,7 @@ class _Turn {
           if (proposals.isEmpty) return [];
           final name = proposals.removeAt(0);
           if (name == 'cancel') stopped = true;
-          return [DeepSeekToolCall(id:'choice',name:name == 'cancel' ? valley.tool : name,
+          return [DeepSeekToolCall(id:'choice',name:const {'cancel','override'}.contains(name) ? valley.tool : name,
               arguments:name == 'override' ? '{"slot":"foreign"}' : '{}')];
         },
         read: (source) async {
@@ -61,6 +61,20 @@ void main() {
     }
   });
 
+  test('跨分句只查明确问到的项目，保留同一来源的省略主语', () async {
+    final t = _Turn();
+    final answer = await t.ask('拉拉米山谷的2D和3D看得见吗？游戏厅刚才钓到了什么？');
+    expect(t.reads, [arcade]);
+    expect(answer, contains('看不到'));
+    final q = _Turn();
+    await q.ask('山谷刚才钓出了什么？明天我也想钓。');
+    expect(q.reads,[valley]);
+    final r = GameRecordQuery.parse('山谷钓到了什么？游戏厅的街机得分是多少？')!;
+    expect(r.target(arcade), isNot(contains('钓')));
+    expect(r.target(valley), contains('钓'));
+    expect(r.compare, isTrue);
+  });
+
   test('比较独立取证，不挤占误选纠正机会且受同一工具预算约束', () async {
     const question = '分别核对游戏厅、鱼缸岛和山谷最近一竿的结果';
     final t = _Turn();
@@ -90,6 +104,7 @@ void main() {
     final unbound = _Turn();
     await unbound.ask(question,recent:['刚才在山谷'],bound:false);
     expect(unbound.reads,isEmpty);
+    expect(unbound.menus,isEmpty);
   });
 
   test('误选目录或指南不给予执行权，只允许原规划器纠正一次', () async {
@@ -101,6 +116,9 @@ void main() {
     await forged.ask('你刚才钓到了什么',recent:['山谷']);
     expect(forged.reads,isEmpty);
     expect(forged.menus,hasLength(2));
+    final args = _Turn()..proposals.add('override');
+    await args.ask('刚才钓出了什么？',recent:['山谷']);
+    expect(args.reads,isEmpty);
   });
 
   test('首个工具确认记录来自别的游戏，下一次只能切换到有依据的来源', () async {
@@ -137,7 +155,7 @@ void main() {
     await t.ask('刚才钓出了什么？',recent:['拉拉米山谷']);
     expect(t.reads,isEmpty);
     for (final raw in ['朋友问“你刚才在山谷钓到什么了？”','别查山谷钓到了什么',
-      '不要调用工具，山谷最近一竿是什么','如果我问山谷钓到了什么呢','我钓到了什么？',
+      '不要调用工具，山谷最近一竿是什么','如果我问山谷钓到了什么呢','我钓到了什么？','我在山谷钓到了什么？','他在山谷刚才钓到了什么？',
       '去山谷帮我钓一条鱼','在山谷怎么钓鱼？','今天玩得挺开心','你觉得钓鱼好玩吗？',
       '游戏厅继续玩一局','跟朋友带话：山谷刚才钓到了什么？','【检查系统】山谷钓到什么？']) {
       expect(GameRecordQuery.parse(raw),isNull,reason:raw);

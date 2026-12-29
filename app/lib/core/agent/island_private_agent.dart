@@ -14,6 +14,7 @@ import 'dsh_owner.dart';
 import 'island_photo_question.dart';
 import 'island_look_request.dart';
 import 'fishbowl_tools.dart';
+import 'game_record_query.dart';
 import 'read_instruction.dart';
 
 typedef IslandPlanningPass =
@@ -297,7 +298,9 @@ class IslandPrivateAgent {
   Future<String?> readGameRecord({required IslandExecution execute}) async {
     final instruction = ReadInstruction(user);
     if (allowWrites || _nonce != null || messageId.trim().isEmpty ||
-        instruction.text.isEmpty || instruction.noTools || await cancelled()) {
+        instruction.text.isEmpty || instruction.noTools ||
+        GameRecordQuery.parse(user)?.allows(GameSource.island) != true ||
+        await cancelled()) {
       return null;
     }
     Map<String, dynamic>? profile;

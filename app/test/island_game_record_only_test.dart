@@ -82,6 +82,8 @@ void main() {
       _RecordAgent(service, stopped: true),
       _RecordAgent(service, id: ''),
       _RecordAgent(service, text: '不要调用工具'),
+      _RecordAgent(service, text: '别查鱼缸岛，看看山谷钓出了什么？'),
+      _RecordAgent(service, text: '游戏厅刚才钓出了什么？'),
       _RecordAgent(service, text: '「帮我查一下鱼缸岛战绩」'),
     ]) {
       expect(await session.readGameRecord(execute: _invoke), isNull);

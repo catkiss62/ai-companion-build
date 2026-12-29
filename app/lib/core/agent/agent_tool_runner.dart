@@ -451,6 +451,7 @@ class AgentToolRunner {
         promptData: '当前会话或游戏厅设置未允许本次读取，不能据此推断结果。');
       if (origin != AgentToolOrigin.userTurn || userMessageId.isEmpty ||
           call.reasonTag != 'arcade_record' || call.arguments.isNotEmpty ||
+          call.validationError.isNotEmpty ||
           db.isSimulation) return blocked;
       final request = GameRecordQuery.parse(latestUserText);
       if (request == null || !request.allows(GameSource.arcade)) return blocked;
@@ -468,10 +469,11 @@ class AgentToolRunner {
         return blocked;
       }
       cancellationToken?.throwIfCancelled();
-      return ArcadeRecordRead.read(snapshot, request.text);
+      return ArcadeRecordRead.read(snapshot, request.target(GameSource.arcade));
     }
     if (call.toolId == ValleyFishingTool.id) {
-      if (origin != AgentToolOrigin.userTurn || call.reasonTag != 'valley_fishing' ||
+      if (origin != AgentToolOrigin.userTurn || db.isSimulation ||
+          call.reasonTag != 'valley_fishing' ||
           call.arguments.isNotEmpty || userMessageId.isEmpty || call.validationError.isNotEmpty) {
         return const AgentToolResult(toolId: ValleyFishingTool.id, status: AgentToolStatus.blocked,
             displayText: '未读取山谷', promptData: '本次请求没有有效的普通聊天授权。');
