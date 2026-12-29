@@ -56,11 +56,11 @@ class WorkHistoryLookup {
     final text = _scope(raw);
     if (text.isEmpty) return false;
     // A bare "原文" may refer back. "视频的原文" already has another subject.
-    return RegExp(r'^(?:好[的吧]?|请|那|你|帮我|给我|再|，|\s)*'
+    return RegExp(r'^(?:好[的吧]?|请|那|你|帮我|给我|再|，|\s)*(?:把|将)?'
         r'(?:接着读|继续读|往下读|续读|看看|查看|看|读|念|打开|给我)?(?:一下)?'
         r'(?:这份|那份|这个|上面|刚才的?|它)?(?:报告|文件|作品|内容)?(?:里[面头]?)?的?'
         r'(?:原文|全文|正文|第?\s*[0-9零一二两三四五六七八九十百千万]+\s*段(?:的?原文)?|写了什么|说了什么|一下|下去)?'
-        r'[了吧呢啊呀。！？!?\s]*$').hasMatch(text) &&
+        r'(?:(?:读|念)(?:一下|出来)?(?:给我听?)?)?[了吧呢啊呀。！？!?\s]*$').hasMatch(text) &&
         (_continue.hasMatch(text) || RegExp(r'原文|全文|正文|段|写了什么|说了什么').hasMatch(text));
   }
 

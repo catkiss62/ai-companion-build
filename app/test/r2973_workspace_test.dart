@@ -116,6 +116,17 @@ void main() {
     expect(data['text'], '第二段正文');
   });
 
+  test('R29.7.3 把字句仅从相邻已读文件定位段落', () async {
+    await report.writeAsString('$_head$_tail\n\n第二段正文');
+    await firstTurn();
+    final turn = message(2, '把第二段读给我');
+    await db.insertMessage(turn);
+    expect(await WorkHistoryLookup.canFollowUp(db,turn.content,turn.id),isTrue);
+    final data = _payload(await WorkHistoryLookup.run(db,turn.content,turn.id,const {}));
+    expect(data['file'], _name);
+    expect(data['text'], '第二段正文');
+  });
+
   for (final text in ['不要继续读', '查一下昨天 QQ 群聊天的原文', '读一下这个视频的原文', '看看微信里的原文']) {
     test('R29.7.3 拒绝用上轮文件或模型参数替代本轮授权 · $text', () async {
       await firstTurn();

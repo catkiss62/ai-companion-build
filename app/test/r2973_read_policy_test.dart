@@ -48,6 +48,8 @@ void main() {
     for (final (raw,anchor,available) in const [
       ('请读工作区的报告-例子.md',false,true),
       ('继续读',true,true),('读第二段',true,true),('读第二段',false,false),
+      ('把第二段读给我',true,true),('把第二段读给我',false,false),
+      ('把视频的第二段读给我',true,false),
       ('继续读',false,false),('不用继续读',true,false),('视频原文',true,false),
       ('不用工具，读工作区的报告-例子.md',true,false),('普通闲聊',false,false),
     ]) {
