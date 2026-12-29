@@ -58,6 +58,8 @@ import '../phone/simulated_phone_reader.dart';
 import '../history/room_history_reader.dart';
 import 'work_history_lookup.dart';
 import 'valley_fishing_tool.dart';
+import 'game_record_query.dart';
+import 'arcade_record_read.dart';
 import '../history/conversation_history_reader.dart';
 import '../memory/spoken_scope.dart';
 import '../perception/current_device_context_refresher.dart';
@@ -442,6 +444,31 @@ class AgentToolRunner {
     }
     if (call.toolId == AgentToolRegistry.rulesRead.id) {
       return _readRules(call.arguments['scope'] ?? '');
+    }
+    if (call.toolId == ArcadeRecordRead.id) {
+      const blocked = AgentToolResult(toolId: ArcadeRecordRead.id,
+        status: AgentToolStatus.blocked, displayText: '未读取游戏厅记录',
+        promptData: '当前会话或游戏厅设置未允许本次读取，不能据此推断结果。');
+      if (origin != AgentToolOrigin.userTurn || userMessageId.isEmpty ||
+          call.reasonTag != 'arcade_record' || call.arguments.isNotEmpty ||
+          db.isSimulation) return blocked;
+      final request = GameRecordQuery.parse(latestUserText);
+      if (request == null || !request.allows(GameSource.arcade)) return blocked;
+      Future<bool> current() async {
+        cancellationToken?.throwIfCancelled();
+        final message = await db.messageById(userMessageId);
+        return message != null && message.role == 'user' && message.content == latestUserText &&
+            (await db.getSetting('cedar_toy_enabled')) != '0';
+      }
+      if (!await current()) return blocked;
+      final token = (await secureConfig.readCedarToyToken())?.trim() ?? '';
+      if (token.isEmpty) return blocked;
+      final snapshot = await CedarToyActivityStore.readStateInTransaction(await db.database);
+      if (!await current() || token != (await secureConfig.readCedarToyToken())?.trim()) {
+        return blocked;
+      }
+      cancellationToken?.throwIfCancelled();
+      return ArcadeRecordRead.read(snapshot, request.text);
     }
     if (call.toolId == ValleyFishingTool.id) {
       if (origin != AgentToolOrigin.userTurn || call.reasonTag != 'valley_fishing' ||

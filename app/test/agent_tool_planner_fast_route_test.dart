@@ -6,6 +6,21 @@ import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('R29.6 private results do not leak into the generic Agent menu', () {
+    const ids = {'arcade.recent_results','valley.latest_fishing','fishbowl.dsh.app_island_record'};
+    final tools = AgentToolPlanner.nativeToolDefinitionsFor('看看山谷最近一竿的结果',
+        semanticToolIds: ids, semanticReadAuthoritative: true);
+    final names = tools.map((t) => (t['function'] as Map)['name']).toSet();
+    for (final id in ids) {
+      final name = AgentToolPlanner.nativeNameForToolId(id);
+      expect(name,isNotEmpty);
+      expect(names, isNot(contains(name)));
+      final forged = DeepSeekToolCall(id:'x',name:name,arguments:'{}');
+      expect(AgentToolPlanner.fromNativeToolCalls([forged],
+          latestUserText:'看看山谷最近一竿的结果').isEmpty,isTrue);
+    }
+  });
+
   test('ordinary companionship turns have no local tool command', () {
     expect(AgentToolPlanner.routeLocally('今天有点累，抱抱我'), isNull);
     expect(AgentToolPlanner.routeLocally('随便和我聊点什么'), isNull);

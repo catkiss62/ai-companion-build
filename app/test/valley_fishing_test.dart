@@ -43,6 +43,29 @@ Matcher failure(String code) => throwsA(isA<FishingFailure>()
     .having((e) => e.code, 'code', code));
 
 void main() {
+  test('R29.6 agent and executor agree on a compound request', () async {
+    final d = Device();
+    await d.bind();
+    const compound = '拉拉米山谷开始了，看看2D、3D场景和自己的形象，顺便看看你刚才钓鱼钓出了什么';
+    for (final raw in [compound, '别查游戏厅，只查山谷刚才钓出了什么？',
+        '山谷刚才钓出了什么', '山谷上一竿有鱼？', '拉拉米山谷的鱼获如何']) {
+      final plan = await AgentToolPlanner.valleyForTurn(raw, d.link);
+      expect(plan?.calls.single.toolId, ValleyFishingTool.id, reason: raw);
+      final result = await ValleyFishingTool.run(d.link, raw, () async => true);
+      expect(result.promptData, contains('鲫鱼'), reason: raw);
+    }
+    const mixed = '对比拉拉米山谷和游戏厅最近一竿的结果';
+    expect(await AgentToolPlanner.valleyForTurn(mixed, d.link), isNull);
+    expect(await AgentToolPlanner.valleyForTurn(mixed, d.link, selected:true), isNotNull);
+    final before = d.reads;
+    for (final raw in ['别查山谷，看看游戏厅钓到了什么','看看山谷的3D形象',
+        '「山谷钓到了什么」是台词','你在山谷钓鱼好玩吗？']) {
+      expect(await AgentToolPlanner.valleyForTurn(raw, d.link, selected:true),isNull);
+      expect((await ValleyFishingTool.run(d.link,raw,() async => true)).status, AgentToolStatus.blocked);
+    }
+    expect(d.reads, before);
+  });
+
   test('ordinary chat has a dedicated read, with no generic permission or silent binding', () async {
     final d = Device();
     Future<AgentToolPlan?> plan(String text) => AgentToolPlanner.valleyForTurn(text, d.link);

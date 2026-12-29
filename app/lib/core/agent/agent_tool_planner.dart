@@ -14,6 +14,7 @@ import 'agent_task_loop.dart';
 import 'agent_tool.dart';
 import 'work_history_lookup.dart';
 import 'valley_fishing_tool.dart';
+import 'game_record_query.dart';
 import '../valley/valley_fishing.dart';
 import 'agent_tool_registry.dart';
 
@@ -30,9 +31,11 @@ class AgentToolPlanner {
   // This device read has no model-supplied arguments. A generic question
   // belongs to the valley only after the user explicitly linked a resident.
   static Future<AgentToolPlan?> valleyForTurn(
-      String text, ValleyFishingLink link) async {
-    if (!ValleyFishingTool.request(text)) return null;
-    if (!ValleyFishingTool.named(text) && !await link.linked()) return null;
+      String text, ValleyFishingLink link, {bool selected = false}) async {
+    final request = GameRecordQuery.parse(text);
+    if (request == null || !request.allows(GameSource.valley)) return null;
+    if (!selected && request.named.length > 1) return null;
+    if (request.named.isEmpty && !await link.linked()) return null;
     return ValleyFishingTool.plan;
   }
 
@@ -384,6 +387,7 @@ class AgentToolPlanner {
     toolIds.removeWhere(FishbowlTools.owns);
     // Only the dedicated current-user route can issue this read.
     toolIds.remove(ValleyFishingTool.id);
+    toolIds.remove(AgentToolRegistry.arcadeRecent.id);
     toolIds.removeWhere(ReadInstruction(text).blocks);
     if (text.trimLeft().startsWith(InspectionSections.command)) {
       toolIds.remove(AgentToolRegistry.systemSelfRead.id);
@@ -893,6 +897,7 @@ class AgentToolPlanner {
     'rules.read': 'rules_read',
     'memory.search': 'memory_search',
     'valley.latest_fishing': 'valley_latest_fishing',
+    'arcade.recent_results': 'arcade_recent_results',
     'workspace.lookup':'workspace_lookup',
     'qq_history.search':'qq_history_search',
     'qq_history.read':'qq_history_read',

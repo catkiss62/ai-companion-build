@@ -14,6 +14,7 @@ import 'dsh_owner.dart';
 import 'island_photo_question.dart';
 import 'island_look_request.dart';
 import 'fishbowl_tools.dart';
+import 'read_instruction.dart';
 
 typedef IslandPlanningPass =
     Future<({String reasoning, List<DeepSeekToolCall> calls})> Function(
@@ -289,6 +290,82 @@ class IslandPrivateAgent {
   // Cancellation, restore and regenerated answers are guarded by the caller.
   bool get _ownerTurn => allowWrites && messageId.isNotEmpty;
   bool get _canWrite => _ownerTurn && !owner.hold && owner.withdraw == null;
+
+  /// One already-routed, private comparison or correction. This fresh,
+  /// read-only session never opens the native planner or its action catalog.
+  /// Only the current owner's bound game result can leave the executor.
+  Future<String?> readGameRecord({required IslandExecution execute}) async {
+    final instruction = ReadInstruction(user);
+    if (allowWrites || _nonce != null || messageId.trim().isEmpty ||
+        instruction.text.isEmpty || instruction.noTools || await cancelled()) {
+      return null;
+    }
+    Map<String, dynamic>? profile;
+    try {
+      profile = await service.current();
+    } catch (_) {
+      return await cancelled() ? null : '本机暂时读不到鱼缸岛绑定，未核实战绩。';
+    }
+    if (await cancelled() || _nonce != null) return null;
+    final nonce = profile?['binding'];
+    final epoch = profile?['epoch'];
+    if (profile?['enabled'] != true || nonce is! String || nonce.isEmpty ||
+        epoch is! int) {
+      return '鱼缸岛未启用或绑定失效，未核实战绩。';
+    }
+    _nonce = nonce;
+    _epoch = epoch;
+    if (await _stopped()) return null;
+    _self = IslandIdentity.fromProfile(profile);
+    final local = _local = DshAppTools(
+      service: service, owner: owner, nonce: nonce, messageId: messageId,
+      at: messageAt, stopped: _stopped, attach: null, recent: const [],
+    );
+    const name = 'app_island_record';
+    _catalog = FishbowlTools(local.registered.where((t) => t['name'] == name));
+    final request = _catalog.bind(const DeepSeekToolCall(
+      id: 'island_record', name: name, arguments: '{}',
+    ));
+    var attempted = false;
+    final result = await execute(AgentToolPlan(calls: [request]), (call) async {
+      if (attempted || call.toolId != request.toolId ||
+          call.reasonTag != request.reasonTag || call.validationError.isNotEmpty ||
+          call.arguments.length != 1 || call.arguments['json'] != '{}') {
+        return AgentToolResult(
+          toolId: call.toolId, status: AgentToolStatus.blocked,
+          displayText: '未查询战绩', promptData: '未核实鱼缸岛战绩。',
+        );
+      }
+      attempted = true;
+      if (await _stopped()) {
+        return AgentToolResult(
+          toolId: call.toolId, status: AgentToolStatus.stopped,
+          displayText: '查询已取消', promptData: '未核实鱼缸岛战绩。',
+        );
+      }
+      final read = await _execute(request);
+      // Do not propagate raw text to generic planning, even on error. A
+      // malformed record containing inbox fields must not trigger a second
+      // request to summarize private messages in a game-only comparison.
+      final fact = _facts.singleOrNull;
+      if (fact == null || _privateFields.hasMatch('${fact['text']}') ||
+          await _stopped()) {
+        return AgentToolResult(
+          toolId: call.toolId, status: AgentToolStatus.stopped,
+          displayText: '未取得可用战绩', promptData: '未核实鱼缸岛战绩。',
+        );
+      }
+      return AgentToolResult(
+        toolId: read.toolId, status: read.status, displayText: read.displayText,
+        resultCount: read.resultCount, errorCode: read.errorCode,
+        promptData: await expressionForChat(jsonEncode(_facts)),
+      );
+    });
+    final record = result.singleOrNull;
+    if (!attempted || record == null || record.toolId != request.toolId ||
+        record.status == AgentToolStatus.stopped || await _stopped()) return null;
+    return record.promptData;
+  }
 
   Future<String?> run({
     required IslandPlanningPass plan,

@@ -65,6 +65,12 @@ class AgentToolRegistry {
     userTurnAvailable: true,
     autonomousAvailable: false,
   );
+  static const arcadeRecent = AgentToolDefinition(
+    id: 'arcade.recent_results', title: '核对游戏厅本地战绩',
+    description: '普通私聊按需读取游戏厅已保存的结果，不切换游戏或推进进度。',
+    risk: AgentToolRisk.readOnly, executable: true,
+    userTurnAvailable: true, autonomousAvailable: false,
+  );
   static const valleyFishing = AgentToolDefinition(
     id: 'valley.latest_fishing', title: '核对山谷最近一竿',
     description: '普通聊天明确问起钓鱼时，只读本机已绑定居民随档保存的最近一竿。',
@@ -323,6 +329,7 @@ class AgentToolRegistry {
     rulesRead,
     memorySearch,
     valleyFishing,
+    arcadeRecent,
     workspaceLookup,
     qqHistorySearch,
     qqHistoryRead,
