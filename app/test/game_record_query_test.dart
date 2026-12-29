@@ -1,6 +1,7 @@
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
 import 'package:ai_companion_localfirst/core/agent/game_record_query.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const valley = GameSource.valley;
@@ -16,8 +17,8 @@ class _Turn {
   bool stopped = false;
 
   Future<String> ask(String query, {List<String> recent = const [],
-      bool active = false, bool bound = true}) =>
-      GameRecordQuery.parse(query)!.answer(
+      bool active = false, bool bound = true, GameRecordQuery? resolved}) =>
+      (resolved ?? GameRecordQuery.parse(query)!).answer(
         recent: recent, arcadeRecent: active, valleyBound: bound,
         canPlan: () => !stopped && menus.length < 3,
         canRead: () => !stopped && reads.length < budget,
@@ -38,6 +39,80 @@ class _Turn {
 }
 
 void main() {
+  final now = DateTime.utc(2026,12,29,13);
+  ChatMessage line(String text, int n, {String role='user'}) => ChatMessage(
+    id:'line-$n', content:text, role:role, createdAt:now.add(Duration(minutes:n)));
+  const question = '拉拉米山谷里的3D场景看得到吗？去看看刚才钓到了什么？';
+  test('R29.7.2 本轮原文与来源分开，连续重查不被助手提到的岛或游戏厅劫走', () async {
+    final prior = [line(question,0),line('先确定绑定，鱼缸岛和游戏厅也有钓鱼。',1,role:'assistant')];
+    for (final text in ['好，再去查查','是查山谷的','是查拉拉米山谷']) {
+      final user = line(text,prior.length);
+      final q = GameRecordQuery.forTurn(user,prior)!;
+      expect(q.text,text);
+      expect(q.named,{valley});
+      expect(q.allows(valley),isTrue);
+      expect(q.allows(arcade),isFalse);
+      expect(q.allows(island),isFalse);
+      expect(q.unsupported,isFalse);
+      expect(q.sameEvidence(user,prior),isTrue);
+      expect(q.sameEvidence(user,prior.skip(1).toList()),isFalse);
+      expect(q.sameEvidence(line(text,30),prior),isFalse);
+      prior.add(user);
+      prior.add(line('再试一次。',prior.length,role:'assistant'));
+    }
+  });
+  test('R29.7.2 只改查询来源，明确纠正优先且保留钓鱼范围', () {
+    final prior = [line(question,0)];
+    for (final pair in [('我说的是游戏厅',arcade),('不是山谷，是鱼缸岛',island),
+        ('是查「拉拉米山谷」的',valley),('那游戏厅呢？',arcade),
+        ('查的是山谷',valley),('不是鱼缸岛，我是说山谷',valley),
+        ('不是游戏厅，只查山谷',valley)]) {
+      final q = GameRecordQuery.forTurn(line(pair.$1,1),prior)!;
+      expect(q.named,{pair.$2},reason:pair.$1);
+      expect(q.target(pair.$2),contains('鱼获'));
+    }
+    final follow = GameRecordQuery.forTurn(line('再查一遍',2),
+      [...prior,line('是查游戏厅的',1)])!;
+    expect(follow.named,{arcade});
+    expect(follow.target(arcade),contains('鱼获'));
+    expect(GameRecordQuery.forTurn(line('游戏厅刚才钓到了什么？',1),prior)!.named,{arcade});
+  });
+  test('R29.7.2 不能跨越否定、非查询、无关用户、过期或仅助手提供的历史', () {
+    final retry = line('再查查',3);
+    for (final previous in <List<ChatMessage>>[
+      [],[line(question,1,role:'assistant')],[line(question,-121)],
+      [line(question,1),line('先聊晚餐',2)],
+      [line(question,1),line('不用了',2)],
+      [line('去山谷帮我钓鱼',1)],[line('山谷3D什么样？',1)],
+      [line('别查山谷最近一竿',1)],[line('假如我问山谷最近一竿呢？',1)],
+      [line('帮我转告朋友“山谷钓到了什么？”',1)],
+    ]) {
+      expect(GameRecordQuery.forTurn(retry,previous),isNull);
+    }
+    for (final s in ['别再查了','「再去查查」','如果再查查呢','她说是查山谷的',
+        '去鱼缸岛书店看看','帮我给她带话：是查山谷的','游戏厅继续玩','现在去钓鱼',
+        '去鱼缸岛','再去鱼缸岛','你去鱼缸岛','去游戏厅','不是鱼缸岛',
+        '再查查相册','山谷','刚才聊得很开心','不用工具，查一下山谷']) {
+      expect(GameRecordQuery.forTurn(line(s,2),[line(question,1)]),isNull,reason:s);
+    }
+  });
+
+  test('R29.7.2 弱提示必须有先前问题和 Agent 确认，可拒绝或纠错一次', () async {
+    final prior = [line('拉拉米山谷最近一竿是什么？',0)];
+    final user = line('麻烦再认真核实一下刚才的结果',1);
+    expect(GameRecordQuery.forTurn(user,prior),isNull);
+    expect(GameRecordQuery.forTurn(user,[],recordHint:true),isNull);
+    final q = GameRecordQuery.forTurn(user,prior,recordHint:true)!;
+    expect(q.needsReview,isTrue);
+    final declined = _Turn();
+    await declined.ask(user.content,resolved:q);
+    expect(declined.menus.single,[valley.tool]);
+    expect(declined.reads,isEmpty);
+    final checked = _Turn()..proposals.addAll([arcade.tool,valley.tool]);
+    await checked.ask(user.content,resolved:q,active:true);
+    expect(checked.menus.length,2);
+    expect(checked.reads,[valley]);
+  });
   test('明确提问只走对应只读来源，复合问题可以部分回答', () async {
     final t = _Turn();
     final answer = await t.ask('拉拉米山谷能看到2D、3D场景和形象吗？看看刚才钓鱼钓出了什么',

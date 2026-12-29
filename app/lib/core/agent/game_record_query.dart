@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import '../ai/deepseek_client.dart';
+import '../models/chat_message.dart';
+import '../reference/world_book_history_policy.dart';
 import 'agent_tool.dart';
 import 'read_instruction.dart';
 
@@ -25,11 +27,19 @@ enum GameSource {
 typedef GameReadPlanner = Future<List<DeepSeekToolCall>> Function(
     List<Map<String,Object?>> messages, List<Map<String,Object?>> definitions);
 
-/// Decide whether a read was requested from the current utterance alone.
-/// History can help select among these reads, never create permission to read.
+/// Only the current user can request a read. A retry may inherit a subject.
 class GameRecordQuery {
   GameRecordQuery._(this.text, this.named, this.excluded, this.fishing,
-      this.compare, this.unsupported, this._targets);
+      this.compare, this.unsupported, this._targets,
+      {ChatMessage? turn, List<ChatMessage> evidence = const [],
+       this.needsReview = false})
+      : _turn = turn, _evidence = evidence;
+
+  final ChatMessage? _turn;
+  final List<ChatMessage> _evidence;
+  bool get isRetry => _turn != null;
+  final bool needsReview;
+  static const historyLimit = 8;
 
   final String text;
   final Set<GameSource> named, excluded;
@@ -89,6 +99,136 @@ class GameRecordQuery {
       (named.isEmpty || named.contains(s)) &&
       (s != GameSource.valley || fishing && _outcome.hasMatch(target(s)));
 
+  // A short utterance must itself be a retry or source correction. Never
+  // concatenate a previous instruction, its quoted contents or its answers.
+  static final _again = RegExp(
+    r'^(?:好[的啊呀吧]?|行|嗯+|可以|那就|那|请|现在|你|帮我)*'
+    r'(?:再|重新|重|继续|接着|再重新)(?:帮我|去|来)?(?:查查?|查询|看看|核对|确认|试试?)'
+    r'(?:一下|一遍|一次|下)?(?:结果|记录)?[吧呢啊呀嘛呗]?$');
+  static final _correct = RegExp(
+    r'^(?:不对|错了|查错了|好[的吧]?|那|那么)?'
+    r'(?:(?:我(?:说|问|要查|指)的?是|(?:要)?查的是|我是说|是说|是|应该是|换成|改查)'
+    r'(?:(?:再去|去|重新)?(?:查询|查查?|看看|核对|看)(?:一下|下)?)?@(?:的|那边|里的)?[呢啊呀吧嘛]?'
+    r'|(?:请|你|帮我)?(?:只|再|去|再去|重新)?(?:查询|查查?|看看|核对|看)(?:一下|下)?@(?:的|那边|里的)?[呢啊呀吧嘛]?'
+    r'|@(?:那边|里)?呢)$');
+  static final _omit = RegExp(r'^(?:不是|别查|不查|不要查|不用查|别看)(?:查|看)?@$');
+  static final _sourcePattern = RegExp(_names.values.map((r) => r.pattern).join('|'),
+      caseSensitive: false);
+
+  static ({GameSource? source, Set<GameSource> excluded})? _follow(String raw) {
+    if (raw.length > 80 || raw.contains('@') || raw.trimLeft().startsWith('>')) return null;
+    // Only a quoted label can be used as an object.
+    final cleaned = raw.replaceAllMapped(_quotes, (m) {
+      final name = m[0]!.substring(1, m[0]!.length - 1).trim();
+      return _sourcePattern.firstMatch(name)?.group(0) == name ? name : '#';
+    });
+    final s = cleaned.replaceAll(RegExp(r'[\s，,。.！？!?、~～]+'), '');
+    if (_again.hasMatch(s)) return (source: null, excluded: <GameSource>{});
+    final found = <GameSource>[];
+    var masked = s.replaceAllMapped(_sourcePattern, (m) {
+      found.add(sources(m[0]!).single);
+      return '@';
+    });
+    final excluded = <GameSource>{};
+    if (found.length == 2) {
+      final end = masked.indexOf('@') + 1;
+      if (!_omit.hasMatch(masked.substring(0,end))) return null;
+      excluded.add(found.removeAt(0));
+      masked = masked.substring(end);
+    }
+    if (found.length != 1 || excluded.contains(found.single) || !_correct.hasMatch(masked)) return null;
+    return (source: found.single, excluded: excluded);
+  }
+
+  static bool declinedIsland(String text) {
+    var declined = false;
+    for (final clause in _direct(text).split(ReadInstruction.split)) {
+      if (!sources(clause).contains(GameSource.island)) continue;
+      if (!_deny.hasMatch(clause) && !ReadInstruction.decline.hasMatch(clause)) return false;
+      declined = true;
+    }
+    return declined;
+  }
+
+  static bool isSourceCorrection(String text) =>
+      RegExp(r'是|不对|错了|改查|换成').hasMatch(text) && _follow(text)?.source != null;
+
+  // A classifier vote may open a question to the read planner. By itself
+  // it cannot pick a game, dispatch a read or revive an earlier instruction.
+  static bool _reviewable(String text) => text.length <= 64 &&
+      RegExp(r'再|刚才|上次|刚刚|那一|之前|你查错|重新').hasMatch(text) &&
+      RegExp(r'查|核实|核对|确认|复查|调取').hasMatch(text) &&
+      !_quotes.hasMatch(text) && !text.contains('>') &&
+      !_deny.hasMatch(text) && !ReadInstruction(text).noTools &&
+      !_otherDomain.hasMatch(text) && !_action.hasMatch(text) && !_general.hasMatch(text) &&
+      !_views.hasMatch(text) &&
+      RegExp(r'那一[条笔次]|这[一笔条次个]|刚才的|上次的|鱼获|钓鱼|钓上|收竿|一竿|结果').hasMatch(text);
+
+  static GameRecordQuery? forTurn(ChatMessage user, List<ChatMessage> history,
+      {bool recordHint = false}) {
+    if (!user.isUser || user.id.isEmpty) return null;
+    final direct = parse(user.content);
+    if (direct != null || user.hasAttachments) return direct;
+    final follow = _follow(user.content);
+    if (follow == null && (!recordHint || !_reviewable(user.content))) return null;
+    final namedNow = sources(user.content);
+    if (follow == null && namedNow.length > 1) return null;
+    var selected = follow?.source ?? namedNow.firstOrNull;
+    final excluded = <GameSource>{if (follow != null) ...follow.excluded};
+    final evidence = <ChatMessage>[];
+    for (final row in history.reversed.take(historyLimit)) {
+      final age = user.createdAt.difference(row.createdAt);
+      if (age <= Duration.zero || age >= const Duration(hours: 2) ||
+          row.isProactive || WorldBookHistoryPolicy.isRoleplayAssistant(row)) break;
+      if (row.isAssistant) continue;
+      if (!row.isUser || row.id.isEmpty || row.hasAttachments || !row.expectsReply) break;
+      evidence.add(row);
+      final prior = parse(row.content);
+      if (prior != null) {
+        // Reject view-only or mixed-subject queries. A comparison of catches
+        // may only be repeated as such, or narrowed by the current user.
+        if (!prior.fishing || (prior.compare && (follow == null ||
+            prior.named.any((s) => !_outcome.hasMatch(prior.target(s)))))) break;
+        if (selected == null) excluded.addAll(prior.excluded);
+        final chosen = selected;
+        final names = chosen == null ? {...prior.named} : <GameSource>{chosen};
+        if (names.any(excluded.contains)) break;
+        return GameRecordQuery._(user.content, names, excluded, true,
+            selected == null && prior.compare, false,
+            {for (final source in GameSource.values) source: '鱼获'},
+            turn: user, evidence: List.unmodifiable(evidence), needsReview: follow == null);
+      }
+      final correction = _follow(row.content);
+      if (correction == null) break;
+      if (selected == null) {
+        selected = correction.source;
+        excluded.addAll(correction.excluded);
+      }
+    }
+    return null;
+  }
+
+  static bool _same(ChatMessage a, ChatMessage b) =>
+      a.id == b.id && a.content == b.content && a.createdAt == b.createdAt &&
+      a.sourceRevision == b.sourceRevision && a.role == b.role;
+
+  bool sameEvidence(ChatMessage user, List<ChatMessage> history) {
+    if (!isRetry || !_same(user, _turn!)) return false;
+    final fresh = forTurn(user, history, recordHint: needsReview);
+    if (fresh == null || !fresh.isRetry || fresh._evidence.length != _evidence.length) return false;
+    for (var i = 0; i < _evidence.length; i++) {
+      if (!_same(_evidence[i], fresh._evidence[i])) return false;
+    }
+    return true;
+  }
+
+  // Optional internal proof. Never deserialize this from a native tool call.
+  static GameRecordQuery? checked(String raw, GameRecordQuery? retry, {String? userId}) {
+    if (retry == null || !retry.isRetry) return parse(raw);
+    if (retry.text != raw || (userId != null && retry._turn!.id != userId)) return null;
+    return retry;
+  }
+
   static GameRecordQuery? parse(String raw) {
     if (!_outcome.hasMatch(raw) && !_records.hasMatch(raw) && !_views.hasMatch(raw)) {
       return null;
@@ -144,7 +284,8 @@ class GameRecordQuery {
     if (named.isEmpty && !RegExp(r'你|刚刚|刚才|最近|上次|上一竿|[这那]一?竿|查|核对').hasMatch(text)) return null;
     // Keep ordinary island and arcade sessions in their own handlers.
     if (mentioned.length == 1 && !mentioned.contains(GameSource.valley) &&
-        !fishing && excluded.isEmpty) return null;
+        !fishing && excluded.isEmpty &&
+        !RegExp(r'游戏战绩|游戏记录|游戏结果|比赛结果|最近战绩').hasMatch(text)) return null;
     return GameRecordQuery._(text, named, excluded, fishing, compare, unsupported, targets);
   }
 
@@ -208,7 +349,7 @@ class GameRecordQuery {
     final pending = <GameSource>{...candidates};
     var answered = false;
     var correction = '';
-    final needsChoice = named.length != 1 && !compare;
+    final needsChoice = needsReview || (named.length != 1 && !compare);
     while (pending.isNotEmpty && canRead()) {
       var source = pending.first;
       if (needsChoice) {
@@ -217,6 +358,7 @@ class GameRecordQuery {
           {'role':'system','content':
             '按本轮问题选一个匹配来源的只读工具。明确点名优先，其次紧邻对话，最后是近期活动。'
             '钓鱼可能在多个游戏里，绑定本身不表示刚玩过。无法判断时不调用。'
+            '${needsReview ? "前文只提供鱼获话题。先判断本句是否仍想核对鱼获，已换题或不确定时不调用。" : isRetry ? "本轮只复查之前提问的鱼获，不能操作游戏。" : ""}'
             '近期话题由近及远：${prior.map((s)=>s.label).join("、")}。'
             '${arcadeRecent ? "游戏厅近期有钓鱼活动。" : ""}'
             '${correction.isEmpty ? "" : "$correction只能改选剩余有依据的来源，不重复。"}'},

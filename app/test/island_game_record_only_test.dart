@@ -1,5 +1,9 @@
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
 import 'package:ai_companion_localfirst/core/agent/dsh_owner.dart';
+import 'package:ai_companion_localfirst/core/agent/game_chat_route.dart';
+import 'package:ai_companion_localfirst/core/agent/game_record_query.dart';
+import 'package:ai_companion_localfirst/core/agent/semantic_tool_route.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/agent/island_private_agent.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,6 +59,41 @@ Future<List<AgentToolResult>> _invoke(AgentToolPlan plan,
 }
 
 void main() {
+  test('R29.7.2 island 分类不能单独打开行动，保留明确出行和同话题行动', () {
+    GameChatRoute route(String text, {List<String> recent = const []}) {
+      final owner = DshOwner.parse(text);
+      return GameChatRoute.resolve(
+        hint: const SemanticToolRoute(kind:'island',available:true,multiStep:true),
+        record: GameRecordQuery.parse(text), owner: owner, recent: recent,
+        islandCandidate: owner.explicitTopic, photo: false, songOnly: false);
+    }
+    for (final text in ['今天还好吗','再查查','是查山谷的','不是鱼缸岛','别查鱼缸岛',
+        '别查鱼缸岛钓到了什么','是查鱼缸岛的','查一下鱼缸岛最近游戏战绩']) {
+      final r = route(text);
+      expect(r.island,isFalse,reason:text);
+      expect(r.allowIslandWrites,isFalse,reason:text);
+      expect(r.semantic.toolIds,isEmpty,reason:text);
+    }
+    expect(route('去鱼缸岛').allowIslandWrites,isTrue);
+    expect(route('去书店看看',recent:['用户：鱼缸岛近况如何']).allowIslandWrites,isTrue);
+    expect(route('看看小手机').island,isTrue);
+    expect(route('看看小手机').allowIslandWrites,isFalse);
+  });
+  test('R29.7.2 改查岛上记录只允许本轮固定只读工具', () async {
+    const text = '是查鱼缸岛的';
+    final retry = GameRecordQuery.forTurn(ChatMessage(id:'turn',role:'user',
+        content:text,createdAt:DateTime(2026,12,29,1,2)), [
+      ChatMessage(id:'prior',role:'user',content:'山谷钓到了什么？',
+          createdAt:DateTime(2026,12,29,1))])!;
+    final service = _RecordService();
+    expect(await _RecordAgent(service,text:text,id:'other')
+        .readGameRecord(execute:_invoke,retry:retry),isNull);
+    expect(service.profiles,0);
+    expect(await _RecordAgent(service,text:text)
+        .readGameRecord(execute:_invoke,retry:retry),contains('例赛排名第二'));
+    expect(service.reads,1);
+    expect(service.unexpected,isEmpty);
+  });
   test('R29.6 private comparison reads a single sanitized record', () async {
     final service = _RecordService();
     final session = _RecordAgent(service);

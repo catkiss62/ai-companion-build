@@ -130,6 +130,7 @@ class AgentToolRunner {
     int maxCalls = AgentTaskLoopPolicy.maxCallsPerRound,
     PendingMediaOwner? pendingMediaOwner,
     Future<AgentToolResult> Function(AgentToolCall)? privateIslandExecutor,
+    GameRecordQuery? gameRetry,
   }) async {
     final results = <AgentToolResult>[];
     final boundedMaxCalls = maxCalls
@@ -215,6 +216,7 @@ class AgentToolRunner {
         final result = privateIsland ? await privateIslandExecutor(call) : await _execute(
           call,
           cancellationToken,
+          gameRetry: gameRetry,
           origin: origin,
           deepThinking: deepThinking,
           userMessageId: userMessageId,
@@ -326,6 +328,7 @@ class AgentToolRunner {
     AgentToolCall call,
     GenerationCancellationToken? cancellationToken, {
     required AgentToolOrigin origin,
+    GameRecordQuery? gameRetry,
     bool deepThinking = false,
     bool requireExplicitRoomTarget = false,
     String userMessageId = '',
@@ -453,7 +456,7 @@ class AgentToolRunner {
           call.reasonTag != 'arcade_record' || call.arguments.isNotEmpty ||
           call.validationError.isNotEmpty ||
           db.isSimulation) return blocked;
-      final request = GameRecordQuery.parse(latestUserText);
+      final request = GameRecordQuery.checked(latestUserText, gameRetry, userId: userMessageId);
       if (request == null || !request.allows(GameSource.arcade)) return blocked;
       Future<bool> current() async {
         cancellationToken?.throwIfCancelled();
@@ -478,12 +481,14 @@ class AgentToolRunner {
     if (call.toolId == ValleyFishingTool.id) {
       if (origin != AgentToolOrigin.userTurn || db.isSimulation ||
           call.reasonTag != 'valley_fishing' ||
-          call.arguments.isNotEmpty || userMessageId.isEmpty || call.validationError.isNotEmpty) {
+          call.arguments.isNotEmpty || userMessageId.isEmpty || call.validationError.isNotEmpty ||
+          GameRecordQuery.checked(latestUserText, gameRetry, userId: userMessageId)
+              ?.allows(GameSource.valley) != true) {
         return const AgentToolResult(toolId: ValleyFishingTool.id, status: AgentToolStatus.blocked,
             displayText: '未读取山谷', promptData: '本次请求没有有效的普通聊天授权。');
       }
       return ValleyFishingTool.execute(db, latestUserText, userMessageId,
-          () => cancellationToken?.isCancelled ?? false);
+          () => cancellationToken?.isCancelled ?? false, retry: gameRetry);
     }
     if (call.toolId == WorkHistoryLookup.tool && origin == AgentToolOrigin.userTurn) {
       return WorkHistoryLookup.run(db, latestUserText, userMessageId, call.arguments);

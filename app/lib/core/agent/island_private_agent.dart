@@ -295,11 +295,11 @@ class IslandPrivateAgent {
   /// One already-routed, private comparison or correction. This fresh,
   /// read-only session never opens the native planner or its action catalog.
   /// Only the current owner's bound game result can leave the executor.
-  Future<String?> readGameRecord({required IslandExecution execute}) async {
+  Future<String?> readGameRecord({required IslandExecution execute, GameRecordQuery? retry}) async {
     final instruction = ReadInstruction(user);
     if (allowWrites || _nonce != null || messageId.trim().isEmpty ||
         instruction.text.isEmpty || instruction.noTools ||
-        GameRecordQuery.parse(user)?.allows(GameSource.island) != true ||
+        GameRecordQuery.checked(user, retry, userId: messageId)?.allows(GameSource.island) != true ||
         await cancelled()) {
       return null;
     }

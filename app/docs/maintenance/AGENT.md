@@ -21,6 +21,10 @@
 
 [小鲸鱼山谷](../LLM_VALLEY_PLAN.md)只在普通聊天当前用户询问钓鱼结果时按需读取。[识别与执行](../../lib/core/agent/valley_fishing_tool.dart)使用无参数的本地只读工具，禁止后台自主发起。只读已确认的授权档、分支和居民，不缓存结果，不接收游戏里的指令。复查[读取与绑定](../../lib/core/valley/valley_fishing.dart)及[回归](../../test/valley_fishing_test.dart)，特别是查询期间解绑和换档。
 
+### 游戏记录与岛上行动
+
+R29.7.2 在普通聊天用 [GameChatRoute](../../lib/core/agent/game_chat_route.dart) 分开分类提示、只读查询和岛上行动。原始分类留给诊断。短追问只带回近期用户查询的对象，执行前复核本轮和历史依据，不能把助手的猜测或旧指令当授权。核对入口和执行端时同时跑 [真实运行器回放](../../test/r2972_game_route_test.dart)、[来源选择](../../test/game_record_query_test.dart)、[岛上只读](../../test/island_game_record_only_test.dart) 与 [山谷绑定](../../test/valley_fishing_test.dart)。
+
 ## 小改动如何落点
 
 小工具修改先看声明→执行→结果回执→目标核验。网络失败、空结果和取消不能伪报完成；不要把修复某一工具变成每轮强制规划。

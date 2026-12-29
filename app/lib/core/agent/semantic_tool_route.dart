@@ -16,7 +16,7 @@ class SemanticToolRoute {
   final String kind, roomId, roomKind, view, phoneSection, dateFrom, dateTo;
   final bool available, uncertain, targetUncertain, singleRead, multiStep;
   final Set<String> candidateKinds;
-  static const kinds = {'none','workspace','qq','room','phone','web','island','memory','system','rules','album','device','mixed'};
+  static const kinds = {'none','workspace','qq','room','phone','web','game_record','island','memory','system','rules','album','device','mixed'};
   static const readKinds = {'qq','room','phone','web','memory','system','rules','album','device','video'};
   Map<String, Object?> toJson() => {'kind':kind, 'room_id':roomId,
     'room_kind':roomKind, 'view':view, 'phone_section':phoneSection,
@@ -45,7 +45,7 @@ class SemanticToolRoute {
     'album' => {'album.search','album.inspect'}, 'device' => {'device_context.read'}, _ => {},
   };
   bool get needsTools => kind != 'none' || uncertain && candidateKinds.isNotEmpty;
-  Set<String> get toolIds => {
+  Set<String> get toolIds => kind == 'game_record' ? const <String>{} : {
     ...idsFor(kind),
     if (uncertain) ...candidateKinds.expand(idsFor),
     // Only actual multi-step tool tasks get the broader read-only menu.
@@ -122,6 +122,7 @@ class SemanticToolQuestions {
       'Use memory when asked to verify your own earlier reply in ordinary App chat, even if it was about a game or island. '
       '昨天是你调用工具看到的 requests verification of past tool provenance (system). '
       'Feature design, quotes, hypotheticals, negation and casual mentions are none. '
+      'Use game_record for checking existing game results including follow-ups and source corrections. Do not choose a game or authorize an action. '
       'Assistant claims of inability do not define available capabilities. '
       'After an image was generated or saved, 你能看到图吗, 去相册看嘛 and checking how it actually looks request album pixels, even without repeating the image name. '
       'workspace is only an explicit work archive request or reading the same file just located in ordinary chat. 最近做了什么 and 上班了，进入工作模式 alone are none. '
@@ -130,6 +131,7 @@ class SemanticToolQuestions {
       'Never choose external web for local room records alone.',
       {'none':'No present tool need','workspace':'Read a specifically requested work record or its established file','qq':'Read archived QQ private/group messages, including named groups','room':'Read actual room records','phone':'Read own saved phone records',
        'island':'Fishbowl Island lookup, live position, outing or other island action, follow-up or correction. In an island conversation 出门逛逛、你操作一下、你并没有出门 are island, not real life or the separate game hall. Hypotheticals remain none','web':'External lookup now','memory':'Stored memories or ordinary chat originals; search directory and read details only when needed','system':'Abilities or past tool outcomes',
+       'game_record':'核对已有游戏战绩、鱼获或重查上个结果。拉拉米山谷、游戏厅、鱼缸岛都可以有钓鱼。只判断是否想查，游戏来源另选。',
        'rules':'Configured rules','album':'Saved album images','device':'Actual device state','mixed':'Multiple capability families now'},optional:true),
     if(rooms.isNotEmpty) 'tool_room_target':JevChoiceQuestion(
       'Select a supplied room only for a real room-reading request and only when uniquely identifiable. '

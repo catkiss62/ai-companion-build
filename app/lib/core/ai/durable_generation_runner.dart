@@ -48,6 +48,7 @@ import '../agent/agent_participation_consent.dart';
 import '../agent/agent_tool_planner.dart';
 import '../agent/arcade_record_read.dart';
 import '../agent/game_record_query.dart';
+import '../agent/game_chat_route.dart';
 import '../valley/valley_fishing.dart';
 import '../agent/agent_tool_runner.dart';
 import '../agent/agent_task_loop.dart';
@@ -394,11 +395,9 @@ class DurableGenerationRunner {
       final builder = PromptBuilder(db);
       final roleplay = await builder.roleplayForTurn();
       final sessionId = roleplay.session?.id ?? '';
-      final previous = WorldBookHistoryPolicy.forActiveRoleplay(
-        await db.messagesBefore(user.createdAt, limit: 96,
-            notBefore: await db.conversationContextResetAt()),
-        sessionId,
-      );
+      final history = await db.messagesBefore(user.createdAt, limit: 96,
+          notBefore: await db.conversationContextResetAt());
+      final previous = WorldBookHistoryPolicy.forActiveRoleplay(history, sessionId);
       final recent = ConversationRecallPolicy.recentWindow([...previous, user]);
       // Capture after the durable user turn exists and before prompt build.
       // Stable event IDs make recovered attempts idempotent; cancellation
@@ -453,9 +452,9 @@ class DurableGenerationRunner {
       final islandOwner = DshOwner.parse(user.content);
       // An addressed island relay is never a request to inspect the games
       // mentioned inside it. No model or network calls at this boundary.
-      final gameQuery = songOnly || roleplay.session != null || db.isSimulation ||
-              islandOwner.messages.isNotEmpty || islandOwner.addressedBody != null
-          ? null : GameRecordQuery.parse(user.content);
+      final canAskGame = !songOnly && roleplay.session == null && !db.isSimulation &&
+          islandOwner.messages.isEmpty && islandOwner.addressedBody == null;
+      final explicitRecord = canAskGame ? GameRecordQuery.forTurn(user, history) : null;
       final islandSpriteIntent = IslandSprites.intent(islandOwner.header);
       final islandSpriteTurn = !songOnly && islandSpriteIntent != null;
       final islandHistory = WorldBookHistoryPolicy.withoutRoleplayTurns(previous);
@@ -484,9 +483,8 @@ class DurableGenerationRunner {
           islandOwner.messages.isNotEmpty && islandOwner.direct(recentIslandContext, false));
       // Regeneration uses the original effects. A long first planning pass
       // remains valid while this generation and its owner binding are current.
-      var allowIslandWrite = job.assistantSourceRevision == 0;
       var mayWaitForSongSource = songOnly;
-      final canUseCedar = gameQuery == null && !songOnly && !islandCandidate && localPhoto == null &&
+      final canUseCedar = explicitRecord == null && !songOnly && !islandCandidate && localPhoto == null &&
           (await db.getSetting('cedar_toy_enabled')) != '0' &&
           ((await secureConfig.readCedarToyToken())?.trim().isNotEmpty ?? false);
       final historicalWebCandidates = songOnly ? null : await db.activePublicWebKnowledgeContext(
@@ -512,14 +510,16 @@ class DurableGenerationRunner {
       final photoQuestion = nsfwRoute.islandPhotoView == null && nsfwRoute.islandPhotoHint == null
           ? localPhoto
           : photoIntent(hint: nsfwRoute.islandPhotoHint, view: nsfwRoute.islandPhotoView);
-      final islandRouted = nsfwRoute.toolRoute.kind == 'island';
-      // A prior island topic alone must not override a current request for
-      // another tool. A literal relay mentioning a game is still a relay.
-      final anotherDomain = nsfwRoute.toolRoute.available && !nsfwRoute.toolRoute.uncertain &&
-          !const {'island', 'none', 'mixed'}.contains(nsfwRoute.toolRoute.kind);
-      final islandDirect = gameQuery == null && (islandCandidate || photoQuestion != null || (!songOnly &&
-          islandOwner.direct(recentIslandContext,islandRouted,anotherDomain:anotherDomain)));
-      final cedarConfigured = canUseCedar && !islandDirect;
+      final gameQuery = explicitRecord ?? (canAskGame && nsfwRoute.toolRoute.kind == 'game_record'
+          ? GameRecordQuery.forTurn(user, history, recordHint: true) : null);
+      final gameRetry = gameQuery?.isRetry == true ? gameQuery : null;
+      final gameRoute = GameChatRoute.resolve(hint: nsfwRoute.toolRoute, record: gameQuery,
+          owner: islandOwner, recent: recentIslandContext, islandCandidate: islandCandidate,
+          photo: photoQuestion != null, songOnly: songOnly);
+      final islandDirect = gameRoute.island;
+      var allowIslandWrite = gameRoute.allowIslandWrites && job.assistantSourceRevision == 0;
+      final toolRoute = gameRoute.semantic;
+      final cedarConfigured = gameQuery == null && canUseCedar && !islandDirect;
       onNsfwRoute?.call(nsfwRoute);
       final executionStore = TurnExecutionStore(db);
       var taskIntent = (songOnly || islandDirect || gameQuery != null) ? const TurnTaskIntent(available: true) : nsfwRoute.taskIntent.resolvePresentInvitation(
@@ -737,7 +737,7 @@ class DurableGenerationRunner {
           final actual=await agentToolRunner.runPlan(AgentToolPlan(calls:[call]),
             onActivity:emitToolActivity,cancellationToken:effectiveCancellation,eventScopeId:job.id,
             pendingMediaOwner:pendingMediaOwner,userMessageId:user.id,assistantMessageId:job.assistantMessageId,
-            latestUserText:user.content,requireExplicitRoomTarget:true,
+            latestUserText:user.content,requireExplicitRoomTarget:true,gameRetry:gameRetry,
             deferredToolIds:excluded ? {...deferredToolIds,call.toolId} : deferredToolIds,
             deepThinking:job.deepThinking,callIndexOffset: agentToolCalls,maxCalls:1,
             promptWebSources: webPrompt?.publicWebSources ?? const [],
@@ -776,7 +776,7 @@ class DurableGenerationRunner {
       }
 
       var localPlan = (songOnly || islandDirect || gameQuery != null) ? null : AgentToolPlanner.routeForTurn(
-          user.content, nsfwRoute.toolRoute, deepThinking: job.deepThinking);
+          user.content, toolRoute, deepThinking: job.deepThinking);
       if (blindPlayRequested &&
           (localPlan?.calls.any((call) => const <String>{
                     'public_web.search',
@@ -1028,7 +1028,7 @@ class DurableGenerationRunner {
       }
       final creativeContext = await CreativePlay.chatContext(db, userMessageId: job.userMessageId);
       creativePlayEvidence = promptBuild.creativePlayEvidence;
-      final roomOutcomeMetadata = const {'room','system','memory'}.contains(nsfwRoute.toolRoute.kind) ||
+      final roomOutcomeMetadata = const {'room','system','memory'}.contains(toolRoute.kind) ||
           (localPlan?.calls.any((c) => c.toolId.startsWith('room_history.')) ?? false)
           ? (await db.recentAgentToolOutcomes(limit: 20)).where((r) =>
               (r['tool_id'] as String? ?? '').startsWith('room_history.')).map((r) => {
@@ -1036,8 +1036,8 @@ class DurableGenerationRunner {
                 'result_count': r['result_count']}).toList()
           : const <Map<String, Object?>>[];
       final drawingConnection = await secureConfig.readIllustration();
-      final drawingRequested = !songOnly && !islandDirect && IllustrationCue.explicitRequest(user.content);
-      final canOfferDrawing = !songOnly && !islandDirect && drawingConnection.active &&
+      final drawingRequested = gameQuery == null && !songOnly && !islandDirect && IllustrationCue.explicitRequest(user.content);
+      final canOfferDrawing = gameQuery == null && !songOnly && !islandDirect && drawingConnection.active &&
           (drawingRequested || (drawingConnection.autonomous && !nsfwRoute.active &&
               IllustrationCue.allowsChatDrawing(user.content)));
       final turnNotices = <Map<String, Object?>>[
@@ -1050,8 +1050,8 @@ class DurableGenerationRunner {
           '【同一用户请求的持久操作回执·独立于回复】${jsonEncode(priorRemoteHistory)}'
           'known表示已取得回包；仍须阅读回包判断实际动作成功或失败。已成功操作不重做；'
           'dispatching表示结果未知，应先安全查询状态。已有失败可据真实协议修正，不把旧正文或记忆当成功回执。'},
-        if (!songOnly && nsfwRoute.toolRoute.planningContext.isNotEmpty)
-          {'role':'system','content':nsfwRoute.toolRoute.planningContext},
+        if (!songOnly && toolRoute.planningContext.isNotEmpty)
+          {'role':'system','content':toolRoute.planningContext},
         if (deferredToolIds.isNotEmpty)
           {'role':'system','content':'本轮部分操作或目标尚未确定，相关写操作已暂缓。若当前请求确实需要这些操作，请定位或确认未确定之处；不额外给闲聊制造任务。保留已有明确需求，不得说用户没有提出请求或操作已完成。'},
       ];
@@ -1925,8 +1925,8 @@ class DurableGenerationRunner {
             webSearchRequested: contextualWebSearch,
             deepThinking: job.deepThinking,
             semanticTaskToolIds: semanticTaskToolIds(),
-            semanticToolIds: nsfwRoute.toolRoute.toolIds,
-            semanticReadAuthoritative: nsfwRoute.toolRoute.available,
+            semanticToolIds: toolRoute.toolIds,
+            semanticReadAuthoritative: toolRoute.available,
           ).where((d)=>!deferredToolIds.any((id)=>
               (d['function'] as Map?)?['name'] == AgentToolPlanner.nativeNameForToolId(id))).toList());
 
@@ -1962,7 +1962,7 @@ $finalGenerationReminder
       }
 
       final localPlanClosesLoop = localPlan != null &&
-          ((nsfwRoute.toolRoute.canFinishAfterSummary(
+          ((toolRoute.canFinishAfterSummary(
               succeeded: localPlan.calls.every((c)=>c.toolId == 'room_history.read') &&
                   agentToolResults.any((r)=>r.toolId == 'room_history.read' && r.status == AgentToolStatus.succeeded),
               otherGoalsPending: TurnGoalVerification.missing(turnGoals,agentToolResults,localReceipts).isNotEmpty)) ||
@@ -2010,7 +2010,7 @@ $finalGenerationReminder
             await islandService.rememberSeenPhoto(nonce, source, observed);
             return observed;
           },
-          attach:(albumId) async {
+          attach: !gameRoute.allowIslandWrites ? null : (albumId) async {
             preparedAgentAttachments.add(await islandPhotos.prepare(
               albumId,job.assistantMessageId,pendingMediaOwner));
           },
@@ -2023,13 +2023,24 @@ $finalGenerationReminder
       // the only island capability is its fixed, no-argument record read.
       String? gameAnswer;
       if (gameQuery != null && !promptBuild.worldBookContext.hasRoleplay) {
+        Future<bool> currentRead() async {
+          if (effectiveCancellation.isCancelled ||
+              !await originalAttempt.matches(await db.database)) return false;
+          if (gameRetry == null) return true;
+          final fresh = await db.messagesBefore(user.createdAt,
+              limit: GameRecordQuery.historyLimit, notBefore: await db.conversationContextResetAt());
+          return gameRetry.sameEvidence(user, fresh) && !effectiveCancellation.isCancelled;
+        }
         final link = ValleyFishingLink.local(db);
         final arcadeHint = gameQuery.named.isEmpty &&
             (await db.getSetting('cedar_toy_enabled')) != '0' &&
             ArcadeRecordRead(await secureConfig.readCedarToyToken() ?? '',
                 originalAttempt.brainFence.identity).recentFishing(cedarState, user.createdAt);
         gameAnswer = await gameQuery.answer(
-          recent: recentIslandContext,
+          recent: gameRetry == null ? recentIslandContext : islandHistory.reversed
+              .where((m) => m.isUser && m.createdAt.isBefore(user.createdAt) &&
+                  user.createdAt.difference(m.createdAt) < const Duration(hours: 2))
+              .take(4).toList().reversed.map((m) => m.content).toList(),
           arcadeRecent: arcadeHint,
           valleyBound: gameQuery.named.isEmpty && await link.linked(),
           canPlan: () => !agentProgress.stalled && agentPlanningRounds < planningRoundLimit(),
@@ -2043,8 +2054,7 @@ $finalGenerationReminder
           },
           read: (source) async {
             effectiveCancellation.throwIfCancelled();
-            if (!await db.brainWorkFenceCurrent(originalAttempt.brainFence) ||
-                !await db.isGenerationRunCurrent(job.id, runToken: job.runToken)) {
+            if (!await currentRead()) {
               throw const GenerationSuspendedException('游戏查询已停止');
             }
             if (agentPlanningRounds == 0) agentPlanningRounds = 1;
@@ -2053,11 +2063,10 @@ $finalGenerationReminder
                 service: islandService, user: user.content, recent: const [],
                 owner: islandOwner, messageId: user.id, messageAt: user.createdAt,
                 allowWrites: false,
-                cancelled: () async => effectiveCancellation.isCancelled ||
-                    !await db.brainWorkFenceCurrent(originalAttempt.brainFence) ||
-                    !await db.isGenerationRunCurrent(job.id, runToken: job.runToken),
+                cancelled: () async => !await currentRead(),
               );
               final facts = await session.readGameRecord(
+                retry: gameRetry,
                 execute: (task,execute) => executeTaskPlan(task, maxCalls: 1, privateIslandExecutor: execute),
               );
               if (!await session.current) {
@@ -2068,7 +2077,7 @@ $finalGenerationReminder
                 displayText: '鱼缸岛战绩核对', promptData: facts ?? '本次未能核实岛上战绩。');
             }
             final task = source == GameSource.valley
-                ? await AgentToolPlanner.valleyForTurn(user.content, link, selected: true)
+                ? await AgentToolPlanner.valleyForTurn(user.content, link, selected: true, retry: gameRetry)
                 : const AgentToolPlan(calls: [AgentToolCall(toolId: ArcadeRecordRead.id,
                     arguments: {}, reasonTag: 'arcade_record')]);
             final results = task == null ? const <AgentToolResult>[] :
@@ -2078,6 +2087,7 @@ $finalGenerationReminder
                 promptData: '未取得当前授权下的记录，不能据此推断结果。');
           },
         );
+        if (!await currentRead()) throw const GenerationSuspendedException('游戏查询已停止');
         // Preserve the scope of a terse answer even if it omits the game
         // name. A multi-game comparison requires attribution per statement.
         if (!gameQuery.compare && agentToolResults.isNotEmpty &&
@@ -3074,7 +3084,7 @@ $finalGenerationReminder
         return const GenerationRunResult(status: 'suspended');
       }
       agentAttachmentsCommitted = true;
-      if (expressingIsland && gameQuery == null) {
+      if (expressingIsland && gameQuery == null && gameRoute.allowIslandWrites) {
         try { await privateIsland?.committed(assistant.content); }
         catch (_) { /* An optional receipt marker cannot roll back a committed answer. */ }
       }

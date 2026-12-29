@@ -18,7 +18,7 @@ class ValleyFishingTool {
   ]);
 
   static Future<AgentToolResult> run(ValleyFishingLink link, String text,
-      Future<bool> Function() current) async {
+      Future<bool> Function() current, {GameRecordQuery? retry}) async {
     AgentToolResult unavailable(FishingFailure failure) => AgentToolResult(
       toolId: id,
       status: AgentToolStatus.noResult,
@@ -27,7 +27,7 @@ class ValleyFishingTool {
       promptData: '拉拉米山谷本次没能核实。' + failure.message +
           ' 不要沿用以前的结果、猜测钓到什么或把未查到当作空竿。',
     );
-    if (!request(text)) {
+    if (GameRecordQuery.checked(text, retry)?.allows(GameSource.valley) != true) {
       return const AgentToolResult(toolId: id, status: AgentToolStatus.blocked,
         displayText: '本轮未请求山谷钓鱼记录', promptData: '没有读取山谷。');
     }
@@ -53,11 +53,11 @@ class ValleyFishingTool {
   }
 
   static Future<AgentToolResult> execute(AppDatabase db, String raw, String messageId,
-      bool Function() cancelled) =>
+      bool Function() cancelled, {GameRecordQuery? retry}) =>
     run(ValleyFishingLink.local(db), raw, () async {
       if (messageId.isEmpty || cancelled()) return false;
       final message = await db.messageById(messageId);
       return message != null && message.role == 'user' &&
           message.content == raw && !cancelled();
-    });
+    }, retry: retry);
 }

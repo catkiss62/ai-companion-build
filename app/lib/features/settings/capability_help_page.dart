@@ -270,6 +270,7 @@ class CapabilityHelpPage extends StatelessWidget {
             children: [
               _HelpParagraph('同一部手机需要 Android 12 或更新版本。先在山谷的存档设置里选一位居民并授权，再到“更多 → 能力 → 小鲸鱼山谷”核对并绑定。'),
               _HelpParagraph('授权后钓完鱼并保存，在这里核对最近一竿，或在普通聊天里问“你刚才在山谷钓到什么了？”只查已保存的结果，不会启动游戏或推进时间。'),
+              _HelpParagraph('问完鱼获可以接着说“再查查”或“我问的是山谷”。换过话题后，请重新说清游戏名和想查的结果。'),
               _HelpParagraph('换档、回溯或重新授权后请重新核对。在小鲸鱼里可以解除本机绑定，在山谷里可以关闭授权。'),
             ],
           ),

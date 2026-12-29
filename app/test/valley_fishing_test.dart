@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool_planner.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool_registry.dart';
+import 'package:ai_companion_localfirst/core/agent/game_record_query.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/agent/valley_fishing_tool.dart';
 import 'package:ai_companion_localfirst/core/valley/valley_fishing.dart';
 import 'package:ai_companion_localfirst/features/valley/valley_link_page.dart';
@@ -43,6 +45,23 @@ Matcher failure(String code) => throwsA(isA<FishingFailure>()
     .having((e) => e.code, 'code', code));
 
 void main() {
+  test('R29.7.2 计划与执行共享同轮追问，替换原话后不读', () async {
+    const text = '好，再去查查';
+    final d = Device();
+    await d.bind();
+    final retry = GameRecordQuery.forTurn(ChatMessage(id:'turn',role:'user',
+        content:text,createdAt:DateTime(2026,12,29,1,2)), [
+      ChatMessage(id:'prior',role:'user',content:'山谷钓到了什么？',
+          createdAt:DateTime(2026,12,29,1))])!;
+    final plan = await AgentToolPlanner.valleyForTurn(text,d.link,selected:true,retry:retry);
+    expect(plan?.calls.single.toolId,ValleyFishingTool.id);
+    final result = await ValleyFishingTool.run(d.link,text,() async => true,retry:retry);
+    expect(result.promptData,contains('鲫鱼'));
+    final count = d.reads;
+    final wrong = await ValleyFishingTool.run(d.link,'别查了',() async => true,retry:retry);
+    expect(wrong.status,AgentToolStatus.blocked);
+    expect(d.reads,count);
+  });
   test('R29.6 agent and executor agree on a compound request', () async {
     final d = Device();
     await d.bind();

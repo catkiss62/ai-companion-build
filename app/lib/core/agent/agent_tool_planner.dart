@@ -31,8 +31,8 @@ class AgentToolPlanner {
   // This device read has no model-supplied arguments. A generic question
   // belongs to the valley only after the user explicitly linked a resident.
   static Future<AgentToolPlan?> valleyForTurn(
-      String text, ValleyFishingLink link, {bool selected = false}) async {
-    final request = GameRecordQuery.parse(text);
+      String text, ValleyFishingLink link, {bool selected = false, GameRecordQuery? retry}) async {
+    final request = GameRecordQuery.checked(text, retry);
     if (request == null || !request.allows(GameSource.valley)) return null;
     if (!selected && request.named.length > 1) return null;
     if (request.named.isEmpty && !await link.linked()) return null;
