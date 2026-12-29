@@ -58,3 +58,10 @@
 - 判断事项进展时，先看原话中的说话人、疑问、计划、条件和否定。提示词、主动追问及整理提案共用 `MemoryLifecyclePolicy`。测试见 `lifecycle_v610_test.dart`。
 - `DerivedSourceStore` 只沿可核对的双向 change 关系恢复前一版。新版还有独立来源、人工改动、后续替换或锁定时保留当前结果。明确纠错撤回不恢复旧错误，推断确认撤回后按证据降级。见 `revision_undo_v610_test.dart`。
 - `AgentToolRunner` 按发问时刻解析用户指定的日期。检索改写、来源目录、原话和摘要读取与翻页都须保留时间范围。长期资料仍可提供背景，不能证明指定日期的发言。见 `conversation_history_v042126_test.dart`。
+
+### R29.7 拉拉米山谷的记忆范围
+
+- 主 App 只读最近一竿。单游戏核对成功时，回复的 WorldBookTurnContext 保存 valley_cast_v1 布尔值，不存授权、居民或存档标识。多游戏比较不把整轮归给一款游戏。
+- [ValleyMemoryOrigin](../../lib/core/memory/valley_memory_origin.dart) 按正文与当前证据判断。MemoryExtractor 先剔除模型返回的本地标记，再按提议位置核对。符合条件的共同经历保留对话与修订来源，并写入 valley_experience_v1 和两个标签。旧条目不只凭标签归类。
+- 日常召回、主动回忆、原文候选与相邻片段分别核实。DreamContract 和 DreamStore 按证据指纹保留 game_source，梦境的背景材料不能单独作为新证据。普通山谷地名、用户介绍各游戏的用途和其他游戏的钓鱼记录都要分开。
+- 回归入口为 valley_fishing_test.dart、r297_valley_memory_test.dart 和 r297_valley_dream_test.dart。验证项目分工仍能正常提取、未核实结果不产生本地来源、历史修订保留范围、撤回证据后旧理解失效。真机步骤见[山谷联动计划](../LLM_VALLEY_PLAN.md)。
