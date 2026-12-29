@@ -349,7 +349,7 @@ class QqRuntime {
     // The batch cursor covers all arrivals. Its last row need not be the
     // platform message we respond to, or define that message's reply window.
     var replyRow = b.rows.last;
-    final batchStamp=[for(final r in b.rows)<String,Object?>{'table':'qq_archive','id':r['id'],'version':r['version']}];
+    final batchStamp=[...b.inheritedStamp,for(final r in b.rows)<String,Object?>{'table':'qq_archive','id':r['id'],'version':r['version']}];
     List<Map<String,Object?>> qqStamp=[],echoStamp=[],pendingStamp=[],webStamp=[];Map<String,Object?>? mainStamp;String? stickerStamp,styleStamp;
     Future<bool> current() async {
       if(!await _enabled() || now().millisecondsSinceEpoch-QqBatch.eventTime(replyRow)>=replyWindow || !await store.current(fence)) return false;
@@ -370,6 +370,7 @@ class QqRuntime {
     final client=clientFactory(() async=>!await current());_clients.add(client);
     final tasks=QqReplyTasks(store);QqPendingReply? prior;Map<String,dynamic>? reusedDraft;
     var ownsDrawing=false,sentAny=false,imageSent=false,continuedPrior=false;
+    QqPendingReply? deferredContinuation;
     var wakingGroup = false;
     int? firstWakeReceipt;
     var wakeCommitted = false;
@@ -399,9 +400,10 @@ class QqRuntime {
           material.parts.every((part)=>(part['text'] as String).trim().isEmpty);
       })) {await store.mark(b,'watching');status('watching');return;}
       if(b.group && !o.groups.contains(b.target)) {await store.mark(b,'watching');status('watching');return;}
-      final quote = mixed && !mentioned
+      var quote = mixed && !mentioned
           ? await reader.latestAssistantQuote(b.rows,resetAt:reset,stamp:batchStamp) : null;
-      final fixed = mixed ? QqGroupJudge.dayTarget(b.rows,directSeqs,quote:quote) : null;
+      final fixed = mixed ? QqGroupJudge.dayTarget(b.rows,directSeqs,
+          quote:quote,suggestion:b.recoveryTarget) : null;
       var targetResolved = !mixed || fixed != null;
       if (fixed != null) replyRow = fixed;
       if (wakingGroup) {
@@ -430,13 +432,17 @@ class QqRuntime {
         final count=await store.groupRepliesSince(now().subtract(const Duration(hours:1)).millisecondsSinceEpoch);
         if(count>=120) {await store.mark(b,'rate_limited');status('group_rate_limited');return;}
       }
-      if (!wakingGroup) prior=await tasks.pending(b,now().millisecondsSinceEpoch,policy(c,o));
+      if (!wakingGroup && targetResolved) {
+        prior=await tasks.pending(b,now().millisecondsSinceEpoch,policy(c,o),
+            targetSeq:fixed?['seq'] as int?);
+      }
       if(prior!=null && !await tasks.fits(b,prior)) {
-        await tasks.consume(b,prior,cancel:false);prior=null;
+        if (!b.group) await tasks.consume(b,prior,cancel:false);
+        prior=null;
       }
       pendingStamp=prior?.stamp??[];
       final model=await FirstChannelModel.read(store.db);
-      String visionQuestion() => wakingGroup || QqMessageMaterial.fromRow(replyRow).imageOrigins.isNotEmpty
+      String visionQuestion() => wakingGroup || !targetResolved || QqMessageMaterial.fromRow(replyRow).imageOrigins.isNotEmpty
           ? '' : QqVisionReview.followupQuestion(replyRow);
       var followupQuestion = visionQuestion();
       final visionAt = now().millisecondsSinceEpoch;
@@ -572,12 +578,13 @@ class QqRuntime {
             (r['seq'] as int)<(latestOwn.single['seq'] as int)).map((r)=>r['seq']).toList(),
           'temporal_notice':'这里只表示本地入档先后，不是绝对送达先后。临近发送/回执时到达的发言可能已看过她的消息，结合确认引用、对象和语义判断；也可承接更早的她，不能只因同题材认作连续互动。'});
         status('checking_group');
+        final focusRows = await reader.participationFocus(b.rows,stamp:smallStamp,resetAt:reset,
+            prioritySeq:fixed?['seq'] as int?);
         String decision;final cancellation=GenerationCancellationToken();_activeDecision=cancellation;
         try {decision=await judge.decide(model:model,card:'${QqArchiveReader.bound(o.core,1400)}\n只读节律：${rhythm.small}\nApp只读状态：${jsonEncode(await driveProjection())}\n她上次参与：${b.conversation['last_reply_at']}\n现在：${now().toIso8601String()}',
           messages:recent,mentioned:mentioned,newMessageSeqs:b.rows.map((r)=>r['seq'] as int).toList(),
           mixedSenders:mixed,fixedTarget:fixed?['seq'] as int?,
-          newMessages:await reader.participationFocus(b.rows,stamp:smallStamp,resetAt:reset,
-              prioritySeq:fixed?['seq'] as int?),
+          newMessages:focusRows,
           songContext: songIntent==null ? const {} : {
             'candidate':songIntent.action,
             if(songIntent.menuAnswer && menu!=null) 'displayed':menu.text,
@@ -587,11 +594,19 @@ class QqRuntime {
         } catch(error) {rethrow;}
         finally {cancellation.cancel();if(identical(_activeDecision,cancellation)) _activeDecision=null;}
         // Re-read evidence after the async judge; the claimed row is a snapshot.
-        Future<void> refreshTarget() async {
+        Future<void> refreshTarget({int? reviewed}) async {
           final fresh = await store.directMentionSeqs(b,consume:true);
           mentioned = fresh.isNotEmpty;
           if (!mixed) return;
-          final target = QqGroupJudge.dayTarget(b.rows,fresh,quote:quote,suggestion:judge.replySeq);
+          if (!mentioned) {
+            final proof = <Map<String,Object?>>[];
+            final latest = await reader.latestAssistantQuote(b.rows,resetAt:reset,stamp:proof);
+            if (latest != quote) batchStamp.addAll(proof);
+            quote = latest;
+          }
+          final target = QqGroupJudge.dayTarget(b.rows,fresh,quote:quote,
+              suggestion:reviewed ?? judge.replySeq);
+          final wasResolved = targetResolved;
           targetResolved = target != null;
           if (target == null || target['seq'] != judge.replySeq) {
             // A batch-wide hint for a different speaker is not permission to
@@ -599,7 +614,7 @@ class QqRuntime {
             judge.publicLookup = 'skip';
             judge.pendingRelation = 'unclear';
           }
-          if (target == null || target['seq'] == replyRow['seq']) return;
+          if (target == null || wasResolved && target['seq'] == replyRow['seq']) return;
           replyRow = target;
           followupQuestion = visionQuestion();
           followupObserved = false;
@@ -619,26 +634,55 @@ class QqRuntime {
           if(old!=null && await current())await singingRequests.withdraw(old,b.through);
         }
         if(mentioned && decision=='watch')decision='direct';
-        if(QqGroupParticipation.addressed(decision,mentioned:mentioned))await tasks.addressed(b);
-        if(prior!=null) {
-          if(const {'resolved','cancelled','changed'}.contains(judge.pendingRelation)) {
-            await tasks.consume(b,prior,cancel:true);prior=null;
-          } else if(judge.pendingRelation=='continue' && QqGroupParticipation.addressed(decision,mentioned:mentioned)) {
-            continuedPrior=await tasks.consume(b,prior,cancel:false);
-            if(continuedPrior) {reusedDraft=prior.draft;pendingStamp=prior.stamp;}
-            else {prior=null;pendingStamp=[];}
-          }
-        }
         if(decision=='watch') {
           await refreshTarget();
           if(!mentioned) {await store.mark(b,'watching');status('watching');return;}
-          await tasks.addressed(b);
         }
         drawingAddressed=QqGroupParticipation.addressed(decision,mentioned:mentioned);
         // Semantic attention is decided BEFORE ordinary participation limits.
         // A real exchange can continue without repeated @ or a 90-second gap.
         if(!drawingAddressed) {
           if(((await driveProjection())['fatigue']??0)>=.85) {await store.mark(b,'low_energy');status('group_low_energy');return;}
+        }
+        if (!targetResolved) {
+          int? reviewed;
+          try {
+            reviewed = await judge.reviewTarget(model:model,focus:focusRows,recent:recent,current:current);
+          } catch (error) {
+            if (!await current()) rethrow;
+            await store.recordFailure(fence,phase,error,operation:b.id,conversation:cid);
+          }
+          await refreshTarget(reviewed:reviewed);
+          if (!targetResolved) {await store.mark(b,'watching');status('watching');return;}
+          drawingAddressed = QqGroupParticipation.addressed(decision,mentioned:mentioned);
+        }
+        if (!await current()) throw const BrainWorkInvalidated();
+        final selectedSeq = replyRow['seq'] as int;
+        // A late mention can change the addressee between selection and use.
+        // Do not carry another member's delivery facts into the public reply.
+        if (prior != null && prior.triggerSeq != selectedSeq) {
+          prior=null;pendingStamp=[];
+        }
+        if (drawingAddressed) {
+          await tasks.addressed(b,targetSeq:selectedSeq);
+          if (prior!=null) {
+            if (const {'resolved','cancelled'}.contains(judge.pendingRelation) ||
+                !mixed && judge.pendingRelation=='changed') {
+              await tasks.consume(b,prior,cancel:true,targetSeq:selectedSeq);
+              prior=null;pendingStamp=[];
+            } else if(judge.pendingRelation=='continue') {
+              // In a mixed batch an @ can still change while the draft is being
+              // checked. Commit the handoff only after the final target check.
+              if (mixed) {
+                deferredContinuation = prior;
+                reusedDraft = prior.draft;
+              } else {
+                continuedPrior=await tasks.consume(b,prior,cancel:false,targetSeq:selectedSeq);
+                if(continuedPrior) {reusedDraft=prior.draft;pendingStamp=prior.stamp;}
+                else {prior=null;pendingStamp=[];}
+              }
+            }
+          }
         }
         if (songIntent != null && drawingAddressed) {
           if (!await current()) throw const BrainWorkInvalidated();
@@ -857,7 +901,19 @@ class QqRuntime {
         data+='\n未查到这位发言人在本群的歌曲投递回执。日常说话的语音不能证明发过歌。';
       }
       var collectionFact = '本轮没有收藏图片。';
-      final checkingCollection = b.rows.any((row) =>
+      // A bystander's collection request cannot borrow this target's direct address.
+      if (mixed) {
+        if (plan.requested && plan.requester != replyRow['sender']) {
+          collection = null;
+          plan.requester = null;
+        }
+        // Keep all actual exclusions. Attribute a withdrawal only to its author.
+        if (plan.vetoed) {
+          final personal = QqCollectionPlan()..read(requestRows.toList(),_visionReview,visionAt,reset);
+          plan.vetoed = personal.vetoed;
+        }
+      }
+      final checkingCollection = requestRows.any((row) =>
           QqCollectionRequest.checking(row['content'] as String, linked:inImageContext(row)));
       if (checkingCollection && !plan.requested) {
         collection = null;
@@ -921,6 +977,10 @@ class QqRuntime {
       final collectingAuthor = plan.requester ?? collection?.source['sender'];
       Future<bool> collectionCurrent() async {
         if (!await current()) return false;
+        if (mixed) {
+          final direct = await store.directMentionSeqs(b);
+          if (direct.isNotEmpty && QqGroupJudge.dayTarget(b.rows,direct)?['seq'] != replyRow['seq']) return false;
+        }
         final later = await (await store.db.database).query('qq_archive',
           columns:['content','mentioned'],
           where:"conversation_id=? AND role='user' AND sender=? AND seq>? "
@@ -1008,7 +1068,7 @@ class QqRuntime {
             ? '这次没能画出来。' : part).toList();
       }
       final checkCollectionReply = plan.requested || plan.vetoed || checkingCollection ||
-          collectCaption != null && collection != null || b.rows.any((row) {
+          collectCaption != null && collection != null || requestRows.any((row) {
             final text = row['content'] as String;
             return QqCollectionRequest.pictureTopic(text, linked:inImageContext(row)) &&
                 (QqMessageMaterial.fromRow(row).imageOrigins.isNotEmpty ||
@@ -1178,6 +1238,10 @@ class QqRuntime {
       await store.mark(b,'generated',text:text,sticker:stickerKey);
       phase='send';
       if (!await targetStillCurrent()) return;
+      if (deferredContinuation != null && !await tasks.consume(b,deferredContinuation,
+          cancel:false,targetSeq:replyRow['seq'] as int)) {
+        await store.mark(b,'context_invalidated');return;
+      }
       var partStartedAt=0,confirmedParts=0;
       await QqReplyDelivery(api).send(group:b.group,target:b.target,messageId:replyRow['platform_id'] as String,
         text:text,messages:parts,fileInfo:fileInfo,current:current,beforeSend:() async {

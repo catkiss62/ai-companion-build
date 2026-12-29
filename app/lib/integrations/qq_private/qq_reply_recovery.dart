@@ -113,7 +113,16 @@ class QqReplyRecovery {
       if(original.length!=ids.length || now-QqBatch.eventTime(original.last)>=windowMs)continue;
       final conversation=(await sql.query('qq_conversations',where:'id=?',whereArgs:[cid],limit:1)).single;
       // Recheck context on recovery. Only paid illustration work can resume from its saved original.
-      final next={key:{'attempts':((retry['attempts'] as num?)?.toInt() ?? 0)+1,'next_at':0},
+      final target = draft[QqReplyTasks.targetKey];
+      // Older sources still invalidate the task, but they are not new triggers.
+      // In particular, never target an @ inherited from an earlier request.
+      final triggers = draft[QqReplyTasks.triggersKey];
+      final active = triggers is List ? original.where((r)=>triggers.contains(r['seq'])).toList() : original;
+      if (active.isEmpty || triggers != null && (triggers is! List || active.length != triggers.length) ||
+          target != null && (target is! int || !active.any((r)=>r['seq']==target))) continue;
+      final next={if (target is int) QqReplyTasks.targetKey:target,
+        if (triggers is List) QqReplyTasks.triggersKey:triggers,
+        key:{'attempts':((retry['attempts'] as num?)?.toInt() ?? 0)+1,'next_at':0},
         if(draft[QqReplyTasks.illustrationStartedKey]==true) ...{
           QqReplyTasks.illustrationStartedKey:true,
           for (final field in ['raw','illustration_blob_id','illustration_description','illustration_reply_to'])
@@ -121,7 +130,9 @@ class QqReplyRecovery {
         }};
       await sql.update('qq_reply_tasks',{'stage':'checking','draft':jsonEncode(next),'updated_at':now},where:'id=?',whereArgs:[row['id']]);
       await sql.update('qq_deliveries',{'state':'checking','updated_at':now},where:'id=?',whereArgs:[row['id']]);
-      return QqBatch(row['id'] as String,conversation,original,fence);
+      return QqBatch(row['id'] as String,conversation,active,fence,recoveryTarget:target as int?,
+          inheritedStamp:[for(final r in original) if (triggers is List && !triggers.contains(r['seq']))
+            {'table':'qq_archive','id':r['id'],'version':r['version']}]);
     }
     return null;
   });

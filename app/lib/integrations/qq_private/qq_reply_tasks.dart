@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
+import '../../core/qq/qq_message_material.dart';
 import 'qq_archive_reader.dart';
 import 'qq_store.dart';
 import 'qq_drawing_policy.dart';
@@ -8,7 +9,8 @@ import 'qq_failure_history.dart';
 import '../../core/database/brain_work_fence.dart';
 
 class QqPendingReply {
-  QqPendingReply(this.row, this.stamp, this.requests, this.delivered);
+  QqPendingReply(this.row, this.stamp, this.requests, this.delivered, {this.triggerSeq});
+  final int? triggerSeq;
   final Map<String, Object?> row;
   final List<Map<String, Object?>> stamp;
   final List<String> requests, delivered;
@@ -107,8 +109,31 @@ class QqReplyTasks {
       'valid':1, 'updated_at':now,
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
-  Future<void> addressed(QqBatch b) => store.write(b.fence, (sql) async {
-    await sql.update('qq_reply_tasks', {'addressed':1}, where:'id=?', whereArgs:[b.id]);
+  // The last seq is a cursor, not necessarily the addressee. Keep all source
+  // stamps for invalidation, but remember the selected outer row separately.
+  static const targetKey = 'group_reply_seq';
+  static const triggersKey = 'group_trigger_seqs';
+  static Map<String,Object?>? _target(List<Map<String,Object?>> rows, int? seq) {
+    if (rows.isEmpty) return null;
+    if (seq == null && rows.any((r) => r['sender'] != rows.last['sender'])) return null;
+    final row = seq == null ? rows.last : rows.where((r) => r['seq'] == seq).firstOrNull;
+    final sender = row?['sender'];
+    if (row == null || row['role'] != 'user' || sender is! String || sender.trim().isEmpty) return null;
+    return row;
+  }
+
+  Future<void> addressed(QqBatch b, {int? targetSeq}) => store.write(b.fence, (sql) async {
+    final target = b.group ? _target(b.rows, targetSeq) : null;
+    if (b.group && target == null) return;
+    final values = <String,Object?>{'addressed':1};
+    if (target != null && b.rows.length > 1) {
+      final row = (await sql.query('qq_reply_tasks',columns:['draft'],
+          where:'id=? AND valid=1',whereArgs:[b.id])).single;
+      final raw = row['draft'] as String;
+      final draft = raw.isEmpty ? <String,dynamic>{} : jsonDecode(raw) as Map<String,dynamic>;
+      values['draft'] = jsonEncode({...draft, targetKey:target['seq']});
+    }
+    await sql.update('qq_reply_tasks', values, where:'id=? AND valid=1', whereArgs:[b.id]);
   });
   Future<void> saveDraft(QqBatch b, Map<String, Object?> draft) => store.write(b.fence, (sql) async {
     final row=(await sql.query('qq_reply_tasks',columns:['draft'],where:'id=?',whereArgs:[b.id],limit:1)).single;
@@ -187,12 +212,38 @@ class QqReplyTasks {
     """,[cid,row['id'],currentId,through,QqStore.hash([cid,through,'mention_evidence']),through]);
     return sibling.isNotEmpty;
   }
-  Future<QqPendingReply?> pending(QqBatch b, int now, String policy) async {
+  // A quote can narrow a sender's match to a specific task. It never
+  // transfers ownership. Only platform fields on original rows/receipts count.
+  static bool _relatedQuotes(QqBatch b, Object? sender,
+      List<Map<String,Object?>> requests, List<Map<String,Object?>> receipts,
+      QqPendingReply pending) {
+    for (final row in b.rows.where((r) => r['sender'] == sender)) {
+      final id = row['reply_to'] as String? ?? '';
+      final material = QqMessageMaterial.fromRow(row);
+      final index = material.reference;
+      if (id.isEmpty && index.isEmpty && material.kind != 'quote') continue;
+      final sources = <Map>[...requests,...receipts,...pending.confirmations];
+      if (!sources.any((r)=>QqArchiveReader.matchesReceipt(id,index,r))) return false;
+    }
+    return true;
+  }
+
+  Future<QqPendingReply?> pending(QqBatch b, int now, String policy, {int? targetSeq}) async {
+    final trigger = b.group ? _target(b.rows, targetSeq) : null;
+    if (b.group && trigger == null) return null;
+    // Filter by the archived speaker before LIMIT so a busy group cannot hide
+    // the caller's own task. Legacy single-sender tasks need no migration.
+    final bySpeaker = trigger == null ? '' : """
+      AND EXISTS (SELECT 1 FROM qq_archive a
+        WHERE a.seq=COALESCE(json_extract(CASE WHEN json_valid(draft) THEN draft ELSE '{}' END,
+          '\$.$targetKey'),qq_reply_tasks.through_seq)
+        AND a.conversation_id=qq_reply_tasks.conversation_id AND a.role='user' AND a.sender=?)
+    """;
     final sql = await store.db.database;
     final rows = await sql.query('qq_reply_tasks',
       where:"conversation_id=? AND id!=? AND valid=1 AND addressed=1 AND expires_at>? AND last_trigger_seq<=? "
-        "AND stage IN ('failed','interrupted','send_uncertain','partially_sent','sent_archive_failed')",
-      whereArgs:[b.cid,b.id,now,b.through], orderBy:'source_at DESC', limit:8);
+        "AND stage IN ('failed','interrupted','send_uncertain','partially_sent','sent_archive_failed') $bySpeaker",
+      whereArgs:[b.cid,b.id,now,b.through,if(trigger!=null)trigger['sender']], orderBy:'source_at DESC', limit:8);
     for (final row in rows) {
       if (row['policy'] != policy || !QqStore.acceptsIngress(row['identity'] as String, b.fence)) continue;
       if ((row['stage']=='failed' || row['stage']=='interrupted') &&
@@ -201,17 +252,56 @@ class QqReplyTasks {
           .map((e) => Map<String,Object?>.from(e as Map)).toList();
       if (!await QqArchiveReader(sql).matches(stamps)) continue;
       final ids = (jsonDecode(row['sources'] as String) as List).cast<int>();
-      final originals = await sql.query('qq_archive', columns:['content'],
+      if (ids.isEmpty || ids.length > maxSources) continue;
+      final originals = await sql.query('qq_archive',
+        columns:['seq','role','sender','content','platform_id','context_meta'],
         where:'conversation_id=? AND seq IN (${List.filled(ids.length, '?').join(',')})',whereArgs:[b.cid,...ids],orderBy:'seq');
-      final sent = await sql.query('qq_archive', columns:['content'],
+      var requests = originals;
+      if (trigger != null) {
+        final raw = row['draft'] as String;
+        Object? stored;
+        if (raw.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(raw);
+            if (decoded is! Map) continue;
+            stored = decoded[targetKey];
+          } on FormatException {
+            continue;
+          }
+        }
+        if (stored != null && stored is! int || originals.length != ids.length ||
+            _target(originals, stored as int?)?['sender'] != trigger['sender']) continue;
+        requests = originals.where((r) => r['sender'] == trigger['sender']).toList();
+      }
+      final sent = await sql.query('qq_archive', columns:['content','platform_id','context_meta'],
         where:"conversation_id=? AND role='assistant' AND id LIKE ?",whereArgs:[b.cid,'reply:${row['id']}:%'],orderBy:'seq');
-      return QqPendingReply(row, stamps, originals.map((r) => QqArchiveReader.bound(r['content'] as String,2000)).toList(),
-        sent.map((r) => QqArchiveReader.bound(r['content'] as String,2000)).toList());
+      final candidate = QqPendingReply(row, stamps, requests.map((r) => QqArchiveReader.bound(r['content'] as String,2000)).toList(),
+        sent.map((r) => QqArchiveReader.bound(r['content'] as String,2000)).toList(),
+        triggerSeq:trigger?['seq'] as int?);
+      if (trigger != null && !_relatedQuotes(b,trigger['sender'],requests,sent,candidate)) continue;
+      return candidate;
     }
     return null;
   }
-  Future<bool> consume(QqBatch b, QqPendingReply pending, {required bool cancel}) => store.write(b.fence, (sql) async {
+  Future<bool> consume(QqBatch b, QqPendingReply pending, {required bool cancel, int? targetSeq}) => store.write(b.fence, (sql) async {
     final fresh = (await sql.query('qq_reply_tasks',where:'id=?',whereArgs:[b.id],limit:1)).single;
+    if (b.group) {
+      final target = _target(b.rows,targetSeq);
+      if (target == null || target['seq'] != pending.triggerSeq || fresh['valid'] != 1 ||
+          fresh['conversation_id'] != b.cid || pending.row['conversation_id'] != b.cid ||
+          pending.row['policy'] != fresh['policy'] || pending.id == b.id) return false;
+      final old = (await sql.query('qq_reply_tasks',where:'id=? AND valid=1',
+          whereArgs:[pending.id])).firstOrNull;
+      if (old == null || old['conversation_id'] != b.cid ||
+          const ['draft','stage','sources','source_stamp','identity','policy']
+          .any((key) => old[key] != pending.row[key])) return false;
+      // A late trusted @ can upgrade a row without changing its version.
+      final mentions = await sql.rawQuery("SELECT seq FROM qq_archive WHERE conversation_id=? "
+          "AND role='user' AND mentioned=1 AND seq IN (SELECT value FROM json_each(?)) "
+          "ORDER BY seq DESC LIMIT 1", [b.cid,jsonEncode(b.rows.map((r)=>r['seq']).toList())]);
+      if (b.rows.any((r) => r['sender'] != target['sender']) &&
+          mentions.isNotEmpty && mentions.single['seq'] != target['seq']) return false;
+    }
     final sources={...(jsonDecode(fresh['sources'] as String) as List).cast<int>(),
       ...(jsonDecode(pending.row['sources'] as String) as List).cast<int>()}.toList()..sort();
     final proofs=<String,Map<String,Object?>>{};
@@ -237,6 +327,10 @@ class QqReplyTasks {
         'expires_at':oldExpiry<expiry?oldExpiry:expiry,
         'source_at':pending.row['source_at'],
         'draft':jsonEncode({...((fresh['draft'] as String).isEmpty?{}:jsonDecode(fresh['draft'] as String) as Map),
+          if (b.group) ...{
+            targetKey:pending.triggerSeq,
+            triggersKey:b.rows.map((r)=>r['seq']).toList(),
+          },
           'inherited_delivery':inherited})},where:'id=?',whereArgs:[b.id]);
     }
     return true;

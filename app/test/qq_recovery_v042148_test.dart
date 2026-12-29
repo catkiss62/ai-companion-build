@@ -31,8 +31,8 @@ void main() {
   var now=DateTime(2026,10,28,12).millisecondsSinceEpoch;
   setUp(() async {db=await AppDatabase.createForTesting(databaseFactoryFfi);store=QqStore(db);now=DateTime(2026,10,28,12).millisecondsSinceEpoch;});
   tearDown(() async {await db.closeForTesting();});
-  Future<int?> add(String id,{bool mention=false,String text='合成问题',String reply='',String context=''}) async => store.append(
-    fence:await store.capture(conversationId:cid),scope:scope,kind:'group',target:'g',platformId:id,sender:'peer',text:text,
+  Future<int?> add(String id,{bool mention=false,String sender='peer',String text='合成问题',String reply='',String context=''}) async => store.append(
+    fence:await store.capture(conversationId:cid),scope:scope,kind:'group',target:'g',platformId:id,sender:sender,text:text,
     observedAt:now,receivedAt:now,mentioned:mention,replyTo:reply,contextMeta:context,policy:'policy');
   Future<QqBatch> claim(int through) async => (await store.claim(await store.capture(conversationId:cid),cid,through,now,policy:'policy'))!;
 
@@ -182,6 +182,125 @@ void main() {
     expect(await tasks.pending(next,now,'policy'),isNull);
     final row=(await (await db.database).query('qq_reply_tasks',where:'id=?',whereArgs:[next.id])).single;
     expect((jsonDecode(row['source_stamp'] as String) as List).length,2);
+  });
+  test('nine newer failures from other members cannot hide the original draft', () async {
+    final tasks = QqReplyTasks(store);
+    final original = await claim((await add('original', mention:true))!);
+    await tasks.saveDraft(original, {'raw':'甲的原稿'});
+    await tasks.failure(original, 'group_boundary');
+    await store.mark(original, 'failed');
+    now += 1000;
+    final probe = await claim((await add('probe'))!);
+    final cached = (await tasks.pending(probe, now, 'policy'))!;
+    await store.mark(probe, 'watching');
+    for (var i = 0; i < 9; i++) {
+      now += 1000;
+      final other = await claim((await add('other-$i', sender:'member-$i', mention:true))!);
+      expect(await tasks.pending(other, now, 'policy'), isNull);
+      if (i == 0) {
+        expect(await tasks.consume(other, cached, cancel:true), isFalse);
+        expect(await tasks.consume(other, cached, cancel:false), isFalse);
+      }
+      await store.mark(other, 'failed');
+    }
+    now += 1000;
+    final follow = await claim((await add('follow'))!);
+    final prior = (await tasks.pending(follow, now, 'policy'))!;
+    expect(prior.id, original.id);
+    expect(prior.draft?['raw'], '甲的原稿');
+    expect(await tasks.consume(follow, prior, cancel:false), isTrue);
+  });
+  test('mixed trigger requires a matching target at lookup and consumption', () async {
+    final tasks = QqReplyTasks(store);
+    final first = await claim((await add('original', mention:true))!);
+    await store.mark(first, 'failed');
+    now += 1000;
+    final target = (await add('follow', text:'继续'))!;
+    final other = (await add('other', sender:'other', text:'不用了'))!;
+    final mixed = await claim(other);
+    expect(await tasks.pending(mixed, now, 'policy'), isNull);
+    expect(await tasks.pending(mixed, now, 'policy', targetSeq:other), isNull);
+    // A real message from the right sender outside the active batch is invalid.
+    expect(await tasks.pending(mixed, now, 'policy', targetSeq:first.through), isNull);
+    final prior = (await tasks.pending(mixed, now, 'policy', targetSeq:target))!;
+    expect(await tasks.consume(mixed, prior, cancel:false), isFalse);
+    expect(await tasks.consume(mixed, prior, cancel:true, targetSeq:other), isFalse);
+    expect(await tasks.consume(mixed, prior, cancel:false, targetSeq:first.through), isFalse);
+    expect((await tasks.pending(mixed, now, 'policy', targetSeq:target))?.id, first.id);
+    expect(await tasks.consume(mixed, prior, cancel:true, targetSeq:target), isTrue);
+    expect(await tasks.pending(mixed, now, 'policy', targetSeq:target), isNull);
+  });
+  test('mixed failures require a saved target and expose only requests from that sender', () async {
+    final tasks = QqReplyTasks(store);
+    await add('unresolved-a');
+    final unresolved = await claim((await add('unresolved-b', sender:'other'))!);
+    await tasks.addressed(unresolved);
+    await store.mark(unresolved, 'failed');
+    now += 1000;
+    final target = (await add('a', text:'甲的请求', mention:true))!;
+    final mixed = await claim((await add('b', sender:'other', text:'乙的插话'))!);
+    expect(await tasks.pending(mixed, now, 'policy', targetSeq:target), isNull);
+    expect(await tasks.pending(mixed, now, 'policy', targetSeq:mixed.through), isNull);
+    await tasks.addressed(mixed, targetSeq:target);
+    await tasks.saveDraft(mixed, {'raw':'给甲的回复'});
+    await tasks.failure(mixed, 'group_boundary');
+    await store.mark(mixed, 'failed');
+    now += 1000;
+    final other = await claim((await add('b-next', sender:'other'))!);
+    expect(await tasks.pending(other, now, 'policy'), isNull);
+    await store.mark(other, 'watching');
+    now += 1000;
+    final follow = await claim((await add('a-next'))!);
+    final prior = (await tasks.pending(follow, now, 'policy'))!;
+    expect(prior.id, mixed.id);
+    expect(prior.requests, ['甲的请求']);
+    expect(prior.draft?['raw'], '给甲的回复');
+    expect(await tasks.consume(follow, prior, cancel:false), isTrue);
+  });
+  test('R29.7.5 a quote narrows to the sender’s own original or confirmed receipt', () async {
+    final tasks = QqReplyTasks(store);
+    final a = await claim((await add('origin-a',mention:true))!);
+    store.received(a,1,platformId:'reply-a',platformIndex:'index-a');
+    await tasks.confirmed(a,1,'甲的回执',false,'');
+    await store.mark(a,'sent_archive_failed');
+    now += 1000;
+    final b = await claim((await add('origin-b',mention:true))!);
+    await store.mark(b,'failed');
+    Future<QqPendingReply?> probe(String id,String reply,{String index='',String sender='peer'}) async {
+      now += 1000;
+      final batch = await claim((await add(id,sender:sender,reply:reply,
+          context:QqMessageMaterial(kind:'quote',reference:index).encode()))!);
+      final candidate = await tasks.pending(batch,now,'policy');
+      await store.mark(batch,'watching');
+      return candidate;
+    }
+    expect((await probe('one','origin-a'))?.id,a.id);
+    expect((await probe('two','reply-a',index:'index-a'))?.id,a.id);
+    expect(await probe('three','reply-a',index:'index-b'),isNull);
+    expect(await probe('four','reply-a',sender:'other'),isNull);
+    expect(await probe('five','unknown'),isNull);
+    expect((await probe('six','origin-b'))?.id,b.id);
+  });
+  test('R29.7.5 an inherited mention is evidence only, never a new retry target', () async {
+    final tasks = QqReplyTasks(store);
+    final recovery = QqReplyRecovery(store);
+    final old = await claim((await add('earlier',mention:true))!);
+    await store.mark(old,'failed');
+    now += 1000;
+    final seq = (await add('follow'))!;
+    final next = await claim((await add('other',sender:'other'))!);
+    await tasks.addressed(next,targetSeq:seq);
+    final prior = (await tasks.pending(next,now,'policy',targetSeq:seq))!;
+    expect(await tasks.consume(next,prior,cancel:false,targetSeq:seq),isTrue);
+    expect(await recovery.markFailedAndDefer(next,now),isTrue);
+    now += 18000;
+    final retry = (await recovery.claim(next.fence,cid,now,'policy'))!;
+    expect(retry.recoveryTarget,seq);
+    expect(retry.rows.map((r)=>r['seq']),[seq,next.through]);
+    expect(retry.inheritedStamp.single['id'],old.rows.single['id']);
+    final sql = await db.database;
+    await sql.delete('qq_archive',where:'seq=?',whereArgs:[old.through]);
+    expect(await QqArchiveReader(sql).matches(retry.inheritedStamp),isFalse);
   });
   test('unknown or partial delivery never supplies a resendable draft',() async {
     final first=await claim((await add('first',mention:true))!);final tasks=QqReplyTasks(store);

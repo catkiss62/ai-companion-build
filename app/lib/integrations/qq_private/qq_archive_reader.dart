@@ -105,16 +105,29 @@ class QqArchiveReader {
     if(b>0 && b<text.length && text.codeUnitAt(b-1)>=0xd800 && text.codeUnitAt(b-1)<=0xdbff) b--;
     return text.substring(a,b<a?a:b);
   }
+  // A platform can provide a message ID, a receipt index, or both. A known
+  // conflict must not pass just because the other field happens to match.
+  static bool matchesReceipt(String id, String index, Map receipt) {
+    final storedId = receipt['platform_id'] ?? '';
+    final storedIndex = receipt['platform_index'] ?? QqMessageMaterial.fromRow(
+        {'context_meta':receipt['context_meta']}).index;
+    final compareId = id.isNotEmpty && storedId != '';
+    final compareIndex = index.isNotEmpty && storedIndex != '';
+    return (compareId || compareIndex) && (!compareId || id == storedId) &&
+        (!compareIndex || index == storedIndex);
+  }
+
   Future<Map<String,Object?>?> _quotedAssistant(Map<String,Object?> row,QqMessageMaterial material,{int resetAt=0,int? until,int? through}) async {
     if(row['role']!='user')return null;
     final reply=row['reply_to'] as String? ?? '';
     if(reply.isEmpty && material.reference.isEmpty)return null;
     final rows=await sql.rawQuery("SELECT * FROM qq_archive WHERE conversation_id=? AND role='assistant' "
-      "AND ((platform_id!='' AND platform_id=?) OR (?!='' AND json_extract(CASE WHEN context_meta='' THEN '{}' ELSE context_meta END,'\$.index')=?)) LIMIT 1",
+      "AND ((platform_id!='' AND platform_id=?) OR (?!='' AND json_extract(CASE WHEN context_meta='' THEN '{}' ELSE context_meta END,'\$.index')=?)) LIMIT 2",
       [row['conversation_id'],reply,material.reference,material.reference]);
     // A verified outgoing receipt can arrive after the incoming quote.
     // A caller's explicit snapshot is an upper bound, the quote's seq isn't.
-    if(rows.isEmpty || (rows.single['observed_at'] as int)<resetAt ||
+    if(rows.length != 1 || !matchesReceipt(reply,material.reference,rows.single) ||
+        (rows.single['observed_at'] as int)<resetAt ||
         until!=null && (rows.single['observed_at'] as int)>=until ||
         through!=null && (rows.single['seq'] as int)>through) return null;
     return rows.single;

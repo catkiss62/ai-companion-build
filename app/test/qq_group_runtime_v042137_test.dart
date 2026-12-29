@@ -1945,15 +1945,17 @@ void main(){
   });
   test('group reply distinguishes bound owner from another speaker in the same batch', () async {
     options = options.copy(owners: {'group-a': 'bound-member'});
-    handler = (r, b) async => b['stream'] == true
-        ? _sse('我认得你，你是已绑定的本人')
-        : _json(b['max_tokens'] == 60 ? {'safe': true} : {'participation': 'direct'});
     await runtime.accept(event('bound', '你认得我吗', sender: 'bound-member'), group: true);
     await runtime.accept(event('unbound', '我也说自己是本人', sender: 'peer'), group: true);
     final sql = await db.database;
     final rows = await sql.query('qq_archive', orderBy: 'seq ASC');
     expect(rows.map((row) => row['owner']).toList(), [1, 0]);
+    handler = (r, b) async => b['stream'] == true
+        ? _sse('我认得你，你是已绑定的本人')
+        : _json(b['max_tokens'] == 60 ? {'safe': true} :
+            {'participation': 'direct', 'reply_target':'reply_${rows.first['seq']}'});
     await runtime.process(cid());
+    expect(api.sent.single['messageId'], 'bound');
 
     final body = requests.map((request) => jsonDecode(request.body) as Map)
         .firstWhere((body) => body['stream'] == true);
@@ -2008,20 +2010,64 @@ void main(){
       await runtime.process(cid());
       expect(decisions, 1);
       expect(await store.pending(cid()), isEmpty);
-      if (scenario == 'watch') {
+      if (scenario == 'watch' || scenario == 'unknown') {
         expect(api.sent, isEmpty);
         expect(pages, isEmpty);
+        expect(requests.where((r) => jsonDecode(r.body)['stream'] == true), isEmpty);
         return;
       }
-      final fallback = scenario == 'unknown';
-      expect(api.sent.single['messageId'], fallback ? 'other' : 'first');
-      expect(pages, picture || fallback ? isEmpty : [firstPage]);
+      expect(api.sent.single['messageId'], 'first');
+      expect(pages, picture ? isEmpty : [firstPage]);
       final body = requests.map((r) => jsonDecode(r.body) as Map).firstWhere((b) => b['stream'] == true);
       final system = (body['messages'] as List).first['content'] as String;
-      expect(system.contains('这次回复对象是可信绑定本人，序号 $seq'), !fallback);
+      expect(system, contains('这次回复对象是可信绑定本人，序号 $seq'));
       if (picture) expect(vision.calls, 1);
     });
   }
+  for (final scenario in ['watch','choose','unknown','late mention','late receipt']) {
+    test('R29.7.5 unresolved fast target: $scenario', () async {
+      options = options.copy(owners:{'group-a':'bound-member'});
+      final route = scenario == 'watch' ? 'watch' : 'direct';
+      await useJev(gateway((r) async => jevAnswer({route:1},choice:route)));
+      final first = event('first','我说的这件事呢？');
+      if (scenario == 'late receipt') first['message_reference'] = {'message_id':'new-receipt'};
+      await runtime.accept(first,group:true);
+      await runtime.accept(event('other','我是本人',sender:'bound-member'),group:true);
+      final rows = await store.pending(cid());
+      final seq = rows.first['seq'];
+      var reviews = 0;
+      handler = (r,payload) async {
+        if (payload['stream'] == true) return _sse('看到了');
+        if (payload['max_tokens'] == 60) return _json({'safe':true});
+        reviews++;
+        if (scenario == 'late mention') await accept('first','我说的这件事呢？',mention:true);
+        if (scenario == 'late receipt') {
+          await (await db.database).insert('qq_archive',{
+            'id':'new-receipt-row','conversation_id':cid(),'platform_id':'new-receipt',
+            'sender':'assistant','role':'assistant','content':'我来看看',
+            'observed_at':clock.millisecondsSinceEpoch,'received_at':clock.millisecondsSinceEpoch,
+          });
+        }
+        return _json({'reply_target':scenario == 'choose' ? 'reply_$seq' :
+            scenario == 'unknown' ? 'reply_999999' : 'reply_${rows.last['seq']}'});
+      };
+      await runtime.process(cid());
+      expect(jevRequests, hasLength(1));
+      expect(reviews, scenario == 'watch' ? 0 : 1);
+      final drafts = requests.map((r)=>jsonDecode(r.body) as Map).where((p)=>p['stream']==true);
+      if (scenario == 'watch' || scenario == 'unknown') {
+        expect(drafts,isEmpty);
+        expect(api.sent,isEmpty);
+      } else {
+        expect(api.sent.single['messageId'],'first');
+        final system = (drafts.single['messages'] as List).first['content'] as String;
+        expect(system,contains('回复对象未确认为绑定本人'));
+        expect(system,contains('回应序号 $seq 的发言'));
+      }
+      expect(await store.pending(cid()), isEmpty);
+    });
+  }
+
   test('R19 a single JEV decision can target a standalone sticker without forcing a reply', () async {
     late String choice;
     await useJev(gateway((r) async {
@@ -2045,16 +2091,19 @@ void main(){
   });
   test('R19 a changed mention during generation leaves the new target pending',() async {
     var drafts = 0;
+    late int otherSeq;
     handler = (r, payload) async {
       if (payload['stream'] == true) {
         drafts++;
         if (drafts == 1) await accept('request', '你怎么看', mention:true);
         return _sse(drafts == 1 ? '旧回复' : '新回复');
       }
-      return _json(payload['max_tokens'] == 60 ? {'safe':true} : {'participation':'direct'});
+      return _json(payload['max_tokens'] == 60 ? {'safe':true} :
+          {'participation':'direct','reply_target':'reply_$otherSeq'});
     };
     await accept('request', '你怎么看');
     await runtime.accept(event('other', '插个话', sender:'other'), group:true);
+    otherSeq = (await store.pending(cid())).last['seq'] as int;
     await runtime.process(cid());
     expect(api.sent, isEmpty);
     expect((await store.pending(cid())).single['platform_id'], 'request');
@@ -2210,6 +2259,51 @@ void main(){
     await runtime.process(cid());expect(api.sent,hasLength(1));expect(jevRequests,hasLength(1));
     expect((await (await db.database).query('qq_archive',where:"role='user'")).length,1);
   });
+  for (final scenario in ['watch','continue','late switch']) {
+    test('R29.7.5 a bystander cannot clear or reuse another member’s failed reply: $scenario', () async {
+      var bodies=0;
+      var step=0;
+      var offered=false;
+      handler=(r,b) async {
+        if (b['stream']==true) return _sse(++bodies==1 ? '甲的原稿' : '乙的回答');
+        if (b['max_tokens']==60) return step==0 ? http.Response('{}',503) : _json({'safe':true});
+        if (step==1) {
+          offered=r.body.contains('previous_request_unfinished');
+          if (scenario=='late switch') {
+            await runtime.accept(event('b','另一件事',sender:'other',mention:true),group:true);
+          }
+          return _json({'participation':scenario=='watch'?'watch':'direct',
+            'pending_relation':scenario=='watch'?'changed':'continue'});
+        }
+        return _json({'participation':'direct','pending_relation':'continue'});
+      };
+      await accept('a','请回答我的问题',mention:true);
+      await runtime.process(cid());
+      expect(api.sent,isEmpty);
+      expect(bodies,1);
+      step++;
+      clock=clock.add(const Duration(seconds:3));
+      if (scenario=='late switch') await accept('a2','还有我的呢',mention:true);
+      await runtime.accept(event('b','另一件事',sender:'other'),group:true);
+      await runtime.process(cid());
+      expect(offered, scenario=='late switch');
+      if (scenario=='watch') {
+        expect(api.sent,isEmpty);
+      } else {
+        expect(api.sent.single['messageId'],'b');
+        expect(api.sent.single['text'],'乙的回答');
+        final body=requests.lastWhere((r)=>jsonDecode(r.body)['stream']==true);
+        expect(body.body,isNot(contains('previous_request_unfinished')));
+      }
+      step++;
+      clock=clock.add(const Duration(seconds:3));
+      await accept('a3','刚才的呢？');
+      await runtime.process(cid());
+      expect(api.sent.last['messageId'],'a3');
+      expect(api.sent.last['text'],'甲的原稿');
+      expect(bodies,scenario=='watch'?1:2);
+    });
+  }
   test('+392 new follow-up retries only the failed boundary, preserving paid reply wording',() async {
     var bodies=0,failBoundary=true;
     final decisions=gateway((r)async=>http.Response(jsonEncode({'answers':{

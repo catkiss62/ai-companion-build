@@ -18,7 +18,9 @@ import 'qq_reply_tasks.dart';
 import 'qq_singing_intent.dart';
 
 class QqBatch {
-  QqBatch(this.id,this.conversation,this.rows,this.fence);
+  QqBatch(this.id,this.conversation,this.rows,this.fence,{this.recoveryTarget,this.inheritedStamp=const []});
+  final int? recoveryTarget;
+  final List<Map<String,Object?>> inheritedStamp;
   final String id;
   final Map<String,Object?> conversation;
   final List<Map<String,Object?>> rows;
