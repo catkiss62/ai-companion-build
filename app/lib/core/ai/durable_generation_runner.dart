@@ -32,6 +32,8 @@ import '../mcp/cedar_context_intent_judge.dart';
 import '../creative/creative_store.dart';
 import '../agent/turn_execution_store.dart';
 import '../agent/turn_task_intent.dart';
+import '../agent/game_control_review.dart';
+import '../agent/work_action_review.dart';
 import '../agent/turn_goal_verification.dart';
 import '../storage/pending_media_owner.dart';
 import '../creative/creative_play.dart';
@@ -532,25 +534,34 @@ class DurableGenerationRunner {
       final executionStore = TurnExecutionStore(db);
       var taskIntent = (songOnly || islandDirect || gameQuery != null) ? const TurnTaskIntent(available: true) : nsfwRoute.taskIntent.resolvePresentInvitation(
         cedarIntent:nsfwRoute.cedarIntent,certain:nsfwRoute.cedarCertain);
-      if (cedarConfigured && TurnTaskQuestionSet.needsReview(taskIntent,
-          nsfwRoute.cedarIntent, certain:nsfwRoute.cedarCertain)) {
-        taskIntent = TurnTaskIntent.fromJson({...taskIntent.toJson(),
+      final cedarActivityStore = CedarToyActivityStore(db);
+      var cedarState = gameQuery == null ? await cedarActivityStore.loadState()
+          : await CedarToyActivityStore.readStateInTransaction(await db.database);
+      var cedarCatalog = await cedarActivityStore.loadCatalog();
+      final actionTurn = !songOnly && !islandDirect && gameQuery == null &&
+          !user.content.trimLeft().startsWith(InspectionSections.command) &&
+          !ReadInstruction(user.content).noTools;
+      final controlReview = GameControlReview(text:user.content, state:cedarState, catalog:cedarCatalog);
+      final initialTask = taskIntent;
+      if (actionTurn && cedarConfigured && (TurnTaskQuestionSet.needsReview(taskIntent,
+          nsfwRoute.cedarIntent, certain:nsfwRoute.cedarCertain) || controlReview.needsReview(taskIntent))) {
+        taskIntent = TurnTaskIntent.fromJson({...taskIntent.toJson(), 'available':true,
           'unresolved_fields':{...taskIntent.unresolvedFields,'task_game'}.toList(),
           'action_resolution':'authorization_conflict'});
-        final questions = TurnTaskQuestionSet(userText:user.promptContent,
-          state:await CedarToyActivityStore(db).loadState(),works:creativeTargetSnapshot,
-          catalog:await CedarToyActivityStore(db).loadCatalog());
+        final questions = TurnTaskQuestionSet(userText:user.content,
+          state:cedarState,works:creativeTargetSnapshot,catalog:cedarCatalog);
         try {
           final reviewed = await client.jsonCompletion(apiKey:apiKey, endpoint:endpoint,
             model:firstModel, thinking:true, maxTokens:null,
             cancellationToken:effectiveCancellation, usageLane:'agent_task_intent_review',
             messages:[{'role':'system','content':
-              '游戏入口与动作判断互相矛盾。结合真实用户原话、上下文与真实存档统一裁决，'
+              '游戏入口与动作判断互相矛盾或尚未核实。只有用户现在要求控制当前明确存档时才能暂停或恢复，'
+              '不确定、引用、否定或只问功能选 none。结合真实用户原话、上下文与真实存档统一裁决，'
               '不要比较不同题目的百分比。返回JSON task_game、task_game_target、task_duration，'
               '只使用给定选项ID。尊重否定、延期、仅讨论与用户自己玩；'
               '现在去玩/恢复后继续做事是实际行动请求。恢复后推进与单纯控制区分由实际原话决定。'
               '${jsonEncode(questions.questions.map((k,v)=>MapEntry(k,{'instruction':v.instruction,'options':v.options})))}'},
-              {'role':'user','content':jsonEncode({'latest_user_text':user.promptContent,
+              {'role':'user','content':jsonEncode({'latest_user_text':user.content,
                 'recent_context':recent.reversed.take(12).toList().reversed.map((m)=>{'role':m.role,'text':m.promptContent}).toList(),
                 'snapshot':questions.context,'conflicting_intent':taskIntent.toJson(),
                 'entry_judgment':nsfwRoute.cedarIntent})}]);
@@ -561,9 +572,25 @@ class DurableGenerationRunner {
           // evidence that the user never asked to play.
         }
       }
+      // Never transfer a control to a replaced session during review.
+      final changedControl = initialTask.gameControl && initialTask.sessionId.isNotEmpty &&
+          (initialTask.sessionId != taskIntent.sessionId || initialTask.gameId != taskIntent.gameId);
+      final controlAllowed = taskIntent.gameControl && actionTurn && cedarConfigured &&
+          !changedControl && controlReview.permits(taskIntent);
+      if (taskIntent.gameControl && !controlAllowed ||
+          initialTask.gameControl && taskIntent.gameAction == 'play') {
+        taskIntent = TurnTaskIntent.fromJson({...taskIntent.toJson(),
+          'unresolved_fields':{...taskIntent.unresolvedFields,'task_game'}.toList()});
+      }
       final jointReview=taskIntent.actionResolution=='joint_agent_review';
-      final commissionGuidance = taskIntent.commissionGuidance(
-        creativeTargetSnapshot, deepThinking: job.deepThinking);
+      final workReview = WorkActionReview(text:user.content, works:creativeTargetSnapshot,
+          intent:taskIntent, enabled:actionTurn, deepThinking:job.deepThinking,
+          previousAssistant:previous.isNotEmpty && previous.last.isAssistant ? previous.last.content : '');
+      final commissionGuidance = [
+        if (actionTurn && taskIntent.creativeAction == 'commission')
+          taskIntent.commissionGuidance(creativeTargetSnapshot, deepThinking:job.deepThinking),
+        workReview.guidance,
+      ].where((line)=>line.isNotEmpty).join('\n');
       final effectiveCedarIntent=jointReview
           ? (const {'play','resume'}.contains(taskIntent.gameAction) ? 'act_now' : 'chat')
           : nsfwRoute.cedarIntent;
@@ -573,10 +600,20 @@ class DurableGenerationRunner {
           ...{'cedar_toy.play','cedar_toy.manage_activity','cedar_toy.start_timed_play'}};
       final originalUserControlRevision = await executionStore.originalUserControlRevision(user.id);
       var turnGoals = await executionStore.goals(originalAttempt);
+      final oldControl = turnGoals.where((g)=>g.slot==TurnEffectSlot.cedarControl).firstOrNull;
+      final matchingControl = controlAllowed && (oldControl == null || oldControl.authorized &&
+          oldControl.target['game_id']==taskIntent.gameId && oldControl.target['session_id']==taskIntent.sessionId &&
+          oldControl.target['operation']==taskIntent.gameAction);
+      var holdPlay = !actionTurn || !taskIntent.gameExecutionResolved || controlReview.blocksPlay(taskIntent) ||
+          ((oldControl != null || initialTask.gameControl || taskIntent.gameControl) && !matchingControl);
       if (taskIntent.available && (turnGoals.isEmpty ||
           (taskIntent.gameAction=='resume' && !turnGoals.any((g)=>g.slot==TurnEffectSlot.cedarForegroundWrite)))) {
         final existingSlots=turnGoals.map((g)=>g.slot).toSet();
-        turnGoals = [...turnGoals,...taskIntent.goals(user.id).where((g)=>!existingSlots.contains(g.slot)).map((g) => g.slot != TurnEffectSlot.cedarTimedRegistration ? g :
+        // Admit creative goals only from a verified native proposal.
+        turnGoals = [...turnGoals,...taskIntent.goals(user.id).where((g)=>
+            !existingSlots.contains(g.slot) && !WorkActionReview.slots.contains(g.slot) &&
+            (g.slot == TurnEffectSlot.cedarControl ? matchingControl : !holdPlay))
+            .map((g) => g.slot != TurnEffectSlot.cedarTimedRegistration ? g :
           TurnTaskGoal(turnId: g.turnId, slot: g.slot, description: g.description, authorized: g.authorized,
             target: {...g.target, if (originalUserControlRevision != null) 'user_control_revision': originalUserControlRevision},
             durationText: g.durationText, minutes: g.minutes))];
@@ -598,11 +635,14 @@ class DurableGenerationRunner {
       }
       await refreshReceipts();
       final priorRemoteHistory = await executionStore.remoteHistory(user.id);
-      Set<String>? semanticTaskToolIds() => !taskIntent.available ? null : {
-        if (taskIntent.creativeAction == 'commission' && job.deepThinking) 'creative_work.commission',
-        if (taskIntent.creativeAction == 'stop') 'creative_work.stop',
-        if (taskIntent.gameControl) 'cedar_toy.manage_activity',
-      };
+      Set<String> semanticTaskToolIds() => {...workReview.menu}..removeAll(deferredToolIds);
+      var controlSubmitted = false;
+      bool unavailableAction(String id) {
+        if (id == 'cedar_toy.manage_activity') return !matchingControl || controlSubmitted;
+        if (id == 'cedar_toy.play' || id == 'cedar_toy.start_timed_play') return holdPlay;
+        if (id.startsWith('creative_work.')) return !workReview.menu.contains(id);
+        return false;
+      }
 
       await _publishToolRuntime(
         phase: 'thinking',
@@ -649,11 +689,7 @@ class DurableGenerationRunner {
       GenerationReplySource? preambleSource;
       var upstreamReasoningDeltaSeen = false;
       var reasoningDeltaForwardedToSurface = false;
-      final cedarActivityStore = CedarToyActivityStore(db);
-      var cedarState = gameQuery == null ? await cedarActivityStore.loadState()
-          : await CedarToyActivityStore.readStateInTransaction(await db.database);
       var cedarSession = cedarState.activeSession;
-      var cedarCatalog = await cedarActivityStore.loadCatalog();
       var cedarPlayProtocol = await cedarActivityStore.loadPlayProtocol();
       Set<String> excludedGames() => !cedarConfigured ? const {} : CedarConversationTarget.exclusions(
           user.content, cedarCatalog, {for(final s in cedarState.sessions.values) s.gameId:s.displayName});
@@ -742,11 +778,14 @@ class DurableGenerationRunner {
           final excluded = excludedCedarGames.contains(call.arguments['game']) &&
               (const {'cedar_toy.play','cedar_toy.get_guide','cedar_toy.start_timed_play'}.contains(call.toolId) ||
                call.toolId=='cedar_toy.manage_activity' && call.arguments['operation']=='resume');
+          final refused = excluded || unavailableAction(call.toolId) ||
+              (call.toolId.startsWith('creative_work.') &&
+                  !workReview.permits(call.toolId,call.arguments,turnGoals));
           final actual=await agentToolRunner.runPlan(AgentToolPlan(calls:[call]),
             onActivity:emitToolActivity,cancellationToken:effectiveCancellation,eventScopeId:job.id,
             pendingMediaOwner:pendingMediaOwner,userMessageId:user.id,assistantMessageId:job.assistantMessageId,
             latestUserText:user.content,requireExplicitRoomTarget:true,gameRetry:gameRetry,
-            deferredToolIds:excluded ? {...deferredToolIds,call.toolId} : deferredToolIds,
+            deferredToolIds:refused ? {...deferredToolIds,call.toolId} : deferredToolIds,
             deepThinking:job.deepThinking,callIndexOffset: agentToolCalls,maxCalls:1,
             promptWebSources: webPrompt?.publicWebSources ?? const [],
             privateIslandExecutor:privateIslandExecutor);
@@ -823,14 +862,17 @@ class DurableGenerationRunner {
       }
 
       final inspecting = localPlan?.calls.any((c) => c.reasonTag == 'explicit_system_command') ?? false;
-      if (!inspecting && taskIntent.gameControl && taskIntent.gameExecutionResolved) {
+      if (!inspecting && matchingControl) {
         localPlan = AgentToolPlan(calls: [AgentToolCall(toolId: 'cedar_toy.manage_activity',
           arguments: {'operation': taskIntent.gameAction, 'game': taskIntent.gameId}, reasonTag: 'explicit_request')]);
-      } else if (!inspecting && taskIntent.creativeAction == 'stop' && taskIntent.creativeExecutionResolved) {
-        localPlan = AgentToolPlan(calls: [AgentToolCall(toolId: 'creative_work.stop',
-          arguments: {'work_id': taskIntent.workId}, reasonTag: 'explicit_request')]);
       }
       if (localPlan != null) { await runLocalPlan(localPlan); await refreshReceipts(); }
+      if (matchingControl) {
+        controlSubmitted = true;
+        if (!agentToolResults.any((r)=>r.toolId=='cedar_toy.manage_activity' && r.succeeded)) {
+          holdPlay = true;
+        }
+      }
       // Legacy special-style snapshots stay in the schema only for backup
       // compatibility. New ordinary-chat roleplay provenance comes from the
       // prompt's world-book context.
@@ -907,7 +949,7 @@ class DurableGenerationRunner {
       final cedarSkillActive =
           (cedarDirectRequest || cedarSessionActive || cedarContextAvailable) &&
           cedarConfigured;
-      if (!taskIntent.available && cedarSkillActive && CedarTimedPlayTaskStore.hasDuration(user.content) &&
+      if (!holdPlay && !taskIntent.available && cedarSkillActive && CedarTimedPlayTaskStore.hasDuration(user.content) &&
           !turnGoals.any((g) => g.slot == TurnEffectSlot.cedarTimedRegistration)) {
         // A duration-shaped candidate is only an unresolved requirement. It
         // cannot grant a timer; the existing semantic planner must select the
@@ -1797,6 +1839,7 @@ class DurableGenerationRunner {
                 if(goal.slot==TurnEffectSlot.creativeControl) ids.add('creative_work.stop');
               }
               ids.removeAll(deferredToolIds);
+              ids.removeWhere(unavailableAction);
               ids.removeWhere(limits.blocks);
               if (!workspaceContinuation && !WorkHistoryLookup.explicit(user.content)) {
                 ids.remove(WorkHistoryLookup.tool);
@@ -1867,7 +1910,7 @@ class DurableGenerationRunner {
         }
       }
 
-      Set<String> cedarStageToolIds() {
+      Set<String> cedarStageCandidates() {
         // Ambiguity blocks writes, not catalog/guide discovery. A model can
         // understand what exists without inventing an execution permission.
         if (cedarSkillActive && taskIntent.available &&
@@ -1900,6 +1943,10 @@ class DurableGenerationRunner {
           ),
         );
       }
+
+      Set<String> cedarStageToolIds() => {...cedarStageCandidates()}
+        ..removeWhere(unavailableAction)
+        ..removeAll(deferredToolIds);
 
       bool cedarLoopEngaged() => cedarSkillActive || agentToolResults.any(
             (result) => result.toolId.startsWith('cedar_toy.'),
@@ -1974,6 +2021,9 @@ $finalGenerationReminder
         ];
       }
 
+      // Completing a simultaneous game control must not preempt review of
+      // a work request. No work authorization exists until that review.
+      final pendingWork = workReview.candidate && !turnGoals.any((g)=>WorkActionReview.slots.contains(g.slot));
       final localPlanClosesLoop = localPlan != null &&
           ((toolRoute.canFinishAfterSummary(
               succeeded: localPlan.calls.length == 1 &&
@@ -1982,8 +2032,8 @@ $finalGenerationReminder
                   localPlan.calls.single.arguments['kind'] == toolRoute.roomKind &&
                   localPlan.calls.single.arguments['view'] == 'summary' &&
                   agentToolResults.any((r)=>r.toolId == 'room_history.read' && r.status == AgentToolStatus.succeeded),
-              otherGoalsPending: TurnGoalVerification.missing(turnGoals,agentToolResults,localReceipts).isNotEmpty)) ||
-           (AgentTaskLoopPolicy.containsProposal(localPlan) &&
+              otherGoalsPending: pendingWork || TurnGoalVerification.missing(turnGoals,agentToolResults,localReceipts).isNotEmpty)) ||
+           (!pendingWork && AgentTaskLoopPolicy.containsProposal(localPlan) &&
               TurnGoalVerification.missing(turnGoals,agentToolResults,localReceipts).isEmpty) ||
            AgentTaskLoopPolicy.hasCommitPendingMedia(agentToolResults));
       final allowIsland = islandDirect && !promptBuild.worldBookContext.hasRoleplay;
@@ -2129,6 +2179,8 @@ $finalGenerationReminder
       var finalRequestMessages = toolsOpen
           ? <Map<String, Object?>>[
               ...baseRequestMessages,
+              if (pendingWork) {'role':'system','content':
+                '另请复核本轮是否确有作品操作要求。游戏等回执不代表作品已处理，作品仍需独立工具回执。'},
               <String, Object?>{
                 'role': 'system',
                 'content': '${taskPlanningInstruction()}\n${agentProgress.prompt}\n${TurnGoalVerification.describe(TurnGoalVerification.missing(turnGoals, agentToolResults, localReceipts))}',
@@ -2322,10 +2374,15 @@ $finalGenerationReminder
 
         var goalsChanged = false;
         for (final call in nativePlan.calls) {
+          if (call.toolId.startsWith('creative_work.')) {
+            final proposal = workReview.proposal(user.id,call.toolId,call.arguments);
+            if (proposal != null && !turnGoals.any((g)=>WorkActionReview.slots.contains(g.slot))) {
+              turnGoals = [...turnGoals, proposal];
+              goalsChanged = true;
+            }
+            continue;
+          }
           TurnEffectSlot? slot;
-          if (call.toolId == 'creative_work.commission') slot = TurnEffectSlot.creativeCommission;
-          if (call.toolId == 'creative_work.stop') slot = TurnEffectSlot.creativeControl;
-          if (call.toolId == 'cedar_toy.manage_activity') slot = TurnEffectSlot.cedarControl;
           if (call.toolId == 'cedar_toy.start_timed_play') slot = TurnEffectSlot.cedarTimedRegistration;
           if (call.toolId == 'cedar_toy.play' && !CedarPlatformActionPolicy.isReadOnlyEvent(
               call.arguments['action'] ?? '', call.arguments['params_json'] ?? '{}')) {
@@ -2356,37 +2413,12 @@ $finalGenerationReminder
           } else if (existing == null && !taskIntent.available) {
             // The existing on-demand tool planner reads the real latest user
             // and chooses this action; a keyword router cannot create goals.
-            final quote = call.arguments['request_quote'] ?? '';
             final duration = call.arguments['duration_text'] ?? '';
             final minutes = CedarTimedPlayTaskStore.durationMinutes(duration, user.content) ?? 0;
-            if (slot == TurnEffectSlot.creativeCommission &&
-                (quote.isEmpty || !user.content.contains(quote))) continue;
             if (slot == TurnEffectSlot.cedarTimedRegistration && minutes == 0) continue;
             final target = <String, String>{if (game.isNotEmpty) 'game_id': game,
               if (slot == TurnEffectSlot.cedarTimedRegistration && originalUserControlRevision != null)
                 'user_control_revision': originalUserControlRevision};
-            if (slot == TurnEffectSlot.cedarControl) {
-              final targetSession = cedarState.sessions[game];
-              if (targetSession == null) continue;
-              target.addAll({'session_id': targetSession.id, 'operation': call.arguments['operation'] ?? ''});
-            }
-            if (slot == TurnEffectSlot.creativeControl) {
-              // The existing planner selected this concrete action. A text
-              // route only exposed it; it cannot itself authorize a stop.
-              final workId = call.arguments['work_id'] ?? '';
-              final work = creativeTargetSnapshot.where((w) => w['id'] == workId).firstOrNull;
-              if (quote.isEmpty || !user.content.contains(quote) || workId.isEmpty || work == null ||
-                  (work['request_id']?.toString() ?? '').isEmpty) continue;
-              target.addAll({'work_id': workId, 'request_id': work['request_id'].toString(), 'operation': 'stop'});
-            }
-            if (slot == TurnEffectSlot.creativeCommission) {
-              final workId = call.arguments['work_id'] ?? '';
-              final work = creativeTargetSnapshot.where((w) => w['id'] == workId).firstOrNull;
-              if (workId.isNotEmpty && (work == null || call.arguments['target_kind'] != 'existing')) continue;
-              if (workId.isEmpty && call.arguments['target_kind'] != 'new_work') continue;
-              target.addAll({'work_id': workId, 'request_id': work?['request_id']?.toString() ?? '',
-                'target_kind': workId.isEmpty ? 'new_work' : 'existing'});
-            }
             turnGoals = [...turnGoals, TurnTaskGoal(turnId: user.id, slot: slot,
               description: slot == TurnEffectSlot.cedarTimedRegistration ? '登记 $minutes 分钟定时游玩' : call.toolId,
               target: target, durationText: duration, minutes: minutes)];

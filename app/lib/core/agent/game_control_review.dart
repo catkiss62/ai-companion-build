@@ -1,0 +1,116 @@
+import '../mcp/cedar_conversation_target.dart';
+import '../mcp/cedar_game_protocol.dart';
+import '../mcp/cedar_toy_activity.dart';
+import 'game_record_query.dart';
+import 'read_instruction.dart';
+import 'turn_task_intent.dart';
+
+/// Admission for a conversational control of an existing Cedar save.
+/// Only the joint reviewer can resolve a conflict. It cannot change what
+/// was quoted, refused, or explicitly addressed to a different game.
+class GameControlReview {
+  GameControlReview({
+    required String text,
+    required this.state,
+    required this.catalog,
+  }) : _raw = text,
+       _text = ReadInstruction.unquoted(text.replaceAllMapped(_quotes,
+           (m) => _control.hasMatch(m[0]!) || _play.hasMatch(m[0]!) ? ' ' : m[0]!)).trim();
+
+  final CedarToyActivityState state;
+  final String catalog, _raw, _text;
+
+  static final _quotes = RegExp(r'「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"|‘[^’]*’|`[^`]*`');
+  static final _pause = RegExp(r'暂停|停一下|停一停|停下|停止|停掉|停玩|(?:先不|别)(?:再)?玩(?:了|这局|这个游戏)|\bpause\b', caseSensitive:false);
+  static final _resume = RegExp(r'恢复|(?:取消|解除)暂停|(?<!继)续玩|\bresume\b',caseSensitive:false);
+  static final _control = RegExp('${_pause.pattern}|${_resume.pattern}',caseSensitive:false);
+  static final _release = RegExp(r'让出|允许切换|换(?:个|别的|其他)游戏');
+  static final _play = RegExp(r'(?:去|开始|接着|继续|再)玩|玩(?:一|几|半|[0-9])|推进|继续(?:把|这局|那局|游戏)|续玩');
+  static final _scope = RegExp(r'游戏|这局|那局|上局|街机');
+  static final _deny = RegExp(r'(?:别|禁止|(?<!能)不(?!可以)).{0,8}(?:恢复|继续|再玩|续玩|(?:解除|取消)暂停|让出|切换|推进)|'
+      r'^(?:那|我|先)?(?:算了|撤回|当我没说|不要了|不用了|别执行)');
+  static final _mention = RegExp(r'假如|如果|比如|举例|转述|原话|说过|[他她]说|只是问|怎么|如何|是否|支持|功能|按钮|已经|明天|以后|^(?:刚才|上次)');
+  static final _question = RegExp(r'能不能|能否|可以|吗|[?？]');
+  static final _delegate = RegExp(r'请(?!问)|帮我|替我|麻烦|给我|please',caseSensitive:false);
+
+  Set<String> _namedTargets(String text) => {
+    for (final s in state.sessions.values)
+      if (_named(text, s.gameId, s.displayName)) s.gameId,
+    for (final g in _catalog)
+      if (_named(text, g.id, g.title)) g.id,
+  };
+
+  static bool _named(String text, String id, String title) =>
+      (id.isNotEmpty && text.toLowerCase().contains(id.toLowerCase())) ||
+      (title.isNotEmpty && text.contains(title)) ||
+      CedarCatalogParser.displayAliases(id).any(text.contains);
+
+  late final _catalog = CedarCatalogParser.parse(catalog);
+  late final _targets = _namedTargets(_text);
+  late final _sources = GameRecordQuery.sources(_text);
+  late final _hasTarget = _scope.hasMatch(_clause) || _namedTargets(_clause).isNotEmpty;
+  late final _blocked = _text.isEmpty || ReadInstruction(_text).noTools ||
+      (_sources.isNotEmpty && !_sources.contains(GameSource.arcade)) ||
+      _text.split(ReadInstruction.split).any((s) => _deny.hasMatch(s.trim()));
+
+  // Keep just the last control clause, so a question followed by a direct
+  // request can be answered. Follow-up play is a separate permission.
+  late final _clauses = _text.split(RegExp(r'[，,。；;！!\n]+|(?<=[?？])')).map((s) => s.trim());
+  static final _workControl = RegExp(r'作品|制作|创作|委托');
+  late final _clause = _clauses.where((s) =>
+      _control.hasMatch(s) && !_workControl.hasMatch(s)).lastOrNull ?? '';
+  static bool _request(String s) => !_mention.hasMatch(s) &&
+      (!_question.hasMatch(s) || _delegate.hasMatch(s));
+  late final _advance = _clauses.any((s) => _play.hasMatch(s) && _request(s) && !_deny.hasMatch(s));
+  late final _operation = _resume.hasMatch(_clause) ? 'resume' :
+      _clauses.any((s) => _release.hasMatch(s) && _request(s)) ? 'pause_and_release' : 'pause';
+  late final _direct = _clause.isNotEmpty && !_blocked &&
+      _request(_clause) &&
+      (_operation == 'resume' || !CedarConversationTarget.pauseVetoed(_text)) &&
+      (_hasTarget || _bareCommand.hasMatch(_clause));
+  static final _bareCommand = RegExp(
+      r'^(?:能不能|可以|请|帮我|麻烦|替我|你|现在|那就|先|只)*'
+      '(?:${_control.pattern})'
+      r'(?:一下|下|吧|了|吗|并让出|[？?])*$',caseSensitive:false);
+
+  bool _current(TurnTaskIntent intent) {
+    final session = state.sessions[intent.gameId];
+    if (session == null || intent.sessionId.isEmpty || session.id != intent.sessionId ||
+        session.gameId != intent.gameId || !session.phase.continuable) return false;
+    if (_targets.isNotEmpty && (_targets.length != 1 || !_targets.contains(intent.gameId))) return false;
+    if (intent.gameAction != 'resume') return state.activeGameId == intent.gameId;
+    if (session.phase != CedarActivityPhase.paused ||
+        CedarConversationTarget.excluded(_text,session.gameId,session.displayName)) return false;
+    // A generic "resume" must not silently switch away from another save.
+    return _targets.isNotEmpty || (state.activeGameId.isNotEmpty
+        ? state.activeGameId == intent.gameId
+        : state.sessions.values.where((s) => s.phase == CedarActivityPhase.paused).length == 1);
+  }
+
+  bool needsReview(TurnTaskIntent intent) {
+    if (intent.actionResolution == 'joint_agent_review' || _blocked ||
+        !state.sessions.values.any((s) => s.phase.continuable)) return false;
+    if (_direct) return intent.gameAction != _operation || !permits(intent);
+    return intent.gameControl && _advance && !_control.hasMatch(_raw);
+  }
+
+  bool permits(TurnTaskIntent intent) {
+    if (!intent.gameControl) return true;
+    if (!intent.available || !intent.gameExecutionResolved || _blocked || !_current(intent)) return false;
+    if (_direct) return intent.gameAction == _operation;
+    // A reviewed invitation can continue a paused save without the literal
+    // word "resume". Never reinterpret an invalid control as an invitation.
+    return intent.gameAction == 'resume' && intent.actionResolution == 'joint_agent_review' &&
+        !_control.hasMatch(_raw) && _advance;
+  }
+
+  bool blocksPlay(TurnTaskIntent intent) {
+    if (intent.gameControl) {
+      return intent.gameAction != 'resume' || !permits(intent) || !_advance;
+    }
+    // A separate request to play survives e.g. “暂停做作品，去玩游戏”.
+    // A denial of play itself must remain local to that action as well.
+    if (_clauses.any((s) => _deny.hasMatch(s) && _play.hasMatch(s))) return true;
+    return _control.hasMatch(_raw) && (!_advance || _direct || _hasTarget);
+  }
+}
