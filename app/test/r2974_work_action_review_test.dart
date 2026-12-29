@@ -19,7 +19,9 @@ const _editHint = TurnTaskIntent(
 const _ready = <String, dynamic>{
   'id': _id, 'title': '星灯', 'request_id': _request, 'status': 'ready',
 };
-const _active = <String, dynamic>{..._ready, 'status': 'building'};
+const _active = <String, dynamic>{
+  'id': _id, 'title': '星灯', 'request_id': _request, 'status': 'building',
+};
 
 WorkActionReview _review(String text, {
   List<Map<String, dynamic>> works = const [_ready],
@@ -155,7 +157,7 @@ void main() {
     const raw = '请先暂停作品制作。';
     const args = {'request_quote': raw};
     const other = <String, dynamic>{
-      ..._ready, 'id': 'work-22222', 'request_id': 'request-22222', 'title': '纸船',
+      'id': 'work-22222', 'request_id': 'request-22222', 'title': '纸船', 'status': 'ready',
     };
     final one = _review(raw, works: const [other, _active], deep: false);
     final goal = one.proposal('turn-a', _stop, args)!;
@@ -179,11 +181,11 @@ void main() {
 
   test('R29.7.4 保留游戏暂停与独立作品指令，紧邻作品卡可以指代', () {
     const card = <String, dynamic>{
-      ..._ready, 'title': '星光',
+      'id': _id, 'title': '星光', 'request_id': _request, 'status': 'ready',
       'recent_card': {'assistant_messages_back': 0, 'caption': '送你一盏小灯'},
     };
     const other = <String, dynamic>{
-      ..._active, 'id': 'work-22222', 'request_id': 'request-22222', 'title': '风车',
+      'id': 'work-22222', 'request_id': 'request-22222', 'title': '风车', 'status': 'building',
     };
     for (final raw in ['暂停白色房间，把小灯作品改成蓝色。', '要不改成碰一下会亮吧',
         '之前做的真好，能不能帮我把它改成蓝色？']) {
