@@ -2078,6 +2078,14 @@ $finalGenerationReminder
                 promptData: '未取得当前授权下的记录，不能据此推断结果。');
           },
         );
+        // Preserve the scope of a terse answer even if it omits the game
+        // name. A multi-game comparison requires attribution per statement.
+        if (!gameQuery.compare && agentToolResults.isNotEmpty &&
+            agentToolResults.last.toolId == 'valley.latest_fishing' &&
+            agentToolResults.last.status == AgentToolStatus.succeeded &&
+            agentToolResults.last.resultCount == 1) {
+          generationWorldBook = promptBuild.worldBookContext.encode(verifiedValleyCast: true);
+        }
       }
       final islandReply = gameQuery != null ? null : await privateIsland?.run(
         rounds:planningRoundLimit()-agentPlanningRounds,calls:toolCallLimit()-agentToolCalls,

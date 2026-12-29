@@ -1,3 +1,4 @@
+import 'valley_memory_origin.dart';
 import '../fishbowl/island_identity.dart';
 import '../fishbowl/island_recall.dart';
 import '../fishbowl/island_service.dart';
@@ -35,6 +36,7 @@ class MemoryBrain {
     DateTime? now,
     Set<String> excludedAssistantSources = const {},
   }) async {
+    final valleyTopic = ValleyMemoryOrigin.admits(ownerText ?? query, query, retrievalMode);
     final scope = IslandRecallScope(mode: retrievalMode,
         ownerText: ownerText ?? query, service: island);
     final admitted = (await db.relevantMemories(
@@ -43,6 +45,7 @@ class MemoryBrain {
       retrievalMode: retrievalMode,
       promptAdmission: true,
       islandScope: scope,
+      valleyTopic: valleyTopic,
       now: now,
       // The room reads shared facts for context, but does not participate
       // in ordinary-chat recall cooldowns or publish private room prompts.
@@ -75,11 +78,11 @@ class MemoryBrain {
         .where((item) => !stableIds.contains(item.id))
         .toList(growable: false);
 
-    final inferences = (await db.relevantMemoryInferences(query, limit: 2, islandScope: scope))
+    final inferences = (await db.relevantMemoryInferences(query, limit: 2, islandScope: scope, valleyTopic: valleyTopic))
         .where((item)=>_allowedDuringPersonalityLearningObservation(item) &&
           !excludedAssistantSources.contains(item.sourceAssistantMessageId))
         .toList(growable: false);
-    final history = (await db.relevantHistoricalMemories(query, limit: 2, islandScope: scope))
+    final history = (await db.relevantHistoricalMemories(query, limit: 2, islandScope: scope, valleyTopic: valleyTopic))
         .where((item)=>_allowedDuringPersonalityLearningObservation(item) &&
           !excludedAssistantSources.contains(item.sourceAssistantMessageId))
         .toList(growable: false);
@@ -108,6 +111,7 @@ class MemoryBrain {
         : await db.recallConversationSummaries(query,
             before: cutoff, notBefore: window?.from);
     final summaries = summaryCandidates
+        .where((s) => valleyTopic || !ValleyMemoryOrigin.experience(s.summary))
         .where((summary) => spoken.admit && (window == null ||
             (window.contains(summary.fromAt) && window.contains(summary.toAt))))
         .where((summary) => !experienceSources.any((m) =>

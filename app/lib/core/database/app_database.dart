@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:io' show Directory, Platform;
 import '../fishbowl/island_recall.dart';
 import '../memory/turn_recall_trace.dart';
+import '../memory/valley_memory_origin.dart';
 import '../phone/phone_history_store.dart';
 import '../memory/local_semantic_index.dart';
 import '../memory/hybrid_memory_ranking.dart';
@@ -10428,6 +10429,7 @@ class AppDatabase {
     bool deferUntilCommit = false,
     bool promptAdmission = false,
     IslandRecallScope? islandScope,
+    bool? valleyTopic,
     void Function(List<MemoryItem>)? onRanked,
     DateTime? now,
   }) async {
@@ -10456,12 +10458,13 @@ class AppDatabase {
     final scored = <({MemoryItem item, double score})>[];
     // Apply the same source boundary before ranking, recording an access or
     // expanding associations. Hidden memories cannot take a visible slot.
+    final allowValley = valleyTopic ?? ValleyMemoryOrigin.admits(query, query, retrievalMode);
     final scope = islandScope ?? IslandRecallScope(mode: retrievalMode);
     final directlyConsideredIds = <String>{};
     for (final row in rows) {
       final item = MemoryItem.fromDb(row);
       if (scope.pending && item.source.startsWith('fishbowl:')) await scope.resolve();
-      if (!scope.allows(item.source)) continue;
+      if (!scope.allows(item.source) || (!allowValley && ValleyMemoryOrigin.scoped(item))) continue;
       if (promptAdmission && !MemoryAdmissionPolicy.forPrompt(item)) continue;
       final decision = MemoryRetrievalPolicy.evaluate(
         query: query,
@@ -10485,11 +10488,14 @@ class AppDatabase {
     final possibleSuccessors = proactive ? <MemoryItem>[] : await MemorySuccessorRecall.find(db,query);
     final candidates = proactive ? <MemoryItem>[] : (await db.query('memory_items',
       where: "${DerivedSourceStore.readableMemory} AND status = 'active' AND semantic_type IN ('current_fact','shared_experience')"))
-      .map(MemoryItem.fromDb).where((item) => !promptAdmission || MemoryAdmissionPolicy.forPrompt(item)).toList();
+      .map(MemoryItem.fromDb)
+      .where((item) => allowValley || !ValleyMemoryOrigin.scoped(item))
+      .where((item) => !promptAdmission || MemoryAdmissionPolicy.forPrompt(item)).toList();
     if (scope.pending && possibleSuccessors.followedBy(candidates).any((m) => m.source.startsWith('fishbowl:'))) {
       await scope.resolve();
     }
-    final successors = possibleSuccessors.where((m) => scope.allows(m.source));
+    final successors = possibleSuccessors.where((m) => scope.allows(m.source) &&
+        (allowValley || !ValleyMemoryOrigin.scoped(m)));
     final semanticItems = scope.pending ? candidates : candidates.where((m) => scope.allows(m.source)).toList(growable: false);
     SemanticQueryTiming semanticTiming = (mode: 'skipped', embeddingMs: null, inferenceMs: null);
     final semanticScores = proactive ? <String,double>{} : await semanticMemoryIndex.search(
@@ -10514,7 +10520,8 @@ class AppDatabase {
             orderBy: 'importance DESC, updated_at DESC', limit: 60)
         : rows;
     final associationPool = associationRows.where((row) => row['source_valid'] != 0).map(MemoryItem.fromDb)
-        .where((item) => scope.allows(item.source))
+        .where((item) => scope.allows(item.source) &&
+            (allowValley || !ValleyMemoryOrigin.scoped(item)))
         .where((item) => (!promptAdmission || MemoryAdmissionPolicy.forPrompt(item)) && !directlyConsideredIds.contains(item.id)).toList(growable: false);
     final associatedSelected = TopicAssociationPolicy.selectAssociated(
       directSeeds: directSelected,
@@ -10691,12 +10698,13 @@ class AppDatabase {
       'pinned DESC, importance DESC, confidence DESC, updated_at DESC',
       limit: 220,
     );
+    final allowValley = ValleyMemoryOrigin.admits(query, query, 'extraction');
     final scope = islandScope ?? IslandRecallScope(mode: 'extraction');
     await scope.resolveFor(rows);
     final scored = <({MemoryItem item, double score})>[];
     for (final row in await DerivedSourceStore.countedRows(await database, rows)) {
       final item = MemoryItem.fromDb(row);
-      if (!scope.allows(item.source)) continue;
+      if (!scope.allows(item.source) || (!allowValley && ValleyMemoryOrigin.scoped(item))) continue;
       final decision = MemoryRetrievalPolicy.evaluate(
         query: query,
         item: item,
@@ -10727,6 +10735,7 @@ class AppDatabase {
     String query, {
     int limit = 3,
     IslandRecallScope? islandScope,
+    bool? valleyTopic,
   }) async {
     final rows = await _lexicalRecallRows(
       'memory_items', 'status = ? AND semantic_type = ? AND retention_score >= ?',
@@ -10736,12 +10745,13 @@ class AppDatabase {
       'importance DESC, confidence DESC, updated_at DESC',
       limit: 120,
     );
+    final allowValley = valleyTopic ?? ValleyMemoryOrigin.admits(query, query, 'userTurn');
     final scope = islandScope ?? IslandRecallScope(mode: 'userTurn');
     await scope.resolveFor(rows);
     final scored = <({MemoryItem item, double score})>[];
     for (final row in await DerivedSourceStore.countedRows(await database, rows)) {
       final item = MemoryItem.fromDb(row);
-      if (!scope.allows(item.source)) continue;
+      if (!scope.allows(item.source) || (!allowValley && ValleyMemoryOrigin.scoped(item))) continue;
       final decision = MemoryRetrievalPolicy.evaluate(
         query: query,
         item: item,
@@ -10766,6 +10776,7 @@ class AppDatabase {
     String query, {
     int limit = 3,
     IslandRecallScope? islandScope,
+    bool? valleyTopic,
   }) async {
     final rows = await _lexicalRecallRows(
       'memory_items', "status = ? AND ((semantic_type = ? AND subject_key <> ?) "
@@ -10776,12 +10787,13 @@ class AppDatabase {
       'updated_at DESC',
       limit: 140,
     );
+    final allowValley = valleyTopic ?? ValleyMemoryOrigin.admits(query, query, 'userTurn');
     final scope = islandScope ?? IslandRecallScope(mode: 'userTurn');
     await scope.resolveFor(rows);
     final scored = <({MemoryItem item, double score})>[];
     for (final row in rows) {
       final item = MemoryItem.fromDb(row);
-      if (!scope.allows(item.source)) continue;
+      if (!scope.allows(item.source) || (!allowValley && ValleyMemoryOrigin.scoped(item))) continue;
       final decision = MemoryRetrievalPolicy.evaluate(
         query: query,
         item: item,

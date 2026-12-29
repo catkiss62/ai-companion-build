@@ -1,3 +1,4 @@
+import 'valley_memory_origin.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -751,6 +752,9 @@ class OriginalRecall {
     _stats['prepare_ms']=_clock.elapsedMilliseconds;
     List<_Doc> ranked=[];
     List<_Doc>? beforeRerank;
+    final valleyTopic = _exam || ValleyMemoryOrigin.admits(clean, searchQuery, 'userTurn');
+    bool visible(List<_Material> items) => valleyTopic || !items.any((m) =>
+        ValleyMemoryOrigin.original(m.message.content, m.message.worldBookContextJson));
     Future<void> rerank({required bool localCandidates}) async {
       if(!_settings.rerank || ranked.isEmpty) return;
       if(!_exam && _clock.elapsedMilliseconds>=_liveMs){
@@ -759,6 +763,7 @@ class OriginalRecall {
         return;
       }
       final top=await _load(ranked.take(complex || _exam ? 40 : 20));
+      top.removeWhere((_, items) => !visible(items));
       _stats['rerank_count']=top.length;
       if(top.isEmpty) return;
       final start=_clock.elapsedMilliseconds;
@@ -917,10 +922,10 @@ class OriginalRecall {
     final live=<_Doc,List<_Material>>{};
     for(final d in ranked){
       final m=candidates[d];
-      if(m==null) continue;
+      if(m==null || !visible(m)) continue;
       live[d]=m;
       final neighbor=adjacent[d];
-      if(neighbor!=null && candidates[neighbor]!=null){
+      if(neighbor!=null && candidates[neighbor]!=null && visible(candidates[neighbor]!)){
         live[neighbor]=candidates[neighbor]!;
       }
     }

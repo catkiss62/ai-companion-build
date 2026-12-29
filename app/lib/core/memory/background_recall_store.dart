@@ -1,3 +1,4 @@
+import 'valley_memory_origin.dart';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../database/app_database.dart';
@@ -62,6 +63,7 @@ class BackgroundRecallStore {
     ? value.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() : [];
   static String day(DateTime now) => '${now.year}-${now.month}-${now.day}';
   static bool eligible(MemoryItem m) => m.isActive && m.sourceValid &&
+    !ValleyMemoryOrigin.scoped(m) &&
     m.kind == 'shared_experience' && m.semanticType == 'shared_experience' &&
     m.attentionState == 'closed' && m.factState != 'cancelled' &&
     m.retentionScore >= .18 && !m.source.contains('|special_style:');

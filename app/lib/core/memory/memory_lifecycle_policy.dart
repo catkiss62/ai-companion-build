@@ -1,3 +1,4 @@
+import 'valley_memory_origin.dart';
 import '../models/memory_item.dart';
 
 class MemoryLifecycleProfile {
@@ -295,7 +296,7 @@ class MemoryLifecyclePolicy {
   }
 
   static bool eligibleForSpontaneousRecall(MemoryItem item) =>
-      item.isActive &&
+      item.isActive && !ValleyMemoryOrigin.scoped(item) &&
       item.attentionState == 'closed' &&
       (item.recallPolicy == 'reminiscence' ||
           item.recallPolicy == 'identity') &&

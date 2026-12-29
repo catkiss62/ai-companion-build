@@ -1,3 +1,4 @@
+import '../memory/valley_memory_origin.dart';
 import '../../features/video/video_records.dart';
 import '../rules/user_address_policy.dart';
 import 'background_cost_policy.dart';
@@ -519,6 +520,11 @@ ${previousAssistant.content}
               'tool':r['tool_id'], 'status':r['status'], 'finished_at':r['finished_at'],
               'result_count':r['result_count']}).toList();
         final extractionModel = await FirstChannelModel.read(db);
+        final valleyOrigin = !memoryEnabled || usedQqReference || style.key.isNotEmpty ||
+                worldBookContext.knowledgeSources.isNotEmpty || db.isSimulation
+            ? ValleyMemoryOrigin.none
+            : ValleyMemoryOrigin.forTurn(personalText, assistant.content,
+                verifiedCast: worldBookContext.valleyCast);
         final islandOrigin = !memoryEnabled || usedQqReference || style.key.isNotEmpty ||
                 worldBookContext.knowledgeSources.isNotEmpty || db.isSimulation
             ? IslandMemoryOrigin.none
@@ -690,7 +696,7 @@ $thoughtContext
 同一约定若双方已认可替代方式并兑现，单独用原drive和topic_key回填thoughts，continuity=resolved，写明实际结局。prior_only旧事仅供核对，提议、假设、玩笑或仅有相似字眼不算兑现，不确定就不更新。
 
 【相关既有长期记忆】
-$memoryCandidateContext${islandOrigin.hint}
+$memoryCandidateContext${islandOrigin.hint}${valleyOrigin.hint}
 
 【本轮回应的主动消息】
 $proactiveContext
@@ -723,6 +729,9 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         // Replace any model-supplied value: this authority belongs exclusively
         // to the pre-request local read, including on durable worker replay.
         result.remove(PostTurnReextract.requestKey);
+        result.remove(ValleyMemoryOrigin.checkpointKey);
+        final valleyMatches = valleyOrigin.confirmed(result['memories']);
+        if (valleyMatches.isNotEmpty) result[ValleyMemoryOrigin.checkpointKey] = valleyMatches;
         result.remove(IslandMemoryOrigin.checkpointKey);
         final islandMatches = islandOrigin.confirmed(result['memories']);
         if (islandMatches.isNotEmpty) result[IslandMemoryOrigin.checkpointKey] = islandMatches;
@@ -817,6 +826,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           proactiveReply: proactiveFeedback != null,
           localSnapshots: result['_local_memory_revision_snapshots_v1'],
           localIslandProposals: result[IslandMemoryOrigin.checkpointKey],
+          localValleyProposals: result[ValleyMemoryOrigin.checkpointKey],
           localTimeSources: result['_local_memory_time_sources_v1'],
           requireTimeSources: result.containsKey('_local_memory_time_sources_v1'),
           sourceContextJson: result['_local_memory_source_context_v1'] as String? ??
@@ -1665,6 +1675,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     bool proactiveReply = false,
     required Object? localSnapshots,
     Object? localIslandProposals,
+    Object? localValleyProposals,
     Object? localTimeSources,
     bool requireTimeSources = false,
     String sourceContextJson = '',
@@ -1697,6 +1708,11 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     }
     final proposals = rawMemories.take(5).whereType<Map>()
         .map((raw) => Map<String, dynamic>.from(raw)).toList();
+    final valleyItems = <Map<String, dynamic>>{
+      if (localValleyProposals is List)
+        for (final index in localValleyProposals.whereType<int>())
+          if (index >= 0 && index < proposals.length) proposals[index],
+    };
     final islandItems = <Map<String, dynamic>>{
       if (localIslandProposals is List)
         for (final index in localIslandProposals.whereType<int>())
@@ -1880,8 +1896,13 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       final island = islandItems.contains(item) && !hasSpecialStyle && !knowledgeReferenceActive &&
           !externalQqReference && videoCorrectionQuote.isEmpty && kind == 'shared_experience' &&
           semantic == 'shared_experience' && !revision && action == 'append';
-      final storedContent = island ? IslandMemoryOrigin.withOrigin(content) : content;
-      if (island && claimedContents.contains(storedContent.trim())) {
+      final valley = !island && valleyItems.contains(item) && !hasSpecialStyle &&
+          !knowledgeReferenceActive && !externalQqReference && videoCorrectionQuote.isEmpty &&
+          kind == 'shared_experience' && semantic == 'shared_experience' &&
+          !revision && action == 'append';
+      final storedContent = valley ? ValleyMemoryOrigin.qualify(content) :
+          island ? IslandMemoryOrigin.withOrigin(content) : content;
+      if ((island || valley) && claimedContents.contains(storedContent.trim())) {
         rejected++;
         continue;
       }
@@ -1890,7 +1911,8 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         content: storedContent,
         importance: importance,
         confidence: confidence,
-        tags: island ? IslandMemoryOrigin.canonicalTags(tags) : tags,
+        tags: valley ? ValleyMemoryOrigin.tags(tags) :
+            island ? IslandMemoryOrigin.canonicalTags(tags) : tags,
         source: 'conversation_turn:$sourceMessageId@r${assistantSource?.stamp.revision ?? 0}${hasSpecialStyle ? '|special_style:${style.key}|trial:$specialStyleTrialId' : ''}',
         subjectKey: subjectKey,
         topicKey: topicKey,
@@ -1913,6 +1935,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         sourceUserMessageId: userMessageId,
         sourceAssistantMessageId: sourceMessageId,
         sourceContextJson: jsonEncode({...MemorySourceContext.decode(sourceContextJson),
+          if (valley) ValleyMemoryOrigin.key: true,
           'dependency': userBasis ? 'user_basis' :
               kind == 'ai_self' ? 'assistant_basis' : 'joint_basis'}),
         sourceObservedAt: !timeKnown ? null : kind == 'ai_self'

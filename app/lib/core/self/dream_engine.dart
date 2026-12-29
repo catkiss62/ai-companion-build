@@ -168,6 +168,7 @@ class DreamEngine {
       if (needsReview) {
         final rules = (await db.listRuleLayers()).where((r) => r.key == '04_memory_rules');
         bool scopedEvidence(Map<String, dynamic> insight) {
+          if (insight['game_source'] != null) return true;
           for (final key in ['evidence','revision_evidence']) {
             for (final ref in DreamContract.records(insight[key])) {
               final id = DreamContract.string(ref['id']);
@@ -188,6 +189,9 @@ class DreamEngine {
           'current': DreamContract.records(working['insights']).where((i) =>
               !scopedEvidence(i) || usable.any((u) => u['id'] == i['id'])).map((i) => {
             ...i, 'originals_available': usable.any((u) => u['id'] == i['id']),
+            for (final u in usable)
+              if (u['id'] == i['id'] && u['game_source'] != null)
+                'game_source': u['game_source'],
             'evidence': DreamContract.records(i['evidence']).where((ref) => material.sources.any(
                 (s) => s.id == ref['id'] && s.fingerprint == ref['fingerprint'])).toList(),
           }).toList(),

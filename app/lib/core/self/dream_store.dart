@@ -1,5 +1,6 @@
 import '../database/qq_context_evidence.dart';
 import '../memory/experience_source_policy.dart';
+import '../memory/valley_memory_origin.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
@@ -69,6 +70,7 @@ class DreamStore {
       kind: role == 'user' ? 'user_text' : 'assistant_text',
       revision: DreamContract.number(row['source_revision']),
       formContextJson: row['form_context_json'] as String? ?? '',
+      valleyCast: role == 'assistant' && provenance.valleyCast,
       text: text,
       at: DreamContract.number(row['created_at']),
       fresh: fresh,
@@ -197,11 +199,14 @@ class DreamStore {
       final evidence = DreamContract.records(i['evidence']);
       return evidence.isNotEmpty &&
           evidence.every((r) => live[r['id']]?.fingerprint == r['fingerprint']);
-    }).toList();
+    }).map((i) => DreamContract.valleyInsight(i, live)
+        ? <String, dynamic>{...i, 'game_source': ValleyMemoryOrigin.tag}
+        : i).toList();
   }
 
   Future<String> prompt({
     bool game = false,
+    bool valley = false,
     bool freshSourceOnly = false,
     bool roleplay = false,
   }) async {
@@ -209,7 +214,7 @@ class DreamStore {
     if (freshSourceOnly || roleplay || await db.getSetting(enabledKey) == '0')
       return '';
     try {
-      return DreamContract.prompt(await usableInsights(), game: game);
+      return DreamContract.prompt(await usableInsights(), game: game, valley: valley);
     } catch (_) {
       return '';
     }

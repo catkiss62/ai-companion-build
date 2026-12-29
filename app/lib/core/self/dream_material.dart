@@ -3,6 +3,8 @@ import '../database/brain_work_fence.dart';
 import 'dart:convert';
 import '../database/app_database.dart';
 import '../memory/memory_retrieval_policy.dart';
+import '../memory/valley_memory_origin.dart';
+import '../models/memory_item.dart';
 import '../reflection/deep_reflection_store.dart';
 import 'dream_contract.dart';
 import 'dream_store.dart';
@@ -217,12 +219,17 @@ class DreamMaterial {
       }
     }
     final background = <Map<String, Object?>>[];
+    final valleyTopic = sources.any((s) => s.fresh &&
+        (s.valley || (s.kind == 'user_text' && ValleyMemoryOrigin.topic(s.text))));
     for (final row in await handle.query(
       'memory_items',
       columns: [
         'id',
         'kind',
         'content',
+        'importance',
+        'tags',
+        'source_context_json',
         'first_observed_at',
         'evidence_time_known',
         'created_at',
@@ -237,8 +244,11 @@ class DreamMaterial {
       if (row['kind'] != 'ai_self' &&
           !MemoryRetrievalPolicy.hasDirectTextEvidence(query, text))
         continue;
+      final valley = ValleyMemoryOrigin.scoped(MemoryItem.fromDb(row));
+      if (valley && !valleyTopic) continue;
       background.add({
         'kind': 'prior_memory_interpretation',
+        if (valley) 'game_source': ValleyMemoryOrigin.tag,
         'memory_kind': row['kind'],
         'text': DreamStore.clip(text, 400),
         'original_record_at': row['evidence_time_known'] == 1 ? row['first_observed_at'] : null,

@@ -1,0 +1,143 @@
+import 'dart:convert';
+
+import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/memory_extractor.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/models/memory_item.dart';
+import 'package:ai_companion_localfirst/core/memory/background_recall_store.dart';
+import 'package:ai_companion_localfirst/core/memory/memory_lifecycle_policy.dart';
+import 'package:ai_companion_localfirst/core/memory/valley_memory_origin.dart';
+import 'package:ai_companion_localfirst/core/models/world_book_turn_context.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  const question = '刚才钓到了什么？';
+  const fish = '我钓到了一条鲫鱼，放进背包了。';
+  const dinner = '我们一起讨论了晚饭的菜单。';
+  late AppDatabase db;
+
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'test-only'});
+    db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    await db.setSettingsAtomically({
+      'auto_memory': '1',
+      for (final key in ['daily_continuity_enabled', 'memory_fading_enabled',
+        'memory_consolidation_enabled', 'relationship_continuity_enabled',
+        'personality_learning_enabled', 'post_turn_queue_enabled']) key: '0',
+    });
+  });
+  tearDown(() async {
+    await db.closeForTesting();
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  Map<String, Object> proposal(String content, List<String> tags) => {
+    'kind': 'shared_experience', 'semantic': 'shared_experience',
+    'action': 'append', 'importance': .85, 'confidence': .95,
+    'content': content, 'tags': tags,
+  };
+
+  Future<List<MemoryItem>> extract(String text, String answer,
+      List<Map<String, Object>> proposals, {required bool verified}) async {
+    final at = DateTime.now().subtract(const Duration(minutes: 1));
+    final user = ChatMessage(id: 'u', role: 'user', content: text,
+        createdAt: at.add(const Duration(seconds: 1)));
+    final assistant = ChatMessage(id: 'a', role: 'assistant', content: answer,
+        worldBookContextJson: WorldBookTurnContext(valleyCast: verified).encode(),
+        createdAt: at.add(const Duration(seconds: 2)));
+    await db.insertMessage(user);
+    await db.insertMessage(assistant);
+    final requests = <String>[];
+    Future<http.Response> handler(http.Request request) async {
+      requests.add(utf8.decode(request.bodyBytes));
+      return http.Response.bytes(utf8.encode(jsonEncode({
+        'choices': [{
+          'message': {'content': jsonEncode({
+            'memories': proposals, ValleyMemoryOrigin.checkpointKey: [1, 0],
+          })},
+          'finish_reason': 'stop',
+        }],
+      })), 200, headers: {'content-type': 'application/json; charset=utf-8'});
+    }
+    final client = DeepSeekClient(client: MockClient(handler),
+        jsonClientFactory: () => MockClient(handler),
+        streamClientFactory: () => MockClient(handler), runCostRecorder: (e) async {});
+    try {
+      await MemoryExtractor(db: db, client: client, desireEngine: DesireEngine(db))
+          .extractFromTurn(user: user, assistant: assistant);
+    } finally {
+      client.close();
+    }
+    expect(requests, hasLength(1));
+    expect(requests.single.contains('正文写明拉拉米山谷'), verified);
+    final memories = await db.listMemories(kind: 'shared_experience');
+    expect(memories, hasLength(proposals.length));
+    return memories;
+  }
+
+  test('核对过的短答保留来源，混合话题和模型伪造标记不会污染其他记忆', () async {
+    final items = await extract('$question$dinner', fish,
+        [proposal(fish, ['山谷']), proposal(dinner, ['晚饭'])], verified: true);
+    final item = items.singleWhere((m) => m.content.contains('鲫鱼'));
+    expect(item.tags, containsAll(['游戏', '拉拉米山谷']));
+    expect(item.content, contains('拉拉米山谷'));
+    expect(jsonDecode(item.sourceContextJson)[ValleyMemoryOrigin.key], isTrue);
+    final other = items.singleWhere((m) => m.content == dinner);
+    expect(ValleyMemoryOrigin.scoped(other), isFalse);
+    expect(MemoryLifecyclePolicy.eligibleForSpontaneousRecall(item), isFalse);
+    expect(BackgroundRecallStore.eligible(item), isFalse);
+    for (final query in ['还记得那条鲫鱼吗？', '游戏厅那条鲫鱼']) {
+      final recalled = await db.relevantMemories(query, recordRecall: false);
+      expect(recalled.any((m) => m.id == item.id), isFalse);
+      expect((await db.memoryCandidatesForExtraction(query)).any((m) => m.id == item.id), isFalse);
+    }
+    final valley = await db.relevantMemories('拉拉米山谷 鲫鱼', recordRecall: false);
+    expect(valley.any((m) => m.id == item.id), isTrue);
+  });
+
+  test('模型标签不能替代来源，单独钓鱼不认作山谷', () async {
+    final item = (await extract(question, fish,
+        [proposal(fish, ['游戏', '拉拉米山谷'])], verified: false)).single;
+    expect(ValleyMemoryOrigin.scoped(item), isFalse);
+    expect(item.sourceContextJson, isNot(contains(ValleyMemoryOrigin.key)));
+    expect(item.content, fish);
+  });
+
+  test('话题、来源、原文可见性分开核对', () {
+    const empty = WorldBookTurnContext();
+    expect(empty.encode(), isEmpty);
+    final cast = empty.encode(verifiedValleyCast: true);
+    expect(WorldBookTurnContext.decode(cast).valleyCast, isTrue);
+    final rp = const WorldBookTurnContext(roleplaySessionId: 'rp').encode(verifiedValleyCast: true);
+    expect(WorldBookTurnContext.decode(rp).valleyCast, isFalse);
+    expect(ValleyMemoryOrigin.original(fish, cast), isTrue);
+    expect(ValleyMemoryOrigin.original(dinner, cast), isFalse);
+    expect(ValleyMemoryOrigin.original(fish, ''), isFalse);
+    expect(ValleyMemoryOrigin.original('在拉拉米山谷里，$fish', ''), isTrue);
+    expect(ValleyMemoryOrigin.experience('上次聊过拉拉米山谷'), isFalse);
+    expect(ValleyMemoryOrigin.experience('用户接入拉拉米山谷，是小镇经营游戏。'), isFalse);
+    expect(ValleyMemoryOrigin.topic('山谷里有一条小河'), isFalse);
+    expect(ValleyMemoryOrigin.topic('山谷存档'), isTrue);
+    expect(ValleyMemoryOrigin.admits('那条鱼呢', '拉拉米山谷', 'userTurn'), isTrue);
+    for (final query in ['游戏厅那条鱼', '鱼缸岛那条鱼', '不聊拉拉米山谷', '去山谷散步']) {
+      expect(ValleyMemoryOrigin.admits(query, '拉拉米山谷', 'userTurn'), isFalse);
+    }
+    expect(ValleyMemoryOrigin.admits('拉拉米山谷', '', 'proactive'), isFalse);
+    final tags = ValleyMemoryOrigin.tags(List.generate(15, (i) => 'tag$i'));
+    expect(tags, hasLength(12));
+    expect(tags.take(2), orderedEquals(['拉拉米山谷', '游戏']));
+    final match = ValleyMemoryOrigin.forTurn('拉拉米山谷钓到鲫鱼了吗？', '没查到。', verifiedCast: false);
+    expect(match.confirmed([proposal(fish, [])]), isEmpty);
+    final mixed = ValleyMemoryOrigin.forTurn('拉拉米山谷有什么收获？', fish, verifiedCast: true);
+    expect(mixed.confirmed([proposal('游戏厅里，$fish', []), proposal(fish, []),
+        proposal('鱼缸岛上，$fish', [])]), [1]);
+  });
+}

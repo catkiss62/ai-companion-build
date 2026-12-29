@@ -1,3 +1,4 @@
+import '../memory/valley_memory_origin.dart';
 import '../memory/turn_recall_trace.dart';
 import '../memory/original_recall.dart';
 import '../memory/spoken_scope.dart';
@@ -379,6 +380,7 @@ class PromptBuilder {
         dialogueExpressionPlan.mode == DialogueResponseMode.casual
         ? await BackgroundRecallStore(db).select(now: instant) : null;
     final dreamContext = await DreamStore(db).prompt(
+      valley: ValleyMemoryOrigin.admits(latestUserText, memoryQuery, mode.name),
       freshSourceOnly: freshTopicSourceOnly, roleplay: worldBookContext.hasRoleplay);
     final dailyContinuity = freshTopicSourceOnly
         ? const <DailyContinuityRecord>[]

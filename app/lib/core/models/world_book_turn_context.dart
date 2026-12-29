@@ -40,8 +40,12 @@ class WorldBookTurnContext {
   const WorldBookTurnContext({
     this.sources = const <WorldBookSourceRef>[],
     this.roleplaySessionId = '',
+    this.valleyCast = false,
   });
 
+  // Local provenance of a single verified game read. No resident, save ID
+  // or result text is copied. Older contexts have no such evidence.
+  final bool valleyCast;
   final List<WorldBookSourceRef> sources;
   final String roleplaySessionId;
 
@@ -54,10 +58,12 @@ class WorldBookTurnContext {
   List<WorldBookSourceRef> get knowledgeSources =>
       sources.where((item) => item.isKnowledge).toList(growable: false);
 
-  String encode() {
-    if (sources.isEmpty && roleplaySessionId.isEmpty) return '';
+  String encode({bool verifiedValleyCast = false}) {
+    final cast = !hasRoleplay && (verifiedValleyCast || valleyCast);
+    if (sources.isEmpty && roleplaySessionId.isEmpty && !cast) return '';
     return jsonEncode(<String, Object?>{
       'v': 1,
+      if (cast) 'valley_cast_v1': true,
       'sources': sources.map((item) => item.toJson()).toList(growable: false),
       if (roleplaySessionId.isNotEmpty)
         'roleplay_session_id': roleplaySessionId,
@@ -116,6 +122,7 @@ class WorldBookTurnContext {
           const <WorldBookSourceRef>[];
       return WorldBookTurnContext(
         sources: sources,
+        valleyCast: map['valley_cast_v1'] == true,
         roleplaySessionId: map['roleplay_session_id']?.toString() ?? '',
       );
     } catch (_) {

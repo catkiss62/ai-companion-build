@@ -93,12 +93,52 @@ void main() {
     final result = await ValleyFishingTool.run(d.link, '你刚才钓到什么了？', () async => true);
     expect(result.status, AgentToolStatus.succeeded);
     expect(result.promptData, contains('鲫鱼'));
+    expect(result.promptData, contains('我在拉拉米山谷'));
+    expect(result.promptData, contains('当时已放入背包'));
     expect(result.promptData, contains('第1天 08:30'));
     for (final key in ['saveId','residentId','branch','revision']) {
       expect(result.promptData, isNot(contains(original[key] as String)));
     }
     expect(d.token, isNot(contains('鲫鱼')));
     expect(d.token, isNot(contains('test-resident')));
+  });
+
+  test('R29.7 only a verified cast belongs to the companion at its game time', () async {
+    final d = Device();
+    await d.bind();
+    const question = '山谷刚才钓出了什么？';
+    const role = '已核对的绑定居民是你在游戏里的角色';
+    final before = d.reads;
+    for (final outcome in ['caught', 'empty', 'escaped', 'interrupted']) {
+      d.row = {
+        ...original,
+        'outcome': outcome, 'landed': 0,
+        if (outcome != 'caught') ...{'itemId': null, 'sizeCm': null},
+        if (outcome != 'caught' && outcome != 'escaped') 'itemName': null,
+      };
+      final result = await ValleyFishingTool.run(d.link, question, () async => true);
+      expect(result.status, AgentToolStatus.succeeded);
+      expect(result.resultCount, 1);
+      expect(result.promptData, contains(role));
+      expect(result.promptData, contains('我在拉拉米山谷'));
+      expect(result.promptData, contains('第1天 08:30'));
+      expect(result.promptData, contains(FishingSnapshot.parse(d.row).summary));
+      expect(result.promptData, isNot(contains('正在钓鱼')));
+      expect(result.promptData, isNot(contains('已放入背包')));
+    }
+    expect(d.reads, before + 4);
+    d.row = {...original, 'status':'empty',
+      for (final key in ['at','seq','eventSavedAt','itemId','itemName','landed','outcome','sizeCm']) key:null};
+    final missing = await ValleyFishingTool.run(d.link, question, () async => true);
+    expect(missing.status, AgentToolStatus.noResult);
+    expect(missing.resultCount, 0);
+    expect(missing.promptData, contains('还没有随档保存'));
+    expect(missing.promptData, isNot(contains(role)));
+    d.row = {...original, 'residentId':'new-resident'};
+    final changed = await ValleyFishingTool.run(d.link, question, () async => true);
+    expect(changed.errorCode, 'valley_changed');
+    expect(changed.promptData, isNot(contains(role)));
+    expect(changed.promptData, isNot(contains('鲫鱼')));
   });
 
   test('no catch yet, empty cast, escaped, interrupted, kept and not kept differ', () {
@@ -142,6 +182,7 @@ void main() {
       expect(response.status, AgentToolStatus.noResult);
       expect(response.errorCode, 'valley_' + code);
       expect(response.promptData, isNot(contains('鲫鱼')));
+      expect(response.promptData, isNot(contains('我在拉拉米山谷')));
     }
   });
 
