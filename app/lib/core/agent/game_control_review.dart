@@ -27,7 +27,11 @@ class GameControlReview {
   static final _release = RegExp(r'让出|允许切换|换(?:个|别的|其他)游戏');
   static final _play = RegExp(r'(?:去|开始|接着|继续|再)玩|玩(?:一|几|半|[0-9])|推进|继续(?:把|这局|那局|游戏)|续玩');
   static final _scope = RegExp(r'游戏|这局|那局|上局|街机');
-  static final _deny = RegExp(r'(?:别|禁止|(?<!能)不(?!可以)).{0,8}(?:恢复|继续|再玩|去玩|开始玩|续玩|(?:解除|取消)暂停|让出|切换|推进)|'
+  // A-not-A questions are invitations. Do not turn the 不 in 要不要去玩
+  // into a veto, nor treat an invitation as a command to accept.
+  static final _invitation = RegExp(r'要不要|想不想|能不能|愿不愿');
+  static bool _denied(String s) => _deny.hasMatch(s.replaceAll(_invitation, ' '));
+  static final _deny = RegExp(r'(?:别|禁止|不(?!可以)).{0,8}(?:恢复|继续|再玩|去玩|开始玩|续玩|(?:解除|取消)暂停|让出|切换|推进)|'
       r'^(?:那|我|先)?(?:算了|撤回|当我没说|不要了|不用了|别执行)');
   static final _mention = RegExp(r'假如|如果|比如|举例|转述|原话|说过|[他她]说|只是问|怎么|如何|是否|支持|功能|按钮|已经|明天|以后|^(?:我)?(?:刚才|上次)|(?:暂停|恢复)了');
   static final _question = RegExp(r'能不能|能否|可以|吗|[?？]');
@@ -51,7 +55,7 @@ class GameControlReview {
   late final _hasTarget = _scope.hasMatch(_clause) || _namedTargets(_clause).isNotEmpty;
   late final _blocked = _text.isEmpty || ReadInstruction(_text).noTools ||
       (_sources.isNotEmpty && !_sources.contains(GameSource.arcade)) ||
-      _text.split(ReadInstruction.split).any((s) => _deny.hasMatch(s.trim()));
+      _text.split(ReadInstruction.split).any((s) => _denied(s.trim()));
 
   // Keep just the last control clause, so a question followed by a direct
   // request can be answered. Follow-up play is a separate permission.
@@ -61,7 +65,7 @@ class GameControlReview {
       _control.hasMatch(s) && !_otherControl.hasMatch(s)).lastOrNull ?? '';
   static bool _request(String s) => !_mention.hasMatch(s) &&
       (!_question.hasMatch(s) || _delegate.hasMatch(s));
-  late final _advance = _clauses.any((s) => _play.hasMatch(s) && _request(s) && !_deny.hasMatch(s));
+  late final _advance = _clauses.any((s) => _play.hasMatch(s) && _request(s) && !_denied(s));
   late final _operation = _resume.hasMatch(_clause) ? 'resume' :
       _clauses.any((s) => _release.hasMatch(s) && _request(s)) ? 'pause_and_release' : 'pause';
   late final _direct = _clause.isNotEmpty && !_blocked &&
@@ -131,7 +135,7 @@ class GameControlReview {
     }
     // A separate request to play survives e.g. “暂停做作品，去玩游戏”.
     // A denial of play itself must remain local to that action as well.
-    if (_clauses.any((s) => _deny.hasMatch(s) && _play.hasMatch(s))) return true;
+    if (_clauses.any((s) => _denied(s) && _play.hasMatch(s))) return true;
     return _control.hasMatch(_raw) && (!_advance || _direct || _hasTarget);
   }
 }

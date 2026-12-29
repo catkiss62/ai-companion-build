@@ -125,4 +125,13 @@ void main() {
       expect(policy.blocksPlay(vote('play')), isFalse, reason:text);
     }
   });
+
+  test('leave invitations to the Agent, veto actual refusals', () {
+    for (final text in ['要不要去玩半小时？', '想不想继续玩？', '能不能再玩一局？']) {
+      expect(review(text).blocksPlay(vote('play')), isFalse, reason:text);
+    }
+    for (final text in ['不要去玩半小时', '别继续玩', '不想再玩了', '你不能去玩']) {
+      expect(review(text).blocksPlay(vote('play')), isTrue, reason:text);
+    }
+  });
 }
