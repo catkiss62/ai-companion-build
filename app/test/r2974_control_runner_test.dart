@@ -39,14 +39,17 @@ void main() {
   const game = 'fishing';
   const session = 'session-fishing';
   const restore = '只恢复这局游戏。';
+  const omitted = '请暂停这局游戏。';
   for (final (question, operation) in const [
     ('你觉得这局的画面怎么样？只评价一下。', 'pause'),
     ('不要恢复这局游戏，也别再玩十分钟。', 'resume'),
     (restore, 'resume'),
+    (omitted, 'pause'),
   ]) {
     test('R29.7.4 回放旧游戏目标 $operation · $question', () async {
       final resume = operation == 'resume';
-      final allowed = question == restore;
+      final review = question == omitted;
+      final allowed = question == restore || review;
       final initial = resume ? CedarActivityPhase.paused : CedarActivityPhase.active;
       final root = await Directory.systemTemp.createTemp('control-route-');
       final previousPaths = PathProviderPlatform.instance;
@@ -68,6 +71,7 @@ void main() {
       });
       final secure = SecureConfig.forTesting(const FlutterSecureStorage());
       var remoteAttempts = 0;
+      var reviews = 0;
       var issued = false;
       final client = DeepSeekClient(
         secureConfig: secure,
@@ -102,9 +106,19 @@ void main() {
             headers: {'content-type': 'text/event-stream; charset=utf-8'},
           );
         }),
-        jsonClientFactory: () => MockClient((_) async => http.Response(
-          jsonEncode({'choices': [{'message': {'content': '{}'}, 'finish_reason': 'stop'}]}), 200,
-        )),
+        jsonClientFactory: () => MockClient((request) async {
+          var reply = '{}';
+          if (request.body.contains('conflicting_intent')) {
+            reviews++;
+            if (review && request.body.contains(session)) {
+              reply = jsonEncode({'task_game': 'pause', 'task_game_target': 'g0',
+                'task_duration': 'none'});
+            }
+          }
+          return http.Response(jsonEncode({'choices': [
+            {'message': {'content': reply}, 'finish_reason': 'stop'},
+          ]}), 200);
+        }),
       );
       addTearDown(client.close);
       await db.tryAcquireLocalLease('chat_turn_lease');
@@ -135,7 +149,7 @@ void main() {
       );
       final source = (await ConversationSourceStore.captureMessage(await db.database, 'u'))!;
       final identity = {'turn_id': 'u', 'source_key': '${source.contentHash}:${source.revision}'};
-      final intent = TurnTaskIntent(
+      final intent = review ? const TurnTaskIntent(available: true) : TurnTaskIntent(
         available: true, gameAction: operation, sessionId: session, gameId: game,
         durationText: resume && !allowed ? '十分钟' : '',
         minutes: resume && !allowed ? 10 : 0,
@@ -143,10 +157,14 @@ void main() {
       // Old schema-2 saves could authorize resume, play and a timer in
       // one turn. Seed them directly so the test survives changes to goals().
       final legacy = [
-        TurnTaskGoal(turnId: 'u', slot: TurnEffectSlot.cedarControl,
-          description: '原游戏控制', target: {
-            'operation': operation, 'game_id': game, 'session_id': session,
-          }),
+        if (review)
+          const TurnTaskGoal(turnId: 'u', slot: TurnEffectSlot.creativeCommission,
+            description: '原作品目标', target: {'target_kind': 'new_work'})
+        else
+          TurnTaskGoal(turnId: 'u', slot: TurnEffectSlot.cedarControl,
+            description: '原游戏控制', target: {
+              'operation': operation, 'game_id': game, 'session_id': session,
+            }),
         if (resume) ...[
           const TurnTaskGoal(turnId: 'u', slot: TurnEffectSlot.cedarForegroundWrite,
             description: '旧推进目标', target: {'game_id': game}),
@@ -184,13 +202,15 @@ void main() {
         replayed = decision.taskIntent;
       }).timeout(const Duration(seconds: 25));
       expect(result.status, 'completed', reason: result.error?.toString());
+      expect(result.notice ?? '', isNot(contains('定时任务未登记')));
       expect(replayed?.available, isTrue);
-      expect(replayed?.gameAction, operation);
-      expect(replayed?.sessionId, session);
+      expect(replayed?.gameAction, intent.gameAction);
+      expect(replayed?.sessionId, intent.sessionId);
+      expect(reviews, review ? 1 : 0);
       expect(replayed?.minutes, intent.minutes);
       final after = (await activity.loadState()).activeSession!;
       expect(after.id, session);
-      expect(after.phase, allowed ? CedarActivityPhase.active : initial);
+      expect(after.phase, review ? CedarActivityPhase.paused : allowed ? CedarActivityPhase.active : initial);
       expect(after.lastAction, before.lastAction);
       expect(after.lastOutcome, before.lastOutcome);
       expect(after.events, isEmpty);
@@ -198,7 +218,7 @@ void main() {
       final receipt = await effects.readEffect('u', TurnEffectSlot.cedarControl);
       if (allowed) {
         expect(receipt?.committed, isTrue);
-        expect(receipt?.result['operation'], 'resume');
+        expect(receipt?.result['operation'], operation);
         expect(receipt?.result['sessionId'], session);
         expect(receipt?.result['gameId'], game);
       } else {
@@ -206,6 +226,7 @@ void main() {
         expect(await db.getSetting(CedarToyActivityStore.userControlRevisionKey), 'before');
       }
       expect(remoteAttempts, 0);
+      expect(await effects.readEffect('u', TurnEffectSlot.creativeCommission), isNull);
       expect(await effects.remoteHistory('u'), isEmpty);
       expect(await effects.readEffect('u', TurnEffectSlot.cedarTimedRegistration), isNull);
       expect(await db.getSetting(CedarTimedPlayTaskStore.pendingKey) ?? '', isEmpty);

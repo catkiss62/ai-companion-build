@@ -19,12 +19,13 @@ class WorkActionReview {
   static const slots = {TurnEffectSlot.creativeControl, TurnEffectSlot.creativeCommission};
 
   static final _quoted = RegExp(r'《[^》]*》|「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"|`[^`]*`|^\s*>[^\n]*', multiLine: true);
-  static final _stop = RegExp(r'暂停|停止|停下|停掉|叫停|取消|(?:别|不(?:要|用|再)?)再?(?:继续)?(?:做|制作|创作)');
-  static final _make = RegExp(r'做|制作|创作|创建|设计|写|画|开发|改|换成|加上?|新增|移除|调整|优化|修复|重来');
+  static final _stop = RegExp(r'暂停|停止|停下|停掉|叫停|停做|取消|(?:别|不(?:要|用|再)?)再?(?:继续)?(?:做|制作|创作)');
+  static final _make = RegExp(r'做|制作|创作|创建|设计|写|(?<![插动])画(?!面)|开发|改(?!天)|换成|加上?|新增|移除|调整|优化|修复|重来');
   static final _decline = RegExp(r'不要|不必|不用|不需要|不许|不想|禁止|无需|先不|暂不|(?<![特分])别|(?<!要)不(?:改|做|再|制作|写|画|动)');
   static final _feedback = RegExp(r'(?:做|制作|改|写|画|设计)得|已经|做过|做完|做的|好看吗|怎么看|好不好|你觉得');
+  static final _explicit = RegExp(r'请(?!问)|帮我|替我|给我|麻烦|要不|现在就|那就|改成|换成');
   static final _discuss = RegExp(r'如果|假如|假设|比如|例如|转述|曾经|说过|只(?:是)?(?:想)?(?:问|听|聊|讨论|评价|看看|了解)|'
-      r'能不能|支不支持|是否|会不会|为什么|怎么(?:样|做|改|停)|觉得.{0,20}(?:如何|怎样)|算了|撤回|当我没说|不执行|别动手');
+      r'支不支持|是否|会不会|为什么|怎么(?:样|做|改|停)|觉得.{0,20}(?:如何|怎样)|算了|撤回|当我没说|不执行|别动手');
   static final _new = RegExp(r'(?<!重)新做|新建|新创|全新|另(?:外)?(?:做|写|建)|再做一');
   static final _edit = RegExp(r'改成|换成|改一下|改动|修改|修复|调整|优化|加上|在.{0,16}基础上');
   static final _work = RegExp(r'作品|制作|创作|贺卡|网页|小游戏|程序|海报|插画|动画|卡片');
@@ -33,7 +34,8 @@ class WorkActionReview {
   late final bool _blocked = !enabled || _source.isEmpty || ReadInstruction(text).noTools ||
       _discuss.hasMatch(_source) || !intent.creativeExecutionResolved;
   late final bool _stopVeto = RegExp(r'(?:别|无需|禁止|不).{0,12}(?:停|取消|叫停)|'
-      r'(?:暂停|停止|取消).{0,10}(?:吗|功能|按钮|撤销)|(?:别|不要|不再|先不)做(?:修改|改动|调整)').hasMatch(_source);
+      r'(?:暂停|停止|取消).{0,10}(?:吗|功能|按钮|撤销)|(?:别|不要|不再|先不)做(?:修改|改动|调整|新)|'
+      r'(?:停止|暂停|取消)了|能不能(?!帮我|替我)').hasMatch(_source);
 
   late final List<Map<String, dynamic>> _active = works.where((w) =>
       CreativeContract.active.contains(w['status'])).toList();
@@ -57,7 +59,7 @@ class WorkActionReview {
   late final bool _stopCandidate = _stop.hasMatch(_source) && _requestsStop(text);
   late final Set<String> menu = {
     if (!_blocked && !_stopVeto && _stopCandidate && _active.isNotEmpty && intent.creativeAction != 'commission') stop,
-    if (!_blocked && deepThinking && !_decline.hasMatch(_source) && !_feedback.hasMatch(_source) &&
+    if (!_blocked && deepThinking && !_decline.hasMatch(_source) &&
         intent.creativeAction != 'stop' && !_stopCandidate) commission,
   };
   bool get candidate => menu.contains(stop) || menu.contains(commission) &&
@@ -103,8 +105,15 @@ class WorkActionReview {
         RegExp(r'[？?]|确认|对吗').hasMatch(previousAssistant);
     if (stopping) {
       if (!_stop.hasMatch(action) || !_requestsStop(quote)) return null;
-    } else if (!confirmed && (!_make.hasMatch(action) || !_make.hasMatch(_source))) {
-      return null;
+    } else if (!confirmed) {
+      // Look for the quoted action in the unquoted user instruction. An
+      // evaluation in one clause cannot lend its verb to a different one.
+      if (action.isEmpty || !_make.hasMatch(action) || !_source.contains(action)) return null;
+      final request = _source.split(ReadInstruction.split).any((clause) =>
+          _make.hasMatch(clause) && action.split(ReadInstruction.split).any((part) =>
+              _make.hasMatch(part) && clause.contains(part)) &&
+          (!_feedback.hasMatch(clause) || _explicit.hasMatch(clause)));
+      if (!request) return null;
     }
     final requested = args['work_id'] ?? '';
     final id = stopping && requested.isEmpty && _active.length == 1

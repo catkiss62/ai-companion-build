@@ -29,7 +29,7 @@ class GameControlReview {
   static final _scope = RegExp(r'游戏|这局|那局|上局|街机');
   static final _deny = RegExp(r'(?:别|禁止|(?<!能)不(?!可以)).{0,8}(?:恢复|继续|再玩|续玩|(?:解除|取消)暂停|让出|切换|推进)|'
       r'^(?:那|我|先)?(?:算了|撤回|当我没说|不要了|不用了|别执行)');
-  static final _mention = RegExp(r'假如|如果|比如|举例|转述|原话|说过|[他她]说|只是问|怎么|如何|是否|支持|功能|按钮|已经|明天|以后|^(?:刚才|上次)');
+  static final _mention = RegExp(r'假如|如果|比如|举例|转述|原话|说过|[他她]说|只是问|怎么|如何|是否|支持|功能|按钮|已经|明天|以后|^(?:我)?(?:刚才|上次)|(?:暂停|恢复)了');
   static final _question = RegExp(r'能不能|能否|可以|吗|[?？]');
   static final _delegate = RegExp(r'请(?!问)|帮我|替我|麻烦|给我|please',caseSensitive:false);
 
@@ -56,9 +56,9 @@ class GameControlReview {
   // Keep just the last control clause, so a question followed by a direct
   // request can be answered. Follow-up play is a separate permission.
   late final _clauses = _text.split(RegExp(r'[，,。；;！!\n]+|(?<=[?？])')).map((s) => s.trim());
-  static final _workControl = RegExp(r'作品|制作|创作|委托');
+  static final _otherControl = RegExp(r'作品|制作|创作|委托|音乐|视频|音效|播放|歌曲');
   late final _clause = _clauses.where((s) =>
-      _control.hasMatch(s) && !_workControl.hasMatch(s)).lastOrNull ?? '';
+      _control.hasMatch(s) && !_otherControl.hasMatch(s)).lastOrNull ?? '';
   static bool _request(String s) => !_mention.hasMatch(s) &&
       (!_question.hasMatch(s) || _delegate.hasMatch(s));
   late final _advance = _clauses.any((s) => _play.hasMatch(s) && _request(s) && !_deny.hasMatch(s));
@@ -69,9 +69,24 @@ class GameControlReview {
       (_operation == 'resume' || !CedarConversationTarget.pauseVetoed(_text)) &&
       (_hasTarget || _bareCommand.hasMatch(_clause));
   static final _bareCommand = RegExp(
-      r'^(?:能不能|可以|请|帮我|麻烦|替我|你|现在|那就|先|只)*'
+      r'^(?:能不能|可以|请|帮我|麻烦|替我|你|现在|那就|先|只|把)*'
       '(?:${_control.pattern})'
       r'(?:一下|下|吧|了|吗|并让出|[？?])*$',caseSensitive:false);
+
+  // A mention of the action somewhere near a game is not an imperative.
+  // Keep the short control path only if nothing except the target and an
+  // explicit command remains. Longer phrasing goes through the joint judge.
+  bool _plainControl(TurnTaskIntent intent) {
+    if (_bareCommand.hasMatch(_clause)) return true;
+    final session = state.sessions[intent.gameId];
+    if (session == null) return false;
+    var command = _clause;
+    for (final label in [session.displayName, session.gameId,
+        ...CedarCatalogParser.displayAliases(session.gameId)]) {
+      if (label.isNotEmpty) command = command.replaceAll(label, '');
+    }
+    return _bareCommand.hasMatch(command.replaceAll(_scope, '').trim());
+  }
 
   bool _current(TurnTaskIntent intent) {
     final session = state.sessions[intent.gameId];
@@ -97,7 +112,8 @@ class GameControlReview {
   bool permits(TurnTaskIntent intent) {
     if (!intent.gameControl) return true;
     if (!intent.available || !intent.gameExecutionResolved || _blocked || !_current(intent)) return false;
-    if (_direct) return intent.gameAction == _operation;
+    if (_direct) return intent.gameAction == _operation &&
+        (_plainControl(intent) || intent.actionResolution == 'joint_agent_review');
     // A reviewed invitation can continue a paused save without the literal
     // word "resume". Never reinterpret an invalid control as an invitation.
     return intent.gameAction == 'resume' && intent.actionResolution == 'joint_agent_review' &&

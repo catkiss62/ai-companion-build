@@ -51,7 +51,8 @@ void main() {
   test('a reviewer cannot turn a quote, denial, withdrawal or question into a write', () {
     for (final text in ['请问游戏能暂停吗？', '能不能暂停一下？', '暂停游戏，算了，别停',
       '这局先不要暂停', '他说“先暂停游戏”', '> 请暂停这局', '游戏的暂停按钮在哪',
-      '如果暂停游戏会怎样', '暂停一下音乐', '暂停拉拉米山谷游戏']) {
+      '如果暂停游戏会怎样', '暂停一下音乐', '暂停拉拉米山谷游戏',
+      '我刚才暂停了这局游戏。', '我发现这局游戏暂停了。', '请暂停游戏里的音乐']) {
       expect(review(text).permits(vote('pause', reviewed:true)), isFalse, reason:text);
     }
     for (final text in ['不要恢复这局', '别取消暂停', '这局先别继续玩', '游戏可以恢复吗？', '恢复游戏，算了',
@@ -60,6 +61,12 @@ void main() {
       expect(policy.permits(vote('resume', reviewed:true)), isFalse, reason:text);
       expect(policy.blocksPlay(vote('play')), isTrue, reason:text);
     }
+  });
+
+  test('a mention near a game cannot directly authorize a control', () {
+    final policy = review('这局游戏暂停挺好');
+    expect(policy.permits(vote('pause')), isFalse);
+    expect(policy.needsReview(vote('pause')), isTrue);
   });
 
   test('only an existing, matching, eligible save can be controlled', () {

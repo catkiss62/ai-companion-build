@@ -573,7 +573,7 @@ class DurableGenerationRunner {
         }
       }
       // Never transfer a control to a replaced session during review.
-      final changedControl = initialTask.gameControl && initialTask.sessionId.isNotEmpty &&
+      final changedControl = taskIntent.gameControl && initialTask.sessionId.isNotEmpty &&
           (initialTask.sessionId != taskIntent.sessionId || initialTask.gameId != taskIntent.gameId);
       final controlAllowed = taskIntent.gameControl && actionTurn && cedarConfigured &&
           !changedControl && controlReview.permits(taskIntent);
@@ -606,7 +606,7 @@ class DurableGenerationRunner {
           oldControl.target['operation']==taskIntent.gameAction);
       var holdPlay = !actionTurn || !taskIntent.gameExecutionResolved || controlReview.blocksPlay(taskIntent) ||
           ((oldControl != null || initialTask.gameControl || taskIntent.gameControl) && !matchingControl);
-      if (taskIntent.available && (turnGoals.isEmpty ||
+      if (taskIntent.available && (turnGoals.isEmpty || matchingControl && oldControl == null ||
           (taskIntent.gameAction=='resume' && !turnGoals.any((g)=>g.slot==TurnEffectSlot.cedarForegroundWrite)))) {
         final existingSlots=turnGoals.map((g)=>g.slot).toSet();
         // Admit creative goals only from a verified native proposal.
@@ -873,6 +873,21 @@ class DurableGenerationRunner {
           holdPlay = true;
         }
       }
+      // Old contracts bundled play and a timer with resume. Keep their
+      // evidence and version pins, but don't retry or report an unrequested
+      // operation merely because an older build saved a goal for it.
+      final inactiveGoals = turnGoals.where((g) {
+        if (localReceipts.any((r)=>r.effectId == g.id)) return false;
+        if (g.slot == TurnEffectSlot.cedarControl) return !matchingControl;
+        if (g.slot == TurnEffectSlot.cedarForegroundWrite) return holdPlay && priorRemoteHistory.isEmpty;
+        if (g.slot == TurnEffectSlot.cedarTimedRegistration) return holdPlay;
+        if (g.slot == TurnEffectSlot.creativeControl) return !workReview.menu.contains(WorkActionReview.stop);
+        if (g.slot == TurnEffectSlot.creativeCommission) return !workReview.menu.contains(WorkActionReview.commission);
+        return false;
+      }).toList();
+      if (inactiveGoals.isNotEmpty) {
+        turnGoals = turnGoals.where((g)=>!inactiveGoals.contains(g)).toList();
+      }
       // Legacy special-style snapshots stay in the schema only for backup
       // compatibility. New ordinary-chat roleplay provenance comes from the
       // prompt's world-book context.
@@ -913,7 +928,7 @@ class DurableGenerationRunner {
       // Solo game progression still belongs to the background clock. A recent
       // dialogue merely lets the model interpret a short user reply with Cedar
       // tools available; it does not itself advance the session.
-      final cedarSessionActive = gameQuery == null && !islandDirect && effectiveCedarCertain && taskIntent.gameExecutionResolved && cedarState.hasUserTurnContinuation &&
+      final cedarSessionActive = !holdPlay && gameQuery == null && !islandDirect && effectiveCedarCertain && taskIntent.gameExecutionResolved && cedarState.hasUserTurnContinuation &&
           (effectiveCedarIntent == null ||
               effectiveCedarIntent == 'act_now' ||
               effectiveCedarIntent == 'accept');
@@ -936,11 +951,11 @@ class DurableGenerationRunner {
       } else if (!effectiveCedarCertain) {
         cedarSemantic = 'uncertain';
       }
-      final cedarDirectRequest = CedarSemanticRoutePolicy.directRequest(
+      final cedarDirectRequest = !holdPlay && CedarSemanticRoutePolicy.directRequest(
         configured: cedarConfigured, explicitRequest: cedarExplicitRequest,
         intent: cedarSemantic,
       );
-      final cedarContextAvailable = CedarSemanticRoutePolicy.contextualRequest(
+      final cedarContextAvailable = !holdPlay && CedarSemanticRoutePolicy.contextualRequest(
         configured: cedarConfigured, sessionActive: cedarSessionActive,
         explicitRequest: cedarExplicitRequest,
         narrowCandidate: cedarContextCandidate || pendingInvitation,
@@ -958,7 +973,7 @@ class DurableGenerationRunner {
           slot: TurnEffectSlot.cedarTimedRegistration, authorized: false,
           description: '确认持续游玩时长并登记对应任务',
           target: {if (originalUserControlRevision != null) 'user_control_revision': originalUserControlRevision})];
-        if (!await executionStore.saveGoals(originalAttempt, turnGoals,
+        if (!await executionStore.saveGoals(originalAttempt, [...turnGoals, ...inactiveGoals],
             isCancelled: () => effectiveCancellation.isCancelled)) return const GenerationRunResult(status: 'suspended');
       }
       final cedarContextOnly = cedarContextAvailable && !cedarDirectRequest && !cedarSessionActive;
@@ -2179,11 +2194,15 @@ $finalGenerationReminder
       var finalRequestMessages = toolsOpen
           ? <Map<String, Object?>>[
               ...baseRequestMessages,
-              if (pendingWork) {'role':'system','content':
-                '另请复核本轮是否确有作品操作要求。游戏等回执不代表作品已处理，作品仍需独立工具回执。'},
               <String, Object?>{
                 'role': 'system',
-                'content': '${taskPlanningInstruction()}\n${agentProgress.prompt}\n${TurnGoalVerification.describe(TurnGoalVerification.missing(turnGoals, agentToolResults, localReceipts))}',
+                'content': [
+                  taskPlanningInstruction(), agentProgress.prompt,
+                  if (!pendingWork || TurnGoalVerification.missing(turnGoals, agentToolResults, localReceipts).isNotEmpty)
+                    TurnGoalVerification.describe(TurnGoalVerification.missing(turnGoals, agentToolResults, localReceipts)),
+                  if (pendingWork)
+                    '请复核本轮是否确有作品操作要求。游戏等回执不代表作品已处理，作品仍需独立工具回执。',
+                ].join('\n'),
               },
             ]
           : localPlan == null && turnGoals.isEmpty
@@ -2376,7 +2395,8 @@ $finalGenerationReminder
         for (final call in nativePlan.calls) {
           if (call.toolId.startsWith('creative_work.')) {
             final proposal = workReview.proposal(user.id,call.toolId,call.arguments);
-            if (proposal != null && !turnGoals.any((g)=>WorkActionReview.slots.contains(g.slot))) {
+            if (proposal != null && !inactiveGoals.any((g)=>WorkActionReview.slots.contains(g.slot)) &&
+                !turnGoals.any((g)=>WorkActionReview.slots.contains(g.slot))) {
               turnGoals = [...turnGoals, proposal];
               goalsChanged = true;
             }
@@ -2425,7 +2445,7 @@ $finalGenerationReminder
             goalsChanged = true;
           }
         }
-        if (goalsChanged && !await executionStore.saveGoals(originalAttempt, turnGoals,
+        if (goalsChanged && !await executionStore.saveGoals(originalAttempt, [...turnGoals, ...inactiveGoals],
             isCancelled: () => effectiveCancellation.isCancelled)) {
           return const GenerationRunResult(status: 'suspended');
         }
