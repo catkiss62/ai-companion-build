@@ -289,6 +289,109 @@ void main(){
           query:'普通船票是哪个编号？',now:now,recent:[],excluded:{'excluded'},factSources:{},alreadyQuoted:{});
       return (text:text,proof:proof);
     }
+    group('live model-specific vector reuse',(){
+      late AppDatabase real;
+      final batches=<List<String>>[];
+      const question='普通船票是哪个编号？';
+      Future<void> reply(String text)=>real.insertMessage(ChatMessage(id:'answer',
+        role:'assistant',content:text,createdAt:DateTime(2025,12,24,8,0,1)));
+      setUp(()async{
+        FlutterSecureStorage.setMockInitialValues({});
+        batches.clear();
+        real=await AppDatabase.createForTesting(databaseFactoryFfi);
+        addTearDown(real.closeForTesting);
+        await real.insertMessage(ChatMessage(id:'owner',role:'user',content:'普通船票是Q220',
+          createdAt:DateTime(2025,12,24,8)));
+        await reply('旧票根');
+        await const RecallSettings(enabled:true,cloud:true).save();
+      });
+      Future<String> ask(_Fake api) async{
+        trace=TurnRecallTrace();
+        final local=LocalSemanticIndex(enabled:true,encoder:(texts) async{
+          batches.add(List.of(texts));
+          return [for(final t in texts) Float32List(512)..[t.contains('船票')?0:1]=1];
+        });
+        return OriginalRecall(real,const OriginalRequest.live(),trace,
+          connect:()async=>api,cacheDirectory:()async=>dir,localIndex:local).search(
+            query:question,now:now,recent:[],excluded:{},factSources:{},alreadyQuoted:{});
+      }
+      void counts(int reused,int added){
+        expect(trace.originalStatus?['semantic_reused'],reused);
+        expect(trace.originalStatus?['semantic_encoded'],added);
+        expect(trace.originalStatus?['semantic_docs'],reused+added);
+      }
+      test('two timeouts fill disjoint BGE batches, cloud recovery and rank-only keep both caches',()async{
+        for(int i=1;i<=9;i++){
+          await real.insertMessage(ChatMessage(id:'other-$i',role:'user',
+            content:'手账第${i}页画了小花',createdAt:DateTime(2025,12,24,9,i)));
+        }
+        for(int i=0;i<2;i++){
+          final api=_Fake(failDocs:true,failRank:i==1);
+          expect(await ask(api),contains('Q220'));
+          expect(api.seen,[question]);
+          expect(api.rankings,1);
+          expect(trace.originalStatus?['fallback'],'document timeout');
+          expect(trace.originalStatus?['route'],i==0?'local_qwen_rerank':'local');
+          expect(batches[i].first,question);
+          expect(batches[i].length,5);
+          counts(i*4,4);
+        }
+        expect(batches.first.skip(1).toSet().intersection(batches.last.skip(1).toSet()),isEmpty);
+
+        final recovered=_Fake();
+        expect(await ask(recovered),contains('Q220'));
+        expect(recovered.seen.length,11); // Query and ten Qwen documents.
+        expect(batches.length,2);
+        counts(0,10);
+
+        await const RecallSettings(enabled:true,localRerank:true).save();
+        final hybrid=_Fake();
+        expect(await ask(hybrid),contains('Q220'));
+        expect(hybrid.seen,isEmpty);
+        expect(hybrid.rankings,1);
+        expect(batches.last.length,3);
+        expect(batches.expand((b)=>b.skip(1)).toSet().length,10);
+        counts(8,2);
+
+        await const RecallSettings(enabled:true,cloud:true).save();
+        expect(await ask(_Fake(fail:true)),contains('Q220'));
+        expect(batches.last,[question]);
+        counts(10,0);
+        final warm=_Fake();
+        expect(await ask(warm),contains('Q220'));
+        expect(warm.seen,[question]);
+        counts(10,0);
+      });
+      test('regeneration, archive switch and restore invalidate cached local results',()async{
+        Future<String> fallback()=>ask(_Fake(fail:true));
+        expect(await fallback(),contains('旧票根'));
+        counts(0,1);
+        expect(await fallback(),contains('旧票根'));
+        counts(1,0);
+        await reply('新票根');
+        final updated=await fallback();
+        expect(updated,contains('新票根'));
+        expect(updated,isNot(contains('旧票根')));
+        expect(batches.last.last,contains('新票根'));
+        counts(0,1);
+
+        // Same message IDs and revisions across a switch and an earlier backup.
+        for(final key in ['state_lineage_id','runtime_state_epoch_v1']){
+          await real.setSetting(key,'changed-$key');
+          expect(await fallback(),contains('新票根'));
+          counts(0,1);
+          expect(await fallback(),contains('新票根'));
+          counts(1,0);
+        }
+        await const RecallSettings().save();
+        final disabled=_Fake();
+        final n=batches.length;
+        expect(await ask(disabled),isEmpty);
+        expect(disabled.seen,isEmpty);
+        expect(disabled.rankings,0);
+        expect(batches.length,n);
+      });
+    });
     test('late backfill waits for another turn only with enough cached vectors',(){
       bool skip(int elapsed,{bool exam=false,int cached=40,bool rank=true}) =>
           OriginalRecall.deferBackfill(elapsedMs:elapsed,cached:cached,exam:exam,rerank:rank);

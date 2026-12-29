@@ -65,6 +65,12 @@ class AgentToolRegistry {
     userTurnAvailable: true,
     autonomousAvailable: false,
   );
+  static const valleyFishing = AgentToolDefinition(
+    id: 'valley.latest_fishing', title: '核对山谷最近一竿',
+    description: '普通聊天明确问起钓鱼时，只读本机已绑定居民随档保存的最近一竿。',
+    risk: AgentToolRisk.readOnly, executable: true,
+    userTurnAvailable: true, autonomousAvailable: false,
+  );
   static const workspaceLookup = AgentToolDefinition(
     id:'workspace.lookup',title:'回看工作区',description:'按用户明确要求查看工作任务或指定文件的原文。',
     risk:AgentToolRisk.readOnly,executable:true,userTurnAvailable:true,autonomousAvailable:false,
@@ -316,6 +322,7 @@ class AgentToolRegistry {
     publicWebDiscovery,
     rulesRead,
     memorySearch,
+    valleyFishing,
     workspaceLookup,
     qqHistorySearch,
     qqHistoryRead,

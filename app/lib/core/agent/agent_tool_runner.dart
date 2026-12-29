@@ -57,6 +57,7 @@ import '../phone/companion_album_discovery_engine.dart';
 import '../phone/simulated_phone_reader.dart';
 import '../history/room_history_reader.dart';
 import 'work_history_lookup.dart';
+import 'valley_fishing_tool.dart';
 import '../history/conversation_history_reader.dart';
 import '../memory/spoken_scope.dart';
 import '../perception/current_device_context_refresher.dart';
@@ -441,6 +442,15 @@ class AgentToolRunner {
     }
     if (call.toolId == AgentToolRegistry.rulesRead.id) {
       return _readRules(call.arguments['scope'] ?? '');
+    }
+    if (call.toolId == ValleyFishingTool.id) {
+      if (origin != AgentToolOrigin.userTurn || call.reasonTag != 'valley_fishing' ||
+          call.arguments.isNotEmpty || userMessageId.isEmpty || call.validationError.isNotEmpty) {
+        return const AgentToolResult(toolId: ValleyFishingTool.id, status: AgentToolStatus.blocked,
+            displayText: '未读取山谷', promptData: '本次请求没有有效的普通聊天授权。');
+      }
+      return ValleyFishingTool.execute(db, latestUserText, userMessageId,
+          () => cancellationToken?.isCancelled ?? false);
     }
     if (call.toolId == WorkHistoryLookup.tool && origin == AgentToolOrigin.userTurn) {
       return WorkHistoryLookup.run(db, latestUserText, userMessageId, call.arguments);

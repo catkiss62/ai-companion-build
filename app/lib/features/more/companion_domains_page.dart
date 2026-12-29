@@ -4,6 +4,7 @@ import '../video/video_records_page.dart';
 import 'package:flutter/material.dart';
 
 import '../memory/memory_page.dart';
+import '../valley/valley_link_page.dart';
 import 'commission_workspace_page.dart';
 import '../illustration/illustration_settings_page.dart';
 import '../reference/reference_library_page.dart';
@@ -116,6 +117,12 @@ class CapabilitiesDomainPage extends StatelessWidget {
             title: '鱼缸岛',
             subtitle: '上岛指南、自主活动和消费设置',
             onTap: () => _push(context, const FishbowlPage(settings: true)),
+          ),
+          _DomainEntry(
+            icon: Icons.landscape_outlined,
+            title: '小鲸鱼山谷',
+            subtitle: '绑定本机居民，核对最近一竿',
+            onTap: () => _push(context, const ValleyLinkPage()),
           ),
           _DomainEntry(
             icon: Icons.sports_esports_outlined,

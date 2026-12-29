@@ -1403,6 +1403,7 @@ jobs:
           ./gradlew :app:testDebugUnitTest \
             --tests 'com.catkiss62.geniettsbenchmark.R21InferenceTest' \
             --tests 'com.catkiss62.geniettsbenchmark.VerifiedRuntimeConfigTest' \
+            --tests 'com.aicompanion.localfirst.ValleyFishingChannelTest' \
             --tests 'com.aicompanion.localfirst.MemoryGalaxyFilesTest' \
             --tests 'com.aicompanion.localfirst.R21PlaybackSessionTest' \
             --tests 'com.aicompanion.localfirst.memory.BgeTokenizerTest' \

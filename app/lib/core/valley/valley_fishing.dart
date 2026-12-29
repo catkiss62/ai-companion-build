@@ -1,0 +1,251 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+
+import '../database/app_database.dart';
+import '../database/brain_work_fence.dart';
+
+typedef FishingRow = Map<String, Object?>;
+typedef FishingQuery = Future<FishingRow?> Function();
+
+String _hash(List<Object?> fields) =>
+    sha256.convert(utf8.encode(jsonEncode(fields))).toString();
+String _two(int value) => value.toString().padLeft(2, '0');
+String _date(int millis) {
+  final d = DateTime.fromMillisecondsSinceEpoch(millis);
+  return '${d.year}-${_two(d.month)}-${_two(d.day)} ${_two(d.hour)}:${_two(d.minute)}';
+}
+
+/// Only the identity digest goes into the device binding. No result cache.
+class FishingSnapshot {
+  const FishingSnapshot._(this.identity, this.savedAt, this.day,
+      this.eventSavedAt, this.at, this.result, this.eventKey);
+  final String identity;
+  final int savedAt;
+  final int day;
+  final int? eventSavedAt;
+  final int? at;
+  final String? result;
+  final String? eventKey;
+  String get label => identity.substring(0, 8).toUpperCase();
+  String get saved => _date(savedAt);
+  String get gameTime {
+    final t = at!;
+    final d = t < 360 ? 1 : (t - 360) ~/ 1440 + 1;
+    return '第$d天 ' + _two(t ~/ 60 % 24) + ':' + _two(t % 60);
+  }
+
+  String get summary {
+    if (result == null) return '授权后还没有随档保存的钓鱼记录。';
+    return '$result\n游戏时间 $gameTime · 首次保存 ' + _date(eventSavedAt!);
+  }
+
+  static final _uuid = RegExp(r'^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$');
+  static FishingSnapshot parse(FishingRow row) {
+    Never bad() => throw const FishingFailure('invalid');
+    int number(String key, {int min = 1, int max = 9007199254740991}) {
+      final v = row[key];
+      if (v is! int || v < min || v > max) bad();
+      return v;
+    }
+    String text(String key, {bool uuid = false}) {
+      final v = row[key];
+      if (v is! String || v.trim().isEmpty || v.length > 128 ||
+          RegExp(r'[\x00-\x1f\x7f\u2028\u2029]').hasMatch(v) ||
+          (uuid && !_uuid.hasMatch(v))) bad();
+      return v;
+    }
+    if (row['version'] != 1 || row['version'] is! int) {
+      throw const FishingFailure('unsupported_version');
+    }
+    final status = text('status');
+    if (status == 'unsupported') throw const FishingFailure('unsupported_version');
+    if (const {'disabled','updating','stale'}.contains(status)) {
+      throw FishingFailure(status);
+    }
+    if (status != 'ok' && status != 'empty') bad();
+    text('gameVersion');
+    text('revision', uuid: true);
+    final id = _hash([text('saveId', uuid: true), text('branch', uuid: true),
+      text('residentId')]);
+    final saved = number('savedAt', max: 253402300799999);
+    final day = number('day', max: 1000000);
+    final clock = number('time', min: 0, max: 1440000359);
+    if (status == 'empty') {
+      if (const ['seq','eventSavedAt','at','outcome','landed','itemId','itemName','sizeCm']
+          .any((key) => row[key] != null)) bad();
+      return FishingSnapshot._(id, saved, day, null, null, null, null);
+    }
+    final seq = number('seq');
+    final first = number('eventSavedAt', max: saved);
+    final at = number('at', min: 0, max: clock);
+    final outcome = text('outcome');
+    final kept = number('landed', min: 0, max: 1) == 1;
+    if (outcome != 'caught' && (kept || row['itemId'] != null || row['sizeCm'] != null)) bad();
+    String fishName() {
+      final fish = text('itemName');
+      if (!RegExp(r'^[\u3400-\u9fffA-Za-z0-9·（）() -]{1,36}$').hasMatch(fish)) bad();
+      return fish;
+    }
+    if (outcome == 'caught') text('itemId');
+    if (outcome != 'caught' && outcome != 'escaped' && row['itemName'] != null) bad();
+    final result = switch (outcome) {
+      'caught' => '钓到「' + fishName() + '」' + number('sizeCm').toString() +
+          ' 厘米，' + (kept ? '当时已放入背包。' : '当时没有放入背包。'),
+      'escaped' => '「' + fishName() + '」跑掉了。',
+      'empty' => '这一竿没有鱼咬钩。',
+      'interrupted' => '这一竿中断了。',
+      _ => bad(),
+    };
+    return FishingSnapshot._(id, saved, day, first, at, result, _hash([id, seq]));
+  }
+}
+
+class FishingFailure implements Exception {
+  const FishingFailure(this.code);
+  final String code;
+
+  String get message => switch (code) {
+    'unsupported_android' => '山谷联动需要 Android 12 或更高版本。',
+    'not_installed' => '这台手机上没有找到小鲸鱼山谷。',
+    'unsupported_version' => '山谷版本不兼容，请检查两个应用的版本。',
+    'untrusted_provider' => '无法确认山谷应用的身份，已停止读取。',
+    'permission_denied' => '没有读取权限，请检查是否安装了配套版本。',
+    'disabled' => '山谷尚未授权。请在山谷的存档设置中选择居民并开启联动。',
+    'updating' => '存档正在更新或上次保存中断。请稍后重试，持续出现时在山谷重新授权。',
+    'stale' || 'invalid' => '这份记录暂时无法核实，请在山谷重新保存并检查授权。',
+    'timeout' => '山谷读取超时，请稍后重试。',
+    'busy' => '上一次查询还在结束，请稍后重试。',
+    'changed' => '存档、居民或授权发生变化，请重新核对并确认绑定。',
+    'unbound' => '请先在小鲸鱼的「更多 → 能力 → 小鲸鱼山谷」确认绑定。',
+    'interrupted' => '当前会话已变化，本次核对已取消。',
+    _ => '暂时无法读取山谷记录，请稍后重试。',
+  };
+}
+
+/// One independently confirmed save, branch and resident per device.
+/// A restore starts a new scope, even when a backup contains the same chat.
+class ValleyFishingLink {
+  ValleyFishingLink({required this.query, required this.scope,
+      required this.readToken, required this.writeToken});
+  final FishingQuery query;
+  final Future<String> Function() scope;
+  final Future<String?> Function() readToken;
+  final Future<void> Function(String?) writeToken;
+
+  static const _channel = MethodChannel('cn.littlewhale.companion/valley');
+
+  factory ValleyFishingLink.local(AppDatabase db) {
+    Future<File> file() async => File((await getApplicationSupportDirectory()).path +
+        '/valley-link-v1');
+    return ValleyFishingLink(
+      query: () => _channel.invokeMapMethod<String, Object?>('latestFishing'),
+      scope: () async {
+        if (db.isSimulation) throw const FishingFailure('interrupted');
+        final sql = await db.database;
+        return sql.transaction((txn) async {
+          if (!await BrainWorkFence.workAllowed(txn)) throw const FishingFailure('interrupted');
+          final id = await BrainWorkFence.value(txn, 'state_lineage_id');
+          if (id.isEmpty) throw const FishingFailure('interrupted');
+          return _hash([id, await BrainWorkFence.value(txn, 'runtime_state_epoch_v1'),
+            await BrainWorkFence.value(txn, AppDatabase.videoRestoreScopeKey)]);
+        });
+      },
+      readToken: () async {
+        final f = await file();
+        if (!await f.exists() || await f.length() > 256) return null;
+        return f.readAsString();
+      },
+      writeToken: (value) async {
+        final f = await file();
+        if (value == null) {
+          if (await f.exists()) await f.delete();
+          return;
+        }
+        final temp = File(f.path + '.' + const Uuid().v4());
+        try {
+          await temp.writeAsString(value, flush: true);
+          await temp.rename(f.path);
+        } finally {
+          if (await temp.exists()) await temp.delete();
+        }
+      },
+    );
+  }
+
+  Future<String?> binding() async {
+    final token = await readToken();
+    if (token == null) return null;
+    final parts = token.split('.');
+    if (parts.length != 3 || parts.first != await scope() ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(parts[1]) ||
+        !FishingSnapshot._uuid.hasMatch(parts.last)) return null;
+    return parts[1];
+  }
+
+  Future<bool> linked() async {
+    try { return await binding() != null; } catch (_) { return false; }
+  }
+
+  Future<void> disconnect() => writeToken(null);
+
+  Future<FishingSnapshot> _read() async {
+    try {
+      final row = await query().timeout(const Duration(seconds: 3));
+      if (row == null) throw const FishingFailure('unavailable');
+      return FishingSnapshot.parse(row);
+    } on TimeoutException {
+      throw const FishingFailure('timeout');
+    } on PlatformException catch (e) {
+      throw FishingFailure(e.code);
+    } on MissingPluginException {
+      throw const FishingFailure('unsupported_version');
+    }
+  }
+
+  /// The UI asks for confirmation using the public short fingerprint, then
+  /// checks the actual provider and local scope again before committing.
+  Future<FishingSnapshot> inspect({
+    Future<bool> Function(String label, int day)? confirm,
+    Future<bool> Function()? currentTurn,
+  }) async {
+    try {
+      final owner = await scope();
+      final previous = await readToken();
+      final bound = previous?.split('.');
+      final local = bound != null && bound.length == 3 && bound.first == owner &&
+          FishingSnapshot._uuid.hasMatch(bound.last);
+      if (!local && confirm == null) throw const FishingFailure('unbound');
+      Future<void> check() async {
+        if (previous != await readToken() || owner != await scope() ||
+            (currentTurn != null && !await currentTurn())) {
+          throw const FishingFailure('interrupted');
+        }
+      }
+      await check();
+      final snapshot = await _read();
+      await check();
+      if (local && bound != null && bound[1] == snapshot.identity) return snapshot;
+      if (confirm == null) throw const FishingFailure('changed');
+      if (!await confirm(snapshot.label, snapshot.day)) {
+        throw const FishingFailure('cancelled');
+      }
+      await check();
+      final fresh = await _read();
+      await check();
+      if (fresh.identity != snapshot.identity) throw const FishingFailure('changed');
+      await writeToken([owner, fresh.identity, const Uuid().v4()].join('.'));
+      if (owner != await scope()) throw const FishingFailure('interrupted');
+      return fresh;
+    } on FishingFailure {
+      rethrow;
+    } catch (_) {
+      throw const FishingFailure('unavailable');
+    }
+  }
+}

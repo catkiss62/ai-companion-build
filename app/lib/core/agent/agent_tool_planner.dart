@@ -13,6 +13,8 @@ import '../history/room_history_request.dart';
 import 'agent_task_loop.dart';
 import 'agent_tool.dart';
 import 'work_history_lookup.dart';
+import 'valley_fishing_tool.dart';
+import '../valley/valley_fishing.dart';
 import 'agent_tool_registry.dart';
 
 /// Hybrid tool routing:
@@ -24,6 +26,15 @@ import 'agent_tool_registry.dart';
 /// registry/risk gate in [AgentToolRunner] decides whether it executes.
 class AgentToolPlanner {
   const AgentToolPlanner._();
+
+  // This device read has no model-supplied arguments. A generic question
+  // belongs to the valley only after the user explicitly linked a resident.
+  static Future<AgentToolPlan?> valleyForTurn(
+      String text, ValleyFishingLink link) async {
+    if (!ValleyFishingTool.request(text)) return null;
+    if (!ValleyFishingTool.named(text) && !await link.linked()) return null;
+    return ValleyFishingTool.plan;
+  }
 
   static AgentToolPlan? routeLocally(String latestUserText) {
     final text = latestUserText.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -371,6 +382,8 @@ class AgentToolPlanner {
     }
     // Island schemas are available only in the scoped private-agent session.
     toolIds.removeWhere(FishbowlTools.owns);
+    // Only the dedicated current-user route can issue this read.
+    toolIds.remove(ValleyFishingTool.id);
     toolIds.removeWhere(ReadInstruction(text).blocks);
     if (text.trimLeft().startsWith(InspectionSections.command)) {
       toolIds.remove(AgentToolRegistry.systemSelfRead.id);
@@ -879,6 +892,7 @@ class AgentToolPlanner {
     'public_web.read': 'public_web_read',
     'rules.read': 'rules_read',
     'memory.search': 'memory_search',
+    'valley.latest_fishing': 'valley_latest_fishing',
     'workspace.lookup':'workspace_lookup',
     'qq_history.search':'qq_history_search',
     'qq_history.read':'qq_history_read',

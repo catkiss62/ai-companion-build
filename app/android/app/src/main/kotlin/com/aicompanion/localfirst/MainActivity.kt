@@ -22,6 +22,7 @@ class MainActivity : FlutterActivity() {
     private var singingPlayback: SingingPlayback? = null
     private var generatedImages: GeneratedImageLibraryBridge? = null
     private var songLibrary: GeneratedImageLibraryBridge? = null
+    private var valleyFishing: ValleyFishingChannel? = null
     private var nativeFateWheelChannel: MethodChannel? = null
     private var pendingFateWheelResult: MethodChannel.Result? = null
     private var nativeMemoryGalaxyChannel: MethodChannel? = null
@@ -72,6 +73,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         FishbowlChannel.attach(applicationContext, flutterEngine, background = false)
+        valleyFishing = ValleyFishingChannel(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         windowProbe = ChatWindowProbe(flutterEngine.dartExecutor.binaryMessenger)
         singingHost = com.aicompanion.localfirst.singing.SingingHost(this, flutterEngine.dartExecutor.binaryMessenger)
         sharedVideoHost = SharedVideoHost(this, flutterEngine.dartExecutor.binaryMessenger)
@@ -247,6 +249,8 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         FishbowlChannel.detach(flutterEngine)
+        valleyFishing?.dispose()
+        valleyFishing = null
         windowProbe?.dispose()
         windowProbe = null
         singingHost?.dispose()

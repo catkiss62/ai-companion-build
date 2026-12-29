@@ -52,7 +52,9 @@ class _Doc {
   int _length=0;
   String kind='',stamp='';
   int due=0;
-  bool stop=false, hasVector=false, dueNow=false, userOnly=false;
+  bool stop=false, dueNow=false, userOnly=false;
+  bool hasBge=false, hasQwen=false;
+  bool hasVector(bool cloud)=>cloud?hasQwen:hasBge;
   static final _reminderTerm = OriginalTerms.hash('提醒');
   bool reminderCue = false;
   double lexical=0,semantic=-1,score=0;
@@ -95,7 +97,8 @@ class _Doc {
     kind=r['kind'] as String;
     due=r['due'] as int;
     stop=r['stop']==1;
-    hasVector=r['encoded']==1;
+    hasBge=r['has_bge']==1;
+    hasQwen=r['has_qwen']==1;
   }
   Map<int,int> frequencies(Set<int> query,List<int> sizes){
     final cached=_matches;
@@ -289,15 +292,17 @@ class OriginalRecall {
   }
 
   Future<List<_Doc>> _prepare(List<_Doc> docs,bool dated) async{
-    final vector=_settings.cloud?'qwen':'bge';
     final byKey={for(final doc in docs) doc.key:doc};
     final stale=<String>[];
     // Small pages avoid Android CursorWindow limits.
     int after=0;
     while(true){
       request.check?.call();
+      // Read both presence bits in the same page. A fallback changes which
+      // model is used, not which vectors belong to this revision and scope.
       final page=await _cache.rawQuery('SELECT rowid,k,terms,stamp,kind,due,stop,'
-        '$vector IS NOT NULL AS encoded FROM postings WHERE rowid>? ORDER BY rowid LIMIT 192',[after]);
+        'bge IS NOT NULL AS has_bge,qwen IS NOT NULL AS has_qwen '
+        'FROM postings WHERE rowid>? ORDER BY rowid LIMIT 192',[after]);
       if(page.isEmpty) break;
       for(final r in page){
         after=r['rowid'] as int;
@@ -374,7 +379,8 @@ class OriginalRecall {
       final rows=live[d];
       if(rows!=null && _Doc.signature(rows)==d.stamp) continue;
       changed++;
-      d.hasVector=false;
+      d.hasBge=false;
+      d.hasQwen=false;
       d.semantic=-1;
       d.rerank=null;
       d.dueNow=false;
@@ -471,7 +477,7 @@ class OriginalRecall {
       final budget=Duration(milliseconds:_exam?15000:math.max(1,700-watch.elapsedMilliseconds));
       return _localIndex.encodeBatch(texts,budget);
     }
-    final missing=docs.where((d)=>!d.hasVector).toList()
+    final missing=docs.where((d)=>!d.hasVector(cloud)).toList()
       ..sort((a,b)=>b.lexical.compareTo(a.lexical)!=0?b.lexical.compareTo(a.lexical):b.time.compareTo(a.time));
     final byKey={for(final d in docs) d.key:d};
     final batchSize=cloud?20:4;
@@ -486,6 +492,7 @@ class OriginalRecall {
         _stats['query_ms']=watch.elapsedMilliseconds;
       }
     }
+    int encoded=0, reused=0;
     for(int n=0;n<math.max(missing.length,1);n+=batchSize){
       request.check?.call();
       if(cloud && missing.isNotEmpty && deferBackfill(
@@ -500,6 +507,7 @@ class OriginalRecall {
       if(live.isEmpty && n>0) continue;
       if (cloud && live.isEmpty) break;
       final vectors=await encode([if(n==0 && !cloud) query,...live.values.map(_text)]);
+      encoded+=live.length; // Exclude the query itself.
       int i=0;
       if(n==0 && !cloud) q=vectors[i++];
       final batch=_cache.batch();
@@ -527,10 +535,13 @@ class OriginalRecall {
         if(bytes.length!=width*4) throw const FormatException();
         final v=Uint8List.fromList(bytes).buffer.asFloat32List();
         doc.semantic=OriginalTerms.cosine(q,v);
+        if(doc.hasVector(cloud)) reused++;
       }
       if(page.length<96) break;
     }
     _stats['dense_ms']=watch.elapsedMilliseconds;
+    _stats['semantic_reused']=reused;
+    _stats['semantic_encoded']=encoded;
     _stats['semantic_docs']=docs.where((d)=>d.semantic>=-0.99).length;
     _stats['encoder']=cloud?QwenRecallClient.embedding:LocalSemanticIndex.modelIdentity;
   }
@@ -819,11 +830,11 @@ class OriginalRecall {
         _stats['route']='local';
         _stats.remove('encoder');
         _stats.remove('semantic_docs');
+        _stats.remove('semantic_reused');
+        _stats.remove('semantic_encoded');
         cloud=false;
         for(final d in docs){
           d.semantic=-1;d.rerank=null;
-          // The vector columns have different dimensions. Only read BGE here.
-          d.hasVector=false;
         }
       }
     }

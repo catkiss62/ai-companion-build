@@ -46,6 +46,7 @@ import '../agent/island_private_agent.dart';
 import '../agent/agent_native_tool_accumulator.dart';
 import '../agent/agent_participation_consent.dart';
 import '../agent/agent_tool_planner.dart';
+import '../valley/valley_fishing.dart';
 import '../agent/agent_tool_runner.dart';
 import '../agent/agent_task_loop.dart';
 import '../agent/agent_tool_text_envelope.dart';
@@ -447,6 +448,9 @@ class DurableGenerationRunner {
         singingTurn = await singingRecords.submitted(user) ?? singingTurn;
       } catch (_) { /* An unavailable local recording must not block the conversation. */ }
       final songOnly = singingTurn.ownsToolRoute(user);
+      final valleyPlan = songOnly || roleplay.session != null || db.isSimulation
+          ? null
+          : await AgentToolPlanner.valleyForTurn(user.content, ValleyFishingLink.local(db));
       final islandOwner = DshOwner.parse(user.content);
       final islandSpriteIntent = IslandSprites.intent(islandOwner.header);
       final islandSpriteTurn = !songOnly && islandSpriteIntent != null;
@@ -478,7 +482,7 @@ class DurableGenerationRunner {
       // remains valid while this generation and its owner binding are current.
       var allowIslandWrite = job.assistantSourceRevision == 0;
       var mayWaitForSongSource = songOnly;
-      final canUseCedar = !songOnly && !islandCandidate && localPhoto == null &&
+      final canUseCedar = valleyPlan == null && !songOnly && !islandCandidate && localPhoto == null &&
           (await db.getSetting('cedar_toy_enabled')) != '0' &&
           ((await secureConfig.readCedarToyToken())?.trim().isNotEmpty ?? false);
       final historicalWebCandidates = songOnly ? null : await db.activePublicWebKnowledgeContext(
@@ -509,12 +513,12 @@ class DurableGenerationRunner {
       // another tool. A literal relay mentioning a game is still a relay.
       final anotherDomain = nsfwRoute.toolRoute.available && !nsfwRoute.toolRoute.uncertain &&
           !const {'island', 'none', 'mixed'}.contains(nsfwRoute.toolRoute.kind);
-      final islandDirect = islandCandidate || photoQuestion != null || (!songOnly &&
-          islandOwner.direct(recentIslandContext,islandRouted,anotherDomain:anotherDomain));
+      final islandDirect = valleyPlan == null && (islandCandidate || photoQuestion != null || (!songOnly &&
+          islandOwner.direct(recentIslandContext,islandRouted,anotherDomain:anotherDomain)));
       final cedarConfigured = canUseCedar && !islandDirect;
       onNsfwRoute?.call(nsfwRoute);
       final executionStore = TurnExecutionStore(db);
-      var taskIntent = (songOnly || islandDirect) ? const TurnTaskIntent(available: true) : nsfwRoute.taskIntent.resolvePresentInvitation(
+      var taskIntent = (songOnly || islandDirect || valleyPlan != null) ? const TurnTaskIntent(available: true) : nsfwRoute.taskIntent.resolvePresentInvitation(
         cedarIntent:nsfwRoute.cedarIntent,certain:nsfwRoute.cedarCertain);
       if (cedarConfigured && TurnTaskQuestionSet.needsReview(taskIntent,
           nsfwRoute.cedarIntent, certain:nsfwRoute.cedarCertain)) {
@@ -659,7 +663,7 @@ class DurableGenerationRunner {
             (effectiveCedarCertain && const {'act_now','accept'}.contains(effectiveCedarIntent)))));
       final pendingPuzzle = cedarSession;
       var answeredQuestion = '';
-      if (!islandDirect && !songOnly && pendingPuzzle != null && pendingPuzzle.puzzle.questionId.isNotEmpty &&
+      if (valleyPlan == null && !islandDirect && !songOnly && pendingPuzzle != null && pendingPuzzle.puzzle.questionId.isNotEmpty &&
           (explicitCedarGameId == pendingPuzzle.gameId || !mentionsCatalogGame) &&
           (previous.any((message) => message.id == pendingPuzzle.puzzle.questionId) ||
               explicitCedarGameId == pendingPuzzle.gameId)) {
@@ -766,7 +770,7 @@ class DurableGenerationRunner {
         return results;
       }
 
-      var localPlan = (songOnly || islandDirect) ? null : AgentToolPlanner.routeForTurn(
+      var localPlan = (songOnly || islandDirect) ? null : valleyPlan ?? AgentToolPlanner.routeForTurn(
           user.content, nsfwRoute.toolRoute, deepThinking: job.deepThinking);
       if (blindPlayRequested &&
           (localPlan?.calls.any((call) => const <String>{
@@ -1906,7 +1910,7 @@ class DurableGenerationRunner {
           );
 
       final taskOrder = PlanningToolOrder();
-      List<Map<String, Object?>> currentTaskToolDefinitions() => songOnly ? const [] : taskOrder.arrange(
+      List<Map<String, Object?>> currentTaskToolDefinitions() => songOnly || valleyPlan != null ? const [] : taskOrder.arrange(
           // Historical validator compatibility:
           // AgentToolPlanner.nativeToolDefinitionsFor(user.content)
           AgentToolPlanner.nativeToolDefinitionsFor(

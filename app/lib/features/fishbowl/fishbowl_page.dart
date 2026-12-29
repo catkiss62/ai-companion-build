@@ -345,7 +345,7 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
   }
 
   void _showConversations(bool phone) {
-    if (busy || fish?['enabled'] != true) return;
+    if (!mounted || settings || busy || fish?['enabled'] != true) return;
     final binding = nonce;
     final api = service;
     Navigator.of(context).push<void>(MaterialPageRoute(
@@ -441,11 +441,17 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
   @override
   Widget build(BuildContext context) {
     final f = fish;
+    final showIslandActions = !settings && f?['enabled'] == true;
     return Scaffold(
       appBar: AppBar(
-        title: Text(settings ? '鱼缸岛设置' : '鱼缸岛活动窗'),
+        titleSpacing: showIslandActions ? 4 : null,
+        title: Text(
+          settings ? '鱼缸岛设置' : '鱼缸岛活动窗',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
-          if (!settings && f?['enabled'] == true)
+          if (showIslandActions) ...[
             IconButton(
               tooltip: '岛上相册',
               icon: const Icon(Icons.photo_library_outlined),
@@ -457,6 +463,20 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                 ));
               },
             ),
+            PopupMenuButton<bool>(
+              // Drop a pending selection if the binding changes under the menu.
+              key: ValueKey((f?['binding'], f?['epoch'])),
+              tooltip: '岛上通信记录',
+              icon: const Icon(Icons.smartphone_outlined),
+              position: PopupMenuPosition.under,
+              enabled: !busy,
+              onSelected: _showConversations,
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: true, child: Text('小手机')),
+                PopupMenuItem(value: false, child: Text('串门记录')),
+              ],
+            ),
+          ],
           if (!settings && f != null)
             IconButton(
               tooltip: '刷新',
@@ -652,7 +672,6 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                 f,
                 _time,
                 refreshingOrFailed: _confirmedBinding != nonce || message != null,
-                onRead: busy ? null : _showConversations,
               ),
               const SizedBox(height: 5),
               if (f['stale'] == true && f['balanceAt'] is int)

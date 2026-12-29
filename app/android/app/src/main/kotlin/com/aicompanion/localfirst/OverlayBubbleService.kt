@@ -195,6 +195,7 @@ class OverlayBubbleService : Service() {
 
     private var backgroundEngine: FlutterEngine? = null
     private var backgroundSystemBridge: BackgroundSystemBridge? = null
+    private var backgroundValleyFishing: ValleyFishingChannel? = null
     private var backgroundTtsBridge: NativeTtsBridge? = null
     private var backgroundEmotionSoundBridge: EmotionSoundBridge? = null
     private var startupCommands: MethodChannel? = null
@@ -735,6 +736,8 @@ class OverlayBubbleService : Service() {
         backgroundEmotionSoundBridge = null
         backgroundSystemBridge?.dispose()
         backgroundSystemBridge = null
+        backgroundValleyFishing?.dispose()
+        backgroundValleyFishing = null
         backgroundEngine?.destroy()
         backgroundEngine = null
         backgroundBrainReady = false
@@ -3089,6 +3092,7 @@ class OverlayBubbleService : Service() {
             val createdEngine = FlutterEngine(applicationContext)
             engine = createdEngine
             FishbowlChannel.attach(applicationContext, createdEngine, background = true)
+            backgroundValleyFishing = ValleyFishingChannel(applicationContext, createdEngine.dartExecutor.binaryMessenger)
             com.aicompanion.localfirst.memory.MemoryEmbeddingBridge(applicationContext, createdEngine)
             CreativeBridge(applicationContext, createdEngine)
             backgroundSystemBridge = BackgroundSystemBridge(applicationContext, createdEngine)
@@ -3190,6 +3194,8 @@ class OverlayBubbleService : Service() {
             backgroundEmotionSoundBridge = null
             backgroundSystemBridge?.dispose()
             backgroundSystemBridge = null
+            backgroundValleyFishing?.dispose()
+            backgroundValleyFishing = null
             runCatching { engine?.destroy() }
             backgroundEngine = null
             backgroundBrainReady = false
@@ -3230,6 +3236,8 @@ class OverlayBubbleService : Service() {
         backgroundEmotionSoundBridge = null
         backgroundSystemBridge?.dispose()
         backgroundSystemBridge = null
+        backgroundValleyFishing?.dispose()
+        backgroundValleyFishing = null
         submissions.engineLost()
         overlaySubmitCommandPending = false
         stopGenerationPolling()

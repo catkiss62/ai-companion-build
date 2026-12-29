@@ -5,6 +5,8 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_service.dart';
 import 'package:ai_companion_localfirst/core/presentation/app_theme.dart';
 import 'package:ai_companion_localfirst/core/presentation/whale_motion.dart';
 import 'package:ai_companion_localfirst/features/fishbowl/fishbowl_page.dart';
+import 'package:ai_companion_localfirst/features/fishbowl/island_conversations_page.dart';
+import 'package:ai_companion_localfirst/features/fishbowl/island_photos.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -174,12 +176,62 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('R29.5 phone menu is independent of album and returns to the narrow activity page', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 660));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final trip = _Trip();
+    await _show(tester, trip, scale: 1.5);
+    final phone = find.byTooltip('岛上通信记录');
+    final album = find.byTooltip('岛上相册');
+    expect(find.descendant(of: find.byType(AppBar), matching: phone), findsOneWidget);
+    expect(tester.getCenter(phone).dx, greaterThan(tester.getCenter(album).dx));
+
+    Future<void> openMenu() async {
+      await tester.tap(phone);
+      await tester.pumpAndSettle();
+      expect(find.text('小手机').hitTestable(), findsOneWidget);
+      expect(find.text('串门记录').hitTestable(), findsOneWidget);
+      expect(find.byType(IslandConversationsPage), findsNothing);
+    }
+
+    await openMenu();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('小手机'), findsNothing);
+    expect(find.text('串门记录'), findsNothing);
+    expect(find.byType(IslandConversationsPage), findsNothing);
+
+    // Only check navigation here. R28 separately exercises real reader content.
+    for (final label in ['小手机', '串门记录']) {
+      await openMenu();
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      final page = tester.widget<IslandConversationsPage>(find.byType(IslandConversationsPage));
+      expect(page.title, label);
+      expect(find.byType(IslandPhotosPage), findsNothing);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(phone.hitTestable(), findsOneWidget);
+    }
+    await tester.tap(album);
+    await tester.pumpAndSettle();
+    expect(find.byType(IslandPhotosPage), findsOneWidget);
+    expect(find.byType(IslandConversationsPage), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(trip.refreshes, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('pending trip follows local receipt once and stops polling', (tester) async {
     final trip = _Trip()..action = 'walk'..stage = '待核对'..failed = true;
     await _show(tester, trip);
     expect(find.byTooltip('岛上相册'), findsOneWidget);
-    expect(find.text('串门记录').hitTestable(), findsOneWidget);
-    expect(find.text('小手机').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('岛上通信记录').hitTestable(), findsOneWidget);
+    expect(find.text('串门记录'), findsNothing);
+    expect(find.text('小手机'), findsNothing);
     expect(find.text('待核对　¥0.20'), findsOneWidget);
     final reads = trip.dayReads;
     trip.stage = '已到达';
@@ -348,6 +400,8 @@ void main() {
     await _show(tester, trip);
     expect(find.text('串门记录'), findsNothing);
     expect(find.text('小手机'), findsNothing);
+    expect(find.byTooltip('岛上通信记录'), findsNothing);
+    expect(find.byTooltip('岛上相册'), findsNothing);
     expect(find.text(recordButton), findsNothing);
     expect(trip.recordReads, 0);
     await _tap(tester, '她的决定');
@@ -371,6 +425,8 @@ void main() {
     await _show(tester, trip, scale: 1.5);
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
+    expect(find.byTooltip('岛上通信记录'), findsNothing);
+    expect(find.byTooltip('岛上相册'), findsNothing);
     await tester.scrollUntilVisible(find.text('消费参考与每周次数'), 140);
     await _tap(tester, '消费参考与每周次数');
     expect(find.textContaining('确认退款或拒单后释放'), findsOneWidget);
