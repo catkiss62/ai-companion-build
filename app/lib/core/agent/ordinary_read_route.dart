@@ -22,9 +22,15 @@ class OrdinaryReadRoute {
     final dialogue = RegExp(r'对谈|模型对话室|两个模型').hasMatch(text) ||
         parsed?.kind == 'model_dialogue';
     final immersive = text.contains('沉浸房间');
-    final recall = RegExp(r'查看|查一下|翻看|回顾|回看|读|给我|找一下|贴出|告诉我|是什么|怎么说|说了什么|核对|比较|对比').hasMatch(text) &&
-        !RegExp(r'创建|新建|新增|开发|实现|改成|修改|界面|设置|能不能看到|是否应该').hasMatch(text);
-    final room = !limits.noRoom && (parsed != null ||
+    // A conversational question can use the reply model's optional entry.
+    // Override a valid negative only for a request to look something up or
+    // for an explicit view, not just because the name of a room appeared.
+    final command = RegExp(r'查阅|查看|查一下|翻看|回顾|回看|读取?|找一下|贴出|核对|比较|对比').hasMatch(text);
+    final recall = command || view != null &&
+        RegExp(r'给我|告诉我|是什么|怎么说|说了什么|我要|想看|只要|[？?]').hasMatch(text);
+    final room = !limits.noRoom &&
+        !RegExp(r'创建|新建|新增|开发|实现|改成|修改|界面|设置|能不能看到|是否应该').hasMatch(text) &&
+        (parsed != null && (!hint.available || hint.kind == 'room' || command || view != null) ||
         (dialogue || immersive) && recall ||
         hint.kind == 'room' && view != null && !workspace && !limits.memoryRequest &&
             RegExp(r'那场|那次|这场|房间|那段对话').hasMatch(text));

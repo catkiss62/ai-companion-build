@@ -112,4 +112,13 @@ void main() {
       expect(route.toolIds, isEmpty, reason: text);
     }
   });
+
+  test('R29.7.3 有效空分类保留泛问的按需入口，明确命令或原话可纠正空分类', () {
+    const none = SemanticToolRoute(available:true);
+    expect(_effective('昨天模型对谈说了什么？', none).needsTools, isFalse);
+    expect(_effective('查看昨天的模型对谈', none).discoveryPlan, isNotNull);
+    final original = _effective('昨天模型对谈的原话是什么？', none);
+    expect(original.view,'transcript');
+    expect(original.discoveryPlan, isNotNull);
+  });
 }
