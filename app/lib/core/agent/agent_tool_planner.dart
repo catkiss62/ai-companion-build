@@ -63,7 +63,7 @@ class AgentToolPlanner {
       toolId:WorkHistoryLookup.tool, arguments:{'query':text}, reasonTag:'workspace_recall')]);
     if(QqHistoryCatalog.request(text)) return AgentToolPlan(calls:[AgentToolCall(
       toolId:'qq_history.search',arguments:{'query':text},reasonTag:'qq_history_recall')]);
-    final roomHistory=RoomHistoryRequest.parse(text);
+    final roomHistory=limits.noRoom ? null : RoomHistoryRequest.parse(limits.text);
     if(roomHistory!=null) return AgentToolPlan(calls:[AgentToolCall(
       toolId:AgentToolRegistry.roomHistoryRead.id,arguments:roomHistory.arguments,
       reasonTag:'room_history_recall')]);
@@ -115,10 +115,7 @@ class AgentToolPlanner {
       r'((看|读|查|检查|检索|打开).{0,8}(规则|人设|提示词))|'
       r'((规则|人设|提示词).{0,8}(看|读|查|检查|检索|打开))',
     ).hasMatch(text);
-    final explicitMemory = RegExp(
-      r'((查|检索|搜索|翻|看看).{0,8}(记忆|记忆库|以前聊过|之前说过))|'
-      r'((记忆|记忆库).{0,8}(查|检索|搜索|看看))',
-    ).hasMatch(text);
+    final explicitMemory = limits.memoryRequest;
     final explicitAlbum = RegExp(
       r'((记得|回想|找|查|搜索|看看).{0,14}(相册|保存过|保存的|存过|存的|收藏过|收藏的).{0,10}(图片|照片|图像|一张|那张)?)|'
       r'((相册|保存过|保存的|存过|存的|收藏过|收藏的).{0,14}(图片|照片|图像).{0,10}(记得|回想|找|查|看看)?)',
@@ -304,7 +301,13 @@ class AgentToolPlanner {
     // Keep existing explicit write gates. A valid semantic no/ambiguous read
     // must not be overwritten by an old lexical "latest room" shortcut.
     if (local?.calls.any((c)=>AgentToolRegistry.byId(c.toolId)?.risk != AgentToolRisk.readOnly) == true) return local;
-    return semantic.discoveryPlan;
+    final discovery = semantic.discoveryPlan;
+    if (discovery == null) return null;
+    final query = RoomHistoryRequest.parse(ReadInstruction.unquoted(text))?.query ?? '';
+    if (query.isEmpty) return discovery;
+    return AgentToolPlan(calls:[for (final call in discovery.calls)
+      AgentToolCall(toolId:call.toolId, reasonTag:call.reasonTag,
+          arguments:{...call.arguments,'query':query})]);
   }
 
   static List<Map<String, Object?>> nativeToolDefinitionsFor(
@@ -316,6 +319,7 @@ class AgentToolPlanner {
     Set<String>? semanticTaskToolIds,
     Set<String> semanticToolIds = const {},
     bool semanticReadAuthoritative = false,
+    bool workspaceContinuation = false,
   }) {
     // Routing may legitimately return an immutable empty set (for example,
     // media-only user turns have an empty text body). Cedar stage narrowing
@@ -344,9 +348,10 @@ class AgentToolPlanner {
     if (toolIds.contains(AgentToolRegistry.albumSearch.id)) {
       toolIds.add(AgentToolRegistry.albumInspect.id);
     }
-    if (WorkHistoryLookup.explicit(text)) {
+    if (WorkHistoryLookup.explicit(text) ||
+        workspaceContinuation && WorkHistoryLookup.followup(text)) {
       toolIds.add(WorkHistoryLookup.tool);
-    } else if (!WorkHistoryLookup.followup(text)) {
+    } else {
       toolIds.remove(WorkHistoryLookup.tool);
     }
     if(QqHistoryCatalog.request(text)) toolIds.addAll({'qq_history.search','qq_history.read'});

@@ -25,6 +25,8 @@
 
 R29.7.2 在普通聊天用 [GameChatRoute](../../lib/core/agent/game_chat_route.dart) 分开分类提示、只读查询和岛上行动。原始分类留给诊断。短追问只带回近期用户查询的对象，执行前复核本轮和历史依据，不能把助手的猜测或旧指令当授权。核对入口和执行端时同时跑 [真实运行器回放](../../test/r2972_game_route_test.dart)、[来源选择](../../test/game_record_query_test.dart)、[岛上只读](../../test/island_game_record_only_test.dart) 与 [山谷绑定](../../test/valley_fishing_test.dart)。
 
+R29.7.3 由 [OrdinaryReadRoute](../../lib/core/agent/ordinary_read_route.dart) 对照本轮原话修正只读方向，保留 JEV 原始判定供诊断。普通聊天不固定规划。主规划和按需入口都校验原话。文件续读要复核相邻会话、目录、原文件、版本及位置。对谈分清搜目录、读摘要、读原话。遇到多场或目标冲突先定位，摘要快捷结束须同时核对请求和实际调用。工具列表不能代替执行权限。
+
 ## 小改动如何落点
 
 小工具修改先看声明→执行→结果回执→目标核验。网络失败、空结果和取消不能伪报完成；不要把修复某一工具变成每轮强制规划。

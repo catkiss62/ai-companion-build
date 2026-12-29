@@ -18,6 +18,7 @@ class SemanticToolRoute {
   final Set<String> candidateKinds;
   static const kinds = {'none','workspace','qq','room','phone','web','game_record','island','memory','system','rules','album','device','mixed'};
   static const readKinds = {'qq','room','phone','web','memory','system','rules','album','device','video'};
+  static const views = {'summary','detail','transcript'};
   Map<String, Object?> toJson() => {'kind':kind, 'room_id':roomId,
     'room_kind':roomKind, 'view':view, 'phone_section':phoneSection,
     'available':available, 'uncertain':uncertain, 'target_uncertain':targetUncertain,
@@ -27,9 +28,11 @@ class SemanticToolRoute {
     if (value is! Map || !kinds.contains(value['kind'])) return const SemanticToolRoute();
     return SemanticToolRoute(kind:value['kind'] as String? ?? 'none',
       roomId:value['room_id'] as String? ?? '', roomKind:value['room_kind'] as String? ?? '',
-      view:value['view'] as String? ?? 'summary', phoneSection:value['phone_section'] as String? ?? 'all',
+      view:views.contains(value['view']) ? value['view'] as String : 'summary', phoneSection:value['phone_section'] as String? ?? 'all',
       available:value['available'] == true || !value.containsKey('available') && readKinds.contains(value['kind']), uncertain:value['uncertain'] == true,
-      targetUncertain:value['target_uncertain'] == true || value['kind']=='room' && (value['room_id'] as String? ?? '').isEmpty, singleRead:value['single_read'] == true, multiStep:value['multi_step'] == true || value['kind']=='mixed',
+      targetUncertain:value['target_uncertain'] == true || value['kind']=='room' && (value['room_id'] as String? ?? '').isEmpty,
+      singleRead:value['single_read'] == true && (value['kind'] != 'room' || views.contains(value['view'])),
+      multiStep:value['multi_step'] == true || value['kind']=='mixed',
       candidateKinds:(value['candidate_kinds'] as List?)?.whereType<String>().where(readKinds.contains).toSet() ?? const {},
       dateFrom:value['date_from'] as String? ?? '', dateTo:value['date_to'] as String? ?? '');
   }
@@ -66,10 +69,11 @@ class SemanticToolRoute {
   }
   AgentToolPlan? get discoveryPlan => kind == 'room' && targetUncertain && !uncertain
       ? AgentToolPlan(calls:[AgentToolCall(toolId:'room_history.search',
-          arguments:{'kind':'all',...timeFilter},reasonTag:'semantic_room_discovery')]) : null;
+          arguments:{'kind':const {'model_dialogue','immersive'}.contains(roomKind) ? roomKind : 'all',
+            ...timeFilter},reasonTag:'semantic_room_discovery')]) : null;
   int planningRounds(int ordinaryLimit) => ordinaryLimit;
   bool canFinishAfterSummary({required bool succeeded, required bool otherGoalsPending}) =>
-      available && singleRead && !uncertain && !targetUncertain && kind == 'room' &&
+      available && singleRead && !multiStep && !uncertain && !targetUncertain && kind == 'room' &&
       view == 'summary' && roomId.isNotEmpty && succeeded && !otherGoalsPending;
   String get planningContext => !available || !needsTools ? '' :
     '【本轮工具需求】分类=$kind；判断${uncertain ? "仍有歧义" : "有效"}；'
@@ -77,6 +81,7 @@ class SemanticToolRoute {
     '${targetUncertain ? "房间目标未唯一确定：先查目录，结合真实时间和标题定位；仍有歧义就询问，不可默认最新房间。" : ""}'
     '${dateFrom.isNotEmpty ? "实际发言日期范围（含起点、不含终点）：$dateFrom 至 $dateTo。跨天记录需核对该日期原文，不能混入其他日发言。" : ""}'
     '${roomId.isNotEmpty ? "已定位的房间：kind=$roomKind room_id=$roomId。" : ""}'
+    '${kind == "room" && view == "transcript" ? "要求核对原话，目录和摘要不能代替原文。用已定位的目标读取 transcript，缺失时说明未核到。" : ""}'
     '保留用户要求的后续查证、比较和其他目标；未完成不得声称完成。';
 }
 
@@ -167,7 +172,9 @@ class SemanticToolQuestions {
     // A multi-day span does not prove a message exists on an intervening day.
     // Resolve it with an actual timestamp-filtered directory search first.
     final wrongDay = from != null && (actualFirst < from.millisecondsSinceEpoch || actualLast >= to!.millisecondsSinceEpoch || actualFirst <= 0);
-    final single = answers?['tool_scope'] == 'single' && details['tool_scope']?.ambiguous != true && details['tool_room_view']?.ambiguous != true;
+    final single = answers?['tool_scope'] == 'single' && details['tool_scope']?.ambiguous != true &&
+        details['tool_room_view']?.ambiguous != true &&
+        (kind != 'room' || SemanticToolRoute.views.contains(answers?['tool_room_view']));
     final view = answers?['tool_room_view'] ?? 'summary';
     return SemanticToolRoute(kind:available ? kind : 'none',available:available,uncertain:uncertain,
       targetUncertain:targetUncertain || kind == 'room' && wrongDay,singleRead:single,

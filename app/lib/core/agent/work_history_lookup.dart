@@ -3,6 +3,7 @@ import 'package:crypto/crypto.dart';
 import 'read_instruction.dart';
 import 'commission_workspace.dart';
 import '../database/app_database.dart';
+import '../reference/world_book_history_policy.dart';
 import 'agent_tool.dart';
 
 class WorkHistoryLookup {
@@ -18,7 +19,8 @@ class WorkHistoryLookup {
   }
   static String _scope(String raw) {
     final instruction = ReadInstruction(raw);
-    if (instruction.noTools || RegExp(r'假设|举例|开玩笑|比如|能否实现|功能|误判|进入工作模式|设计成').hasMatch(instruction.text)) return '';
+    if (instruction.noTools || RegExp(r'假设|假如|如果|举例|开玩笑|比如|能否实现|功能|误判|进入工作模式|设计成|转述|转告|带话').hasMatch(instruction.text) ||
+        RegExp(r'(?:别|不要|不用|不必|先不|停止|取消)(?:再)?(?:继续|接着|往下|续)读|(?:^|[，。！？,])\s*算了[。！!\s]*$').hasMatch(instruction.text)) return '';
     final parts = <String>[];
     for (final clause in instruction.text.split(ReadInstruction.split)) {
       final denial = ReadInstruction.decline.firstMatch(clause);
@@ -49,7 +51,54 @@ class WorkHistoryLookup {
     return _namesOnly.hasMatch(text) || RegExp(r'读|查|翻|看|找|记得|做(?:过|了)?(?:些|点)?(?:什么|啥|哪些)|有哪些|有什么|里面.{0,5}内容|原文|第.{0,3}段|做到|进度|结果|交付|还在').hasMatch(text);
   }
 
-  static bool followup(String raw) => RegExp(r'原文|全文|读.{0,6}段|第.{1,6}段|这份.{0,8}(文件|报告|内容)|里面.{0,6}(写|说)|(?:接着|继续|往下)读(?:这份|刚才的)?(?:报告|文件)').hasMatch(_scope(raw));
+  static final _continue = RegExp(r'接着读|继续读|往下读|续读');
+  static bool followup(String raw) {
+    final text = _scope(raw);
+    if (text.isEmpty) return false;
+    // A bare "原文" may refer back. "视频的原文" already has another subject.
+    return RegExp(r'^(?:好[的吧]?|请|那|你|帮我|给我|再|，|\s)*'
+        r'(?:接着读|继续读|往下读|续读|看看|查看|看|读|念|打开|给我)?(?:一下)?'
+        r'(?:这份|那份|这个|上面|刚才的?|它)?(?:报告|文件|作品|内容)?(?:里[面头]?)?的?'
+        r'(?:原文|全文|正文|第?\s*[0-9零一二两三四五六七八九十百千万]+\s*段(?:的?原文)?|写了什么|说了什么|一下|下去)?'
+        r'[了吧呢啊呀。！？!?\s]*$').hasMatch(text) &&
+        (_continue.hasMatch(text) || RegExp(r'原文|全文|正文|段|写了什么|说了什么').hasMatch(text));
+  }
+
+  static Future<Map?> _saved(AppDatabase db) async {
+    final raw = await db.getSetting(anchorKey);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final parsed = jsonDecode(raw);
+      if (parsed is Map && parsed['file'] is String && parsed['turn'] is String &&
+          (parsed['paragraph'] == null || parsed['paragraph'] is int) &&
+          (parsed['next_offset'] == null || parsed['next_offset'] is int)) return parsed;
+    } on FormatException { /* A stale cursor cannot start a new lookup. */ }
+    return null;
+  }
+
+  // No directory access at menu time. Reading verifies the same relationship
+  // afresh, then checks the actual location, file, version and offset.
+  static Future<bool> _adjacent(AppDatabase db, String raw, String id, Map saved) async {
+    if (id.isEmpty) return false;
+    final history = await db.recentMessagesForPrompt(limit:3);
+    if (history.isEmpty || history.last.id != id || !history.last.isUser ||
+        history.last.content != raw) return false;
+    if (saved['turn'] == id) return true;
+    if (history.length != 3) return false;
+    final prior = history.first, reply = history[1];
+    return prior.isUser && prior.expectsReply && prior.id == saved['turn'] &&
+        reply.isAssistant && !reply.isProactive &&
+        !WorldBookHistoryPolicy.isRoleplayAssistant(reply) &&
+        prior.createdAt.isBefore(reply.createdAt) && reply.createdAt.isBefore(history.last.createdAt);
+  }
+
+  static Future<bool> canFollowUp(AppDatabase db, String raw, String id) async {
+    if (!followup(raw) || explicit(raw)) return false;
+    final saved = await _saved(db);
+    if (saved == null || !await _adjacent(db,raw,id,saved)) return false;
+    return !_continue.hasMatch(_scope(raw)) || _paragraph.hasMatch(raw) ||
+        saved['version'] is String && saved['next_offset'] is int;
+  }
 
   static final _paragraph = RegExp(r'第\s*([0-9零一二两三四五六七八九十百千万]+)\s*段');
   static int? _paragraphNumber(String label) {
@@ -120,29 +169,26 @@ class WorkHistoryLookup {
         [row['goal'],row['orderGoal'],row['answer'],..._artifacts(row)].whereType<String>().every(allowed);
     Map? previous;
     String? anchor;
-    final raw = messageId.isEmpty ? null : await db.getSetting(anchorKey);
-    Map? saved;
-    if (raw != null && raw.isNotEmpty) {
-      try {
-        final parsed = jsonDecode(raw);
-        if (parsed is Map && parsed['file'] is String &&
-            (parsed['paragraph'] == null || parsed['paragraph'] is int) &&
-            (parsed['next_offset'] == null || parsed['next_offset'] is int)) {
-          saved = parsed;
-        }
-      } on FormatException {
-        // A stale cursor must not prevent a new, explicitly named read.
-      }
-    }
+    final saved = messageId.isEmpty ? null : await _saved(db);
+    final continuing = _continue.hasMatch(text.replaceAll(_filename,''));
     if (!explicit(rawText)) {
       if (exclusions.isNotEmpty || !followup(rawText) || messageId.isEmpty) return result('未请求工作区资料',{},found:false);
-      final users = (await db.recentMessagesForPrompt(limit:12)).where((m)=>m.isUser).toList();
-      final index = users.indexWhere((m)=>m.id == messageId);
-      if (saved != null && (saved['turn'] == messageId || index > 0 && saved['turn'] == users[index-1].id)) {
+      if (saved != null && await _adjacent(db,rawText,messageId,saved)) {
         previous=saved;
         anchor = saved['file'] as String?;
       }
       if(anchor == null) return result('当前对话没有已定位的工作文件',{},found:false);
+    } else if (continuing) {
+      if (saved != null && await _adjacent(db,rawText,messageId,saved)) {
+        previous = saved;
+        anchor = saved['file'] as String?;
+      } else if (!_filename.hasMatch(text) || !_paragraph.hasMatch(text)) {
+        return result('请重新指定文件和段落',{},found:false);
+      }
+    }
+    if (continuing && !_paragraph.hasMatch(text) &&
+        (previous == null || previous['next_offset'] == null || previous['version'] == null)) {
+      return result('没有可用的续读位置，请重新指定文件和段落',{},found:false);
     }
     final workspace = await CommissionWorkspace.open();
     final location = workspace.tree ?? workspace.directory?.path;
@@ -152,6 +198,9 @@ class WorkHistoryLookup {
     final requested = _filename.allMatches(text).map((m)=>m[0]!).toSet();
     final files = (await workspace.list()).where((n)=>(n.endsWith('.html') || n.endsWith('.md')) && allowed(n)).toList();
     final exact = requested.length == 1 ? requested.single : anchor;
+    if (previous != null && exact != null && previous['file'] != exact) {
+      return result('请重新指定要读的文件和段落',{},found:false);
+    }
     if (requested.length > 1 || exact != null && !files.contains(exact)) {
       final candidates = files.where((n)=>score(text,n)>0).take(8).toList();
       return result('请确认工作区文件名',{'matching_files':candidates},found:false);
@@ -192,7 +241,6 @@ class WorkHistoryLookup {
         final version = sha256.convert(utf8.encode(body)).toString();
         final pointer = previous ?? (saved?['turn'] == messageId ? saved : null);
         final label = _paragraph.firstMatch(text.replaceAll(_filename,''))?[1];
-        final continuing = RegExp(r'接着读|继续读|往下读|续读').hasMatch(text);
         final supplied = int.tryParse(args['offset'] ?? '');
         if (args.containsKey('offset') && (supplied == null || supplied < 0)) {
           return result('无效的续读位置',{'file':target},found:false);
@@ -205,6 +253,9 @@ class WorkHistoryLookup {
         final n = label != null ? requestedParagraph : (resume ? savedParagraph : null);
         if ((label != null && n == null) || (n != null && n < 1)) {
           return result('未能确认段号，请用数字指定',{'file':target},found:false);
+        }
+        if (previous != null && previous['version'] != null && previous['version'] != version) {
+          return result('文件已修改，请重新指定文件和段落',{'file':target},found:false);
         }
         if (resume && (pointer == null || pointer['file'] != target || pointer['location'] != location ||
             pointer['version'] != version || pointer['paragraph'] != n)) {

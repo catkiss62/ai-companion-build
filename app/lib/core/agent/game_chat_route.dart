@@ -13,6 +13,7 @@ class GameChatRoute {
 
   static GameChatRoute resolve({
     required SemanticToolRoute hint,
+    SemanticToolRoute? ordinaryRead,
     required GameRecordQuery? record,
     required DshOwner owner,
     required List<String> recent,
@@ -28,6 +29,9 @@ class GameChatRoute {
     final semantic = suggested || hint.kind == 'game_record' ? none : hint;
     if (ReadInstruction(owner.header).noTools) {
       return const GameChatRoute._(none, false, false);
+    }
+    if (ordinaryRead != null && owner.messages.isEmpty && owner.addressedBody == null) {
+      return GameChatRoute._(ordinaryRead, false, false);
     }
     // A request confined to a different game cannot continue an old outing.
     // Relayed text belongs to its recipient, even when it mentions a game.

@@ -17,6 +17,8 @@ import '../illustration/illustration_worker.dart';
 import '../diagnostics/third_channel_diagnostics.dart';
 import '../diagnostics/third_channel_failure_notice.dart';
 import '../agent/on_demand_agent_entry.dart';
+import '../agent/ordinary_read_route.dart';
+import '../agent/work_history_lookup.dart';
 import '../agent/agent_progress_tracker.dart';
 import '../agent/agent_runtime_diagnostic.dart';
 import '../agent/agent_tool_registry.dart';
@@ -513,7 +515,13 @@ class DurableGenerationRunner {
       final gameQuery = explicitRecord ?? (canAskGame && nsfwRoute.toolRoute.kind == 'game_record'
           ? GameRecordQuery.forTurn(user, history, recordHint: true) : null);
       final gameRetry = gameQuery?.isRetry == true ? gameQuery : null;
+      final canRead = canAskGame && gameQuery == null;
+      final workspaceContinuation = canRead &&
+          await WorkHistoryLookup.canFollowUp(db,user.content,user.id);
+      final ordinaryRead = canRead ? OrdinaryReadRoute.resolve(user.content,
+          nsfwRoute.toolRoute,workspaceContinuation:workspaceContinuation) : null;
       final gameRoute = GameChatRoute.resolve(hint: nsfwRoute.toolRoute, record: gameQuery,
+          ordinaryRead:ordinaryRead,
           owner: islandOwner, recent: recentIslandContext, islandCandidate: islandCandidate,
           photo: photoQuestion != null, songOnly: songOnly);
       final islandDirect = gameRoute.island;
@@ -1790,7 +1798,11 @@ class DurableGenerationRunner {
               }
               ids.removeAll(deferredToolIds);
               ids.removeWhere(limits.blocks);
-              final definitions=readOrder.arrange(request.definitions(ids));
+              if (!workspaceContinuation && !WorkHistoryLookup.explicit(user.content)) {
+                ids.remove(WorkHistoryLookup.tool);
+              }
+              final definitions=readOrder.arrange(request.definitions(ids,
+                latestUserText:user.content,workspaceContinuation:workspaceContinuation));
               if(definitions.isEmpty) break;
               agentPlanningRounds++;
               // Keep the exact prompt that elicited each tool call. Replacing
@@ -1927,6 +1939,7 @@ class DurableGenerationRunner {
             semanticTaskToolIds: semanticTaskToolIds(),
             semanticToolIds: toolRoute.toolIds,
             semanticReadAuthoritative: toolRoute.available,
+            workspaceContinuation:workspaceContinuation,
           ).where((d)=>!deferredToolIds.any((id)=>
               (d['function'] as Map?)?['name'] == AgentToolPlanner.nativeNameForToolId(id))).toList());
 
@@ -1963,7 +1976,11 @@ $finalGenerationReminder
 
       final localPlanClosesLoop = localPlan != null &&
           ((toolRoute.canFinishAfterSummary(
-              succeeded: localPlan.calls.every((c)=>c.toolId == 'room_history.read') &&
+              succeeded: localPlan.calls.length == 1 &&
+                  localPlan.calls.single.toolId == 'room_history.read' &&
+                  localPlan.calls.single.arguments['room_id'] == toolRoute.roomId &&
+                  localPlan.calls.single.arguments['kind'] == toolRoute.roomKind &&
+                  localPlan.calls.single.arguments['view'] == 'summary' &&
                   agentToolResults.any((r)=>r.toolId == 'room_history.read' && r.status == AgentToolStatus.succeeded),
               otherGoalsPending: TurnGoalVerification.missing(turnGoals,agentToolResults,localReceipts).isNotEmpty)) ||
            (AgentTaskLoopPolicy.containsProposal(localPlan) &&

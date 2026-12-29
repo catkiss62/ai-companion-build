@@ -4,7 +4,7 @@ class ReadInstruction {
   ReadInstruction(String raw) : text = unquoted(raw);
   final String text;
   static final _quotes = RegExp(r'「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"|`[^`]*`');
-  static final _instruction = RegExp(r'查|读|翻|搜索|检查|看看|调用|联网|说了|聊了|说过|聊过|谁|有哪些|什么|原文|第.{1,3}段|别再|不用|不要|请你');
+  static final _instruction = RegExp(r'查|读|翻|搜索|检索|回看|核对|检查|看看|调用|联网|说了|聊了|说过|聊过|谁|有哪些|什么|原文|原话|第.{1,3}段|别再|不用|不要|请你');
   static String unquoted(String raw) => raw
       .replaceAll(RegExp(r'^\s*>[^\n]*', multiLine:true), '')
       .replaceAllMapped(_quotes, (m) {
@@ -37,7 +37,63 @@ class ReadInstruction {
     return denied;
   }
 
-  bool blocks(String id) => noTools || (noSystem && id == 'system_self.read');
+  static final _memory = RegExp(r'记忆|以前聊过|之前说过|聊天(?:原文|记录)|普通聊天|我们.{0,10}(?:说过|聊过)');
+  static final _room = RegExp(r'对谈|模型对话室|沉浸房间|两个模型');
+  static final _lookup = RegExp(r'查|检索|搜|翻|找|读|回看|看看|核对|调取');
+  static final _denyRead = RegExp('(?:$negative|先不|不|停止|取消)'
+      r'(?:继续|再)?(?:查|检索|搜|翻|找|读|回看|看|核对|调取|打开)');
+  static final _memoryCommand = RegExp(
+      r'(?:查|检索|搜|翻|找|读|回看|看看|核对|调取).{0,10}(?:(?:长期|本地|聊天|你的|我的|我们)?记忆(?!力)|以前聊过|之前说过|聊天原文|聊天记录|普通聊天|我们.{0,10}(?:说过|聊过))|'
+      r'(?:记忆库|记忆[里中]|长期记忆|聊天记录|普通聊天).{0,8}(?:查|检索|搜|翻|找|回看|看看|核对|调取)');
+  static final _nonRequest = RegExp(r'^(?:如果|假如|假设|比如|举例|他说|她说|转述|转告)|功能|按钮|误判|怎么设置|如何实现|设计成');
+  bool get discussion => _nonRequest.hasMatch(text);
+
+  // A source-specific refusal must survive re-planning with different arguments.
+  // "别查记忆，查模型对谈" still permits the second, independent read.
+  bool _denied(RegExp source) {
+    var denied = false;
+    for (final clause in text.split(split)) {
+      if (_stop.hasMatch(clause) || (source.hasMatch(clause) && _denyRead.hasMatch(clause))) {
+        denied = true;
+      } else if (source.hasMatch(clause) && _lookup.hasMatch(clause)) {
+        denied = false;
+      }
+    }
+    return denied;
+  }
+  late final bool noMemory = _denied(_memory);
+  late final bool noRoom = _denied(_room);
+  bool get memoryRequest => !noTools && !noMemory && !discussion &&
+      text.split(split).any((c) => _memoryCommand.hasMatch(c) && !_denyRead.hasMatch(c) &&
+          !RegExp(r'QQ|群聊|群里|私聊|工作区|对谈|沉浸房间|相册|网页|上网|网上|联网|网站|记忆力|记忆测试',caseSensitive:false).hasMatch(c));
+
+  // Only explicit wording can override a suggested view. Excluding a view
+  // (e.g. "不要摘要") is different from declining the entire lookup.
+  String? get roomView {
+    if (noTools || noRoom || discussion) return null;
+    var inRoom = !_room.hasMatch(text);
+    final clauses = <String>[];
+    for (final clause in text.split(split)) {
+      if (_room.hasMatch(clause)) {
+        inRoom = true;
+      } else if (_memory.hasMatch(clause) ||
+          RegExp(r'工作区|QQ|群聊|相册|网页|视频|普通聊天',caseSensitive:false).hasMatch(clause)) {
+        inRoom = false;
+      }
+      if (inRoom) clauses.add(clause);
+    }
+    final words = clauses.join('，').replaceAll(RegExp(negative +
+        r'(?:给我|查|看|读|发|只给)?(?:摘要|总结|原话|原文|逐字稿|详细内容)'), '');
+    if (RegExp(r'(?:只要|只看|仅需|只需)摘要').hasMatch(words)) return 'summary';
+    if (RegExp(r'原话|原文|逐字|一字不差|具体怎么说|说的哪句').hasMatch(words)) return 'transcript';
+    if (RegExp(r'详细|具体说了|完整内容|来龙去脉').hasMatch(words)) return 'detail';
+    if (RegExp(r'摘要|概括|总结').hasMatch(words)) return 'summary';
+    return null;
+  }
+
+  bool blocks(String id) => noTools || (id == 'system_self.read' && noSystem) ||
+      ((id == 'memory.search' || id.startsWith('chat_history.')) && noMemory) ||
+      (id.startsWith('room_history.') && noRoom);
 }
 
 

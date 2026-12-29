@@ -1,0 +1,169 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
+import 'package:ai_companion_localfirst/core/agent/commission_workspace.dart';
+import 'package:ai_companion_localfirst/core/agent/work_history_lookup.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _Paths extends PathProviderPlatform {
+  _Paths(this.root);
+  final String root;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => root;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => root;
+
+  @override
+  Future<String?> getTemporaryPath() async => root;
+}
+
+const _name = '报告-星空.md';
+const _read = '请读工作区的${_name}原文';
+const _tail = '第4501个字符开始的正文';
+final _head = List.filled(4500, '甲').join();
+
+Map<String, dynamic> _payload(AgentToolResult result) {
+  expect(result.succeeded, isTrue, reason: result.displayText);
+  final data = result.promptData;
+  return jsonDecode(data.substring(data.indexOf('{'))) as Map<String, dynamic>;
+}
+
+void _expectRefused(AgentToolResult result) {
+  expect(result.succeeded, isFalse, reason: result.displayText);
+  expect(result.promptData, isNot(contains(_tail)));
+  expect(result.promptData, isNot(contains('甲甲甲')));
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+
+  late AppDatabase db;
+  late File report;
+  late DateTime start;
+
+  setUp(() async {
+    final root = await Directory.systemTemp.createTemp('r2973-workspace-');
+    addTearDown(() async {
+      await root.delete(recursive: true);
+    });
+    final oldPaths = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _Paths(root.path);
+    addTearDown(() {
+      PathProviderPlatform.instance = oldPaths;
+    });
+    db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final workspace = await CommissionWorkspace.open();
+    report = File('${workspace.directory!.path}/$_name');
+    await report.writeAsString('$_head$_tail');
+    start = DateTime.now().subtract(const Duration(minutes: 1));
+  });
+
+  ChatMessage message(int n, String text, {bool assistant = false}) =>
+      ChatMessage(
+        id: 'fixture-$n',
+        role: assistant ? 'assistant' : 'user',
+        content: text,
+        createdAt: start.add(Duration(seconds: n)),
+      );
+
+  Future<AgentToolResult> ask(int n, String text,
+      {Map<String, String> args = const {}}) async {
+    final turn = message(n, text);
+    await db.insertMessage(turn);
+    return WorkHistoryLookup.run(db, text, turn.id, args);
+  }
+
+  void checkFirst(AgentToolResult result) {
+    final data = _payload(result);
+    expect(data['file'], _name);
+    expect(data['offset'], 0);
+    expect(data['next_offset'], 4500);
+    expect(data['text'], _head);
+  }
+
+  Future<void> firstTurn() async {
+    checkFirst(await ask(0, _read));
+    await db.insertMessage(message(1, '已读到前一部分。', assistant: true));
+  }
+
+  for (final next in ['接着读', '继续读', '继续读$_name', '继续读工作区的报告']) {
+    test('R29.7.3 已完成的上一轮可凭真实游标续读 · $next', () async {
+      await firstTurn();
+      final data = _payload(await ask(2, next));
+      expect(data['file'], _name);
+      expect(data['offset'], 4500);
+      expect(data['text'], _tail);
+      expect(data['next_offset'], isNull);
+    });
+  }
+
+  test('R29.7.3 同目录有另一份报告，续读指定段落不能由模型换文件', () async {
+    await report.writeAsString('$_head$_tail\n\n第二段正文');
+    await File('${report.parent.path}/报告-其他.md').writeAsString('别的文件\n\n错误正文');
+    await firstTurn();
+    final data = _payload(await ask(2, '继续读工作区报告的第二段',
+        args: const {'query':'报告-其他.md','name':'报告-其他.md'}));
+    expect(data['file'], _name);
+    expect(data['text'], '第二段正文');
+  });
+
+  for (final text in ['不要继续读', '查一下昨天 QQ 群聊天的原文', '读一下这个视频的原文', '看看微信里的原文']) {
+    test('R29.7.3 拒绝用上轮文件或模型参数替代本轮授权 · $text', () async {
+      await firstTurn();
+      _expectRefused(await ask(2, text, args: const {
+        'query': _read,
+        'name': _name,
+        'offset': '4500',
+      }));
+    });
+  }
+
+  test('R29.7.3 已换话题不能跨过中间的完整对话续读', () async {
+    await firstTurn();
+    await db.insertMessage(message(2, '晚饭吃什么？'));
+    await db.insertMessage(message(3, '吃面吧。', assistant: true));
+    _expectRefused(await ask(4, '继续读'));
+  });
+
+  test('R29.7.3 名称命中没有正文游标，继续读不能从头打开正文', () async {
+    final names = _payload(await ask(0, '工作区只确认文件名，$_name'));
+    expect(names['matching_files'], [_name]);
+    expect(names['text'], isNull);
+    await db.insertMessage(message(1, '文件名已核实。', assistant: true));
+    _expectRefused(await ask(2, '继续读'));
+  });
+
+  test('R29.7.3 模型不能改写上一段返回的偏移量', () async {
+    await firstTurn();
+    _expectRefused(await ask(2, '继续读', args: const {'offset': '4499'}));
+  });
+
+  test('R29.7.3 同名且长度相同的改版文件不能沿用旧游标', () async {
+    await firstTurn();
+    await report.writeAsString('乙${_head.substring(1)}$_tail');
+    _expectRefused(await ask(2, '接着读'));
+  });
+
+  test('R29.7.3 产出游标后撤销生成，残留游标不能成为下一轮授权', () async {
+    final owner = message(0, _read);
+    final job = await db.createGenerationTurn(
+      user: owner,
+      assistantMessageId: 'interrupted-reply',
+      model: 'fixture',
+      reasoningEffort: 'high',
+    );
+    checkFirst(await WorkHistoryLookup.run(db, _read, owner.id, const {}));
+    expect(await db.cancelGenerationJobByUser(job.id), isTrue);
+    expect(await db.messageById(owner.id), isNull);
+    _expectRefused(await ask(2, '继续读'));
+  });
+}

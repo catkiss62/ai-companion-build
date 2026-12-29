@@ -533,7 +533,11 @@ class AgentToolRunner {
       return RoomHistoryReader(db).search(call.arguments);
     }
     if(call.toolId==AgentToolRegistry.roomHistoryRead.id) {
-      return RoomHistoryReader(db).read({...call.arguments,if(requireExplicitRoomTarget) 'require_target':'1'},cancellation:cancellationToken);
+      final view = origin == AgentToolOrigin.userTurn && requireExplicitRoomTarget &&
+          userMessageId.isNotEmpty ? ReadInstruction(latestUserText).roomView : null;
+      return RoomHistoryReader(db).read({...call.arguments,
+        if(requireExplicitRoomTarget) 'require_target':'1',
+        if(view != null) 'view':view},cancellation:cancellationToken);
     }
     if (call.toolId == AgentToolRegistry.videoSearch.id) {
       final args = call.arguments;
