@@ -27,7 +27,7 @@ class GameControlReview {
   static final _release = RegExp(r'让出|允许切换|换(?:个|别的|其他)游戏');
   static final _play = RegExp(r'(?:去|开始|接着|继续|再)玩|玩(?:一|几|半|[0-9])|推进|继续(?:把|这局|那局|游戏)|续玩');
   static final _scope = RegExp(r'游戏|这局|那局|上局|街机');
-  static final _deny = RegExp(r'(?:别|禁止|(?<!能)不(?!可以)).{0,8}(?:恢复|继续|再玩|续玩|(?:解除|取消)暂停|让出|切换|推进)|'
+  static final _deny = RegExp(r'(?:别|禁止|(?<!能)不(?!可以)).{0,8}(?:恢复|继续|再玩|去玩|开始玩|续玩|(?:解除|取消)暂停|让出|切换|推进)|'
       r'^(?:那|我|先)?(?:算了|撤回|当我没说|不要了|不用了|别执行)');
   static final _mention = RegExp(r'假如|如果|比如|举例|转述|原话|说过|[他她]说|只是问|怎么|如何|是否|支持|功能|按钮|已经|明天|以后|^(?:我)?(?:刚才|上次)|(?:暂停|恢复)了');
   static final _question = RegExp(r'能不能|能否|可以|吗|[?？]');
@@ -106,7 +106,7 @@ class GameControlReview {
     if (intent.actionResolution == 'joint_agent_review' || _blocked ||
         !state.sessions.values.any((s) => s.phase.continuable)) return false;
     if (_direct) return intent.gameAction != _operation || !permits(intent);
-    return intent.gameControl && _advance && !_control.hasMatch(_raw);
+    return intent.gameControl && _advance && !_control.hasMatch(_raw) && !permits(intent);
   }
 
   bool permits(TurnTaskIntent intent) {
@@ -114,10 +114,15 @@ class GameControlReview {
     if (!intent.available || !intent.gameExecutionResolved || _blocked || !_current(intent)) return false;
     if (_direct) return intent.gameAction == _operation &&
         (_plainControl(intent) || intent.actionResolution == 'joint_agent_review');
-    // A reviewed invitation can continue a paused save without the literal
-    // word "resume". Never reinterpret an invalid control as an invitation.
-    return intent.gameAction == 'resume' && intent.actionResolution == 'joint_agent_review' &&
-        !_control.hasMatch(_raw) && _advance;
+    // The existing joint play/resume resolution is already corroborated by
+    // a separate present invitation. Still require current, unquoted play
+    // evidence and the same paused save. A mere "resume" never enters here.
+    final sameSaveInvitation = intent.actionResolution == 'same_target_play_resume' &&
+        intent.invitationCanResolveAction && (intent.minutes <= 0 ||
+            intent.durationResolved && intent.durationText.isNotEmpty &&
+            _text.contains(intent.durationText));
+    return intent.gameAction == 'resume' && !_control.hasMatch(_raw) && _advance &&
+        (intent.actionResolution == 'joint_agent_review' || sameSaveInvitation);
   }
 
   bool blocksPlay(TurnTaskIntent intent) {

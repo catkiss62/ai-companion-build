@@ -103,6 +103,19 @@ void main() {
     expect(invitation.blocksPlay(vote('resume', reviewed:true)), isFalse);
   });
 
+  test('same-save invitation still needs present play and its real duration', () {
+    const intent = TurnTaskIntent(available:true, gameAction:'resume',
+        gameId:'bar', sessionId:'save-bar', actionResolution:'same_target_play_resume',
+        invitationCanResolveAction:true, minutes:30, durationText:'半个小时');
+    final now = review('修好了，酒馆可以用了，去玩半个小时吧',phase:paused);
+    expect(now.needsReview(intent), isFalse);
+    expect(now.permits(intent), isTrue);
+    expect(now.blocksPlay(intent), isFalse);
+    for (final text in ['只恢复这局', '别去玩半个小时', '明天去玩半个小时吧', '去玩十分钟']) {
+      expect(review(text,phase:paused).blocksPlay(intent), isTrue, reason:text);
+    }
+  });
+
   test('ordinary play and conversation do not incur an additional decision', () {
     for (final text in ['去空杯俱乐部把客人招呼好。', '玩一局钓鱼吧', '空杯俱乐部这个名字真好听。',
       '暂停做作品，去玩游戏', '别继续画了，去玩一局游戏吧']) {
