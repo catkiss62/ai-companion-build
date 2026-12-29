@@ -96,6 +96,16 @@ void main() {
           content: '拉拉米山谷最近一竿是什么？', createdAt: now.subtract(const Duration(minutes: 2))));
       await db.insertMessage(ChatMessage(id: 'prior-answer', role: 'assistant',
           content: '「暂时没查到。」', createdAt: now.subtract(const Duration(minutes: 1))));
+      if (!route.available) {
+        // A cancelled correction must not replace the last completed subject.
+        final interrupted = await db.createGenerationTurn(
+          user: ChatMessage(id: 'cancelled', role: 'user', content: '是查鱼缸岛的',
+              createdAt: now.subtract(const Duration(seconds: 20))),
+          assistantMessageId: 'unused', model: 'fixture-first', reasoningEffort: 'high',
+        );
+        expect(await db.cancelGenerationJobByUser(interrupted.id), isTrue);
+        expect(await db.messageById('cancelled'), isNull);
+      }
       final job = await db.createGenerationTurn(
         user: ChatMessage(id: 'u', role: 'user', content: question, createdAt: now),
         assistantMessageId: 'a', model: 'fixture-first', reasoningEffort: 'high',

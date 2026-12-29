@@ -68,13 +68,15 @@ void main() {
         islandCandidate: owner.explicitTopic, photo: false, songOnly: false);
     }
     for (final text in ['今天还好吗','再查查','是查山谷的','不是鱼缸岛','别查鱼缸岛',
-        '别查鱼缸岛钓到了什么','是查鱼缸岛的','查一下鱼缸岛最近游戏战绩']) {
+        '别查鱼缸岛钓到了什么','是查鱼缸岛的','查一下鱼缸岛最近游戏战绩',
+        '鱼缸岛刚才钓到什么了？算了，不用查了','鱼缸岛钓到了什么？算了']) {
       final r = route(text);
       expect(r.island,isFalse,reason:text);
       expect(r.allowIslandWrites,isFalse,reason:text);
       expect(r.semantic.toolIds,isEmpty,reason:text);
     }
     expect(route('去鱼缸岛').allowIslandWrites,isTrue);
+    expect(route('不用查了，去鱼缸岛书店').allowIslandWrites,isTrue);
     expect(route('去书店看看',recent:['用户：鱼缸岛近况如何']).allowIslandWrites,isTrue);
     expect(route('看看小手机').island,isTrue);
     expect(route('看看小手机').allowIslandWrites,isFalse);
@@ -84,7 +86,8 @@ void main() {
     final retry = GameRecordQuery.forTurn(ChatMessage(id:'turn',role:'user',
         content:text,createdAt:DateTime(2026,12,29,1,2)), [
       ChatMessage(id:'prior',role:'user',content:'山谷钓到了什么？',
-          createdAt:DateTime(2026,12,29,1))])!;
+          createdAt:DateTime(2026,12,29,1)),
+      ChatMessage(id:'answer',role:'assistant',content:'稍等。',createdAt:DateTime(2026,12,29,1,1))])!;
     final service = _RecordService();
     expect(await _RecordAgent(service,text:text,id:'other')
         .readGameRecord(execute:_invoke,retry:retry),isNull);

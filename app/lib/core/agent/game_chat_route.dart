@@ -32,7 +32,8 @@ class GameChatRoute {
     // A request confined to a different game cannot continue an old outing.
     // Relayed text belongs to its recipient, even when it mentions a game.
     final relay = owner.messages.isNotEmpty || owner.addressedBody != null;
-    if (!relay && (GameRecordQuery.declinedIsland(owner.header) ||
+    if (!relay && (GameRecordQuery.cancelledRead(owner.header) ||
+        GameRecordQuery.declinedIsland(owner.header) ||
         GameRecordQuery.isSourceCorrection(owner.header))) {
       return GameChatRoute._(semantic, false, false);
     }

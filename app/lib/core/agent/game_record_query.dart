@@ -104,7 +104,7 @@ class GameRecordQuery {
   static final _again = RegExp(
     r'^(?:好[的啊呀吧]?|行|嗯+|可以|那就|那|请|现在|你|帮我)*'
     r'(?:再|重新|重|继续|接着|再重新)(?:帮我|去|来)?(?:查查?|查询|看看|核对|确认|试试?)'
-    r'(?:一下|一遍|一次|下)?(?:结果|记录)?[吧呢啊呀嘛呗]?$');
+    r'(?:一下|一遍|一次|下)?(?:(?:刚才)?那一?[条笔次])?(?:结果|记录)?[吧呢啊呀嘛呗]?$');
   static final _correct = RegExp(
     r'^(?:不对|错了|查错了|好[的吧]?|那|那么)?'
     r'(?:(?:我(?:说|问|要查|指)的?是|(?:要)?查的是|我是说|是说|是|应该是|换成|改查)'
@@ -140,6 +140,12 @@ class GameRecordQuery {
     return (source: found.single, excluded: excluded);
   }
 
+  static final _stop = RegExp(
+    r'(?:^|[，,。；;！!？?\n])\s*(?:算了|取消查询|(?:不用|不必|别|不要|无需|先不|不)(?:再|继续|去)?'
+    r'(?:查查?|查询|看|核对)(?:记录|结果)?(?:了|啦|吧)?)\s*[。！!？?]*$');
+
+  static bool cancelledRead(String text) => _stop.hasMatch(_direct(text));
+
   static bool declinedIsland(String text) {
     var declined = false;
     for (final clause in _direct(text).split(ReadInstruction.split)) {
@@ -164,11 +170,32 @@ class GameRecordQuery {
       !_views.hasMatch(text) &&
       RegExp(r'那一[条笔次]|这[一笔条次个]|刚才的|上次的|鱼获|钓鱼|钓上|收竿|一竿|结果').hasMatch(text);
 
+  // In ordinary chat a cancelled input leaves only a display record. Stop
+  // at an unpaired user turn as well (failed, incomplete or ambiguous).
+  static Iterable<ChatMessage> _completedUsers(
+      ChatMessage user, List<ChatMessage> history) sync* {
+    ChatMessage? answer;
+    for (final row in history.reversed.take(historyLimit)) {
+      final age = user.createdAt.difference(row.createdAt);
+      if (age <= Duration.zero || age >= const Duration(hours: 2) ||
+          row.isProactive || WorldBookHistoryPolicy.isRoleplayAssistant(row)) break;
+      if (row.isAssistant) {
+        if (answer != null) break;
+        answer = row;
+        continue;
+      }
+      if (!row.isUser || row.id.isEmpty || row.hasAttachments || !row.expectsReply ||
+          answer == null || !row.createdAt.isBefore(answer.createdAt)) break;
+      yield row;
+      answer = null;
+    }
+  }
+
   static GameRecordQuery? forTurn(ChatMessage user, List<ChatMessage> history,
       {bool recordHint = false}) {
     if (!user.isUser || user.id.isEmpty) return null;
     final direct = parse(user.content);
-    if (direct != null || user.hasAttachments) return direct;
+    if (direct != null || user.hasAttachments || cancelledRead(user.content)) return direct;
     final follow = _follow(user.content);
     if (follow == null && (!recordHint || !_reviewable(user.content))) return null;
     final namedNow = sources(user.content);
@@ -176,26 +203,36 @@ class GameRecordQuery {
     var selected = follow?.source ?? namedNow.firstOrNull;
     final excluded = <GameSource>{if (follow != null) ...follow.excluded};
     final evidence = <ChatMessage>[];
-    for (final row in history.reversed.take(historyLimit)) {
-      final age = user.createdAt.difference(row.createdAt);
-      if (age <= Duration.zero || age >= const Duration(hours: 2) ||
-          row.isProactive || WorldBookHistoryPolicy.isRoleplayAssistant(row)) break;
-      if (row.isAssistant) continue;
-      if (!row.isUser || row.id.isEmpty || row.hasAttachments || !row.expectsReply) break;
+    final users = _completedUsers(user,history).iterator;
+    while (users.moveNext()) {
+      final row = users.current;
       evidence.add(row);
       final prior = parse(row.content);
       if (prior != null) {
-        // Reject view-only or mixed-subject queries. A comparison of catches
-        // may only be repeated as such, or narrowed by the current user.
-        if (!prior.fishing || (prior.compare && (follow == null ||
-            prior.named.any((s) => !_outcome.hasMatch(prior.target(s)))))) break;
+        // Keep a specific arcade title local to the original read. Only
+        // fishing has a shared meaning across the three sources.
+        if (!prior.fishing && (prior.unsupported || prior.named.length != 1 ||
+            prior.named.contains(GameSource.valley) || follow == null ||
+            selected != null && !prior.named.contains(selected))) break;
+        if (prior.compare && (follow == null ||
+            prior.named.any((s) => !_outcome.hasMatch(prior.target(s))))) break;
         if (selected == null) excluded.addAll(prior.excluded);
         final chosen = selected;
         final names = chosen == null ? {...prior.named} : <GameSource>{chosen};
         if (names.any(excluded.contains)) break;
-        return GameRecordQuery._(user.content, names, excluded, true,
+        // No expanding window on retries. At most the user immediately
+        // before the original question may supply an unnamed topic.
+        if (names.isEmpty && users.moveNext()) {
+          final topic = users.current;
+          final plain = _direct(topic.content);
+          if (!_deny.hasMatch(plain) && !_otherDomain.hasMatch(plain) &&
+              !_action.hasMatch(plain) && !cancelledRead(plain) && sources(plain).isNotEmpty) {
+            evidence.add(topic);
+          }
+        }
+        return GameRecordQuery._(user.content, names, excluded, prior.fishing,
             selected == null && prior.compare, false,
-            {for (final source in GameSource.values) source: '鱼获'},
+            prior.fishing ? {for (final source in GameSource.values) source: '鱼获'} : prior._targets,
             turn: user, evidence: List.unmodifiable(evidence), needsReview: follow == null);
       }
       final correction = _follow(row.content);
@@ -234,7 +271,7 @@ class GameRecordQuery {
       return null;
     }
     final s = _direct(raw);
-    if (s.isEmpty || s.startsWith(InspectionSections.command) ||
+    if (s.isEmpty || _stop.hasMatch(s) || s.startsWith(InspectionSections.command) ||
         ReadInstruction(s).noTools || !_question.hasMatch(s) ||
         _otherDomain.hasMatch(s) || _action.hasMatch(s)) return null;
 
@@ -321,7 +358,7 @@ class GameRecordQuery {
     required bool Function() canPlan,
     required bool Function() canRead,
   }) async {
-    final prior = hints(recent);
+    final prior = hints(isRetry ? _evidence.reversed.map((m) => m.content).toList() : recent);
     if (named.isEmpty && prior.firstOrNull == GameSource.valley && !valleyBound) {
       return '当前话题指向拉拉米山谷，尚未有效绑定。未核实鱼获，不用其他游戏的记录代答。';
     }
@@ -358,7 +395,7 @@ class GameRecordQuery {
           {'role':'system','content':
             '按本轮问题选一个匹配来源的只读工具。明确点名优先，其次紧邻对话，最后是近期活动。'
             '钓鱼可能在多个游戏里，绑定本身不表示刚玩过。无法判断时不调用。'
-            '${needsReview ? "前文只提供鱼获话题。先判断本句是否仍想核对鱼获，已换题或不确定时不调用。" : isRetry ? "本轮只复查之前提问的鱼获，不能操作游戏。" : ""}'
+            '${needsReview ? "前文只提供鱼获话题。先判断本句是否仍想核对鱼获，已换题或不确定时不调用。" : isRetry ? "本轮只复查之前提问的记录，不能操作游戏。" : ""}'
             '近期话题由近及远：${prior.map((s)=>s.label).join("、")}。'
             '${arcadeRecent ? "游戏厅近期有钓鱼活动。" : ""}'
             '${correction.isEmpty ? "" : "$correction只能改选剩余有依据的来源，不重复。"}'},

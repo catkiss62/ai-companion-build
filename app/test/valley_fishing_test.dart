@@ -52,7 +52,8 @@ void main() {
     final retry = GameRecordQuery.forTurn(ChatMessage(id:'turn',role:'user',
         content:text,createdAt:DateTime(2026,12,29,1,2)), [
       ChatMessage(id:'prior',role:'user',content:'山谷钓到了什么？',
-          createdAt:DateTime(2026,12,29,1))])!;
+          createdAt:DateTime(2026,12,29,1)),
+      ChatMessage(id:'answer',role:'assistant',content:'稍等。',createdAt:DateTime(2026,12,29,1,1))])!;
     final plan = await AgentToolPlanner.valleyForTurn(text,d.link,selected:true,retry:retry);
     expect(plan?.calls.single.toolId,ValleyFishingTool.id);
     final result = await ValleyFishingTool.run(d.link,text,() async => true,retry:retry);

@@ -2037,10 +2037,7 @@ $finalGenerationReminder
             ArcadeRecordRead(await secureConfig.readCedarToyToken() ?? '',
                 originalAttempt.brainFence.identity).recentFishing(cedarState, user.createdAt);
         gameAnswer = await gameQuery.answer(
-          recent: gameRetry == null ? recentIslandContext : islandHistory.reversed
-              .where((m) => m.isUser && m.createdAt.isBefore(user.createdAt) &&
-                  user.createdAt.difference(m.createdAt) < const Duration(hours: 2))
-              .take(4).toList().reversed.map((m) => m.content).toList(),
+          recent: recentIslandContext,
           arcadeRecent: arcadeHint,
           valleyBound: gameQuery.named.isEmpty && await link.linked(),
           canPlan: () => !agentProgress.stalled && agentPlanningRounds < planningRoundLimit(),
