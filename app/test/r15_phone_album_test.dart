@@ -124,7 +124,7 @@ void main() {
   });
 
   for (final hasThumbnail in [true, false]) {
-    testWidgets('detail uses a bounded preview, thumbnail present = $hasThumbnail',
+    testWidgets('detail uses a bounded preview, 1px thumbnail present = $hasThumbnail',
         (tester) async {
       final root = Directory.systemTemp.createTempSync('phone-preview-');
       addTearDown(() => root.deleteSync(recursive: true));
@@ -151,13 +151,18 @@ void main() {
         final provider = image.image as ResizeImage;
         expect(provider.width, lessThanOrEqualTo(1024));
         expect(provider.height, lessThanOrEqualTo(1024));
-        expect(storage.requests, hasThumbnail ? ['thumb.png'] : ['thumb.png','full.png']);
+        // A 1px preview cannot cover this card. Probe the original even when
+        // the preview exists, but keep the preview if the original is no bigger.
+        expect(storage.requests, ['thumb.png', 'full.png']);
+        final selected = provider.imageProvider as FileImage;
+        expect(selected.file.path,
+            '${root.path}/${hasThumbnail ? 'thumb.png' : 'full.png'}');
         await tester.tap(find.byType(Image).first);
         for (var i = 0; i < 100 && find.byType(InteractiveViewer).evaluate().isEmpty; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
           await tester.pump();
         }
-        expect(storage.requests.where((p) => p == 'full.png'), hasLength(hasThumbnail ? 1 : 2));
+        expect(storage.requests.where((p) => p == 'full.png'), hasLength(2));
         expect(find.byType(InteractiveViewer), findsOneWidget);
       });
       await tester.pumpAndSettle();
