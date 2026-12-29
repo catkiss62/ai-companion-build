@@ -462,14 +462,18 @@ class AgentToolRunner {
             (await db.getSetting('cedar_toy_enabled')) != '0';
       }
       if (!await current()) return blocked;
+      final fence = await db.captureBrainWorkFence();
+      if (fence == null) return blocked;
       final token = (await secureConfig.readCedarToyToken())?.trim() ?? '';
       if (token.isEmpty) return blocked;
       final snapshot = await CedarToyActivityStore.readStateInTransaction(await db.database);
-      if (!await current() || token != (await secureConfig.readCedarToyToken())?.trim()) {
+      if (!await current() || token != (await secureConfig.readCedarToyToken())?.trim() ||
+          !await db.brainWorkFenceCurrent(fence)) {
         return blocked;
       }
       cancellationToken?.throwIfCancelled();
-      return ArcadeRecordRead.read(snapshot, request.target(GameSource.arcade));
+      return ArcadeRecordRead(token, fence.identity)
+          .read(snapshot, request.target(GameSource.arcade));
     }
     if (call.toolId == ValleyFishingTool.id) {
       if (origin != AgentToolOrigin.userTurn || db.isSimulation ||

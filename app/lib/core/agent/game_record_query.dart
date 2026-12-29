@@ -60,14 +60,14 @@ class GameRecordQuery {
     r'鱼获|渔获|收竿|[这那一上前]竿|咬钩|跑鱼|空军|钓(?:鱼)?(?:到|出|起|回|着|上|了|的|没|获|过|来)|'
     r'钓.{0,12}(?:结果|战绩|收获|怎么样|如何|怎样|有鱼|成功|什么鱼|几条)|(?:刚刚|刚才|上次|最近).{0,8}钓');
   static final _records = RegExp(r'战绩|游戏记录|游戏结果|比赛结果|收获|结算|输赢|名次|得分|几分|赢了|输了|第几名');
-  static final _views = RegExp(r'2\s*D|3\s*D|俯视|场景|形象|模型视角|试衣镜|穿搭',caseSensitive:false);
+  static final _views = RegExp(r'2\s*D|3\s*D|俯视|场景|形象|模型视角|试衣镜|穿搭|画面|长什么样|长啥样',caseSensitive:false);
   static final _otherDomain = RegExp(
     r'星露谷|我的世界|现实|群聊|群里|QQ|工作模式|沉浸房间|模型对谈|假如|假设|如果|比如|举例|'
     r'原话|说过|记不记得|提示词|测试用例|怎么绑定|翻译|转告|带话|转述|帮我发|聊天记录|查相册|翻相册|'
     r'(?:我|他|她|别人|玩家|朋友)(?:自己|刚才|刚刚|上次|刚|在|的|拉拉米|山谷|游戏厅|鱼缸岛|里|今天){0,7}钓|[他她人]问(?:我|你)?[：:]',
     caseSensitive:false);
   static final _action = RegExp(
-    r'去钓|帮我钓|带我去|开始玩|去玩|玩一|再来一|开一局|继续玩|停止玩|暂停游戏|'
+    r'去钓(?!鱼?钓(?:到|出|上))|帮我钓|带我去|开始玩|去玩|玩一|再来一|开一局|继续玩|停止玩|暂停游戏|'
     r'帮我买|去买|帮我送|帮我转|给.{0,10}(?:发消息|发一条|发个|带个话)');
   static final _general = RegExp(
     r'怎么钓|如何钓|哪里钓|能钓到|可以钓|想钓|打算|攻略|技巧|教程|好玩|操作|钓鱼竿|'
@@ -76,6 +76,14 @@ class GameRecordQuery {
     r'不要|不用|不必|不许|无需|禁止|不准|不想|不需要|不让|别去|别再|别查|别看|别读|别调用|别用|'
     r'不查|不看|不读|排除|跳过|(?<!是)不是(?:要查|问|说|查|看)?');
   static final _compare = RegExp(r'对比|比较|分别|各自|各钓|哪个|哪边|两边|三个游戏|都查|和|以及|还有|、|与');
+  static final _followUp = RegExp(r'^\s*(?:那|还有|那么|再)?\s*(?:呢|也查(?:一下)?|也看看)\s*$');
+
+  static bool _alsoAsksCatch(String part, Set<GameSource> here) {
+    for (final source in here) {
+      part = part.replaceAll(_names[source]!, '');
+    }
+    return _followUp.hasMatch(part);
+  }
 
   bool allows(GameSource s) => !excluded.contains(s) &&
       (named.isEmpty || named.contains(s)) &&
@@ -110,19 +118,22 @@ class GameRecordQuery {
     // valley and a catch question for the arcade must not read both catches.
     final targets = <GameSource,String>{};
     var focus = <GameSource>{};
-    var fishing = false, unsupported = false, compare = false;
+    var fishing = false, unsupported = false, compare = false, joint = false;
     for (final part in clauses) {
       final here = sources(part)..removeAll(excluded);
-      if (here.isNotEmpty) focus = here;
+      if (here.isNotEmpty) {
+        focus = here;
+        joint = here.length > 1 && _compare.hasMatch(part);
+      }
       if (_general.hasMatch(part)) continue;
       if (_views.hasMatch(part) && focus.contains(GameSource.valley)) unsupported = true;
       final cast = _outcome.hasMatch(part);
-      final continuation = fishing && here.isNotEmpty && RegExp(r'呢$|也查').hasMatch(part);
+      final continuation = fishing && here.isNotEmpty && _alsoAsksCatch(part, here);
       if (!cast && !_records.hasMatch(part) && !continuation) continue;
       fishing = fishing || cast;
       final subject = focus.isEmpty && mentioned.length == 1 ? mentioned : focus;
       if (targets.isNotEmpty && subject.any((g) => !targets.containsKey(g))) compare = true;
-      if (subject.length > 1 && _compare.hasMatch(part)) compare = true;
+      if (subject.length > 1 && (joint || _compare.hasMatch(part))) compare = true;
       for (final g in subject) {
         targets[g] = [if (targets.containsKey(g)) targets[g], if (continuation) '鱼获', part].join(' ');
       }

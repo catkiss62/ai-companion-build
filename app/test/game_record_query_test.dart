@@ -73,6 +73,17 @@ void main() {
     expect(r.target(arcade), isNot(contains('钓')));
     expect(r.target(valley), contains('钓'));
     expect(r.compare, isTrue);
+    final how = _Turn();
+    await how.ask('山谷钓到了什么？游戏厅怎么玩呢？');
+    expect(how.reads,[valley]);
+    for (final question in ['山谷钓到了什么？游戏厅呢？','山谷和游戏厅，钓了什么？']) {
+      final both = _Turn();
+      await both.ask(question);
+      expect(both.reads,[valley,arcade], reason:question);
+    }
+    final look = _Turn();
+    expect(await look.ask('山谷里长什么样，刚才去钓鱼钓出了什么？'), contains('看不到'));
+    expect(look.reads,[valley]);
   });
 
   test('比较独立取证，不挤占误选纠正机会且受同一工具预算约束', () async {

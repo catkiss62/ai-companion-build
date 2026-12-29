@@ -2026,8 +2026,8 @@ $finalGenerationReminder
         final link = ValleyFishingLink.local(db);
         final arcadeHint = gameQuery.named.isEmpty &&
             (await db.getSetting('cedar_toy_enabled')) != '0' &&
-            ArcadeRecordRead.recentFishing(cedarState, user.createdAt) &&
-            ((await secureConfig.readCedarToyToken())?.trim().isNotEmpty ?? false);
+            ArcadeRecordRead(await secureConfig.readCedarToyToken() ?? '',
+                originalAttempt.brainFence.identity).recentFishing(cedarState, user.createdAt);
         gameAnswer = await gameQuery.answer(
           recent: recentIslandContext,
           arcadeRecent: arcadeHint,

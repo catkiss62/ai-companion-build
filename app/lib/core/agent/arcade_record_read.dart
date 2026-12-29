@@ -1,12 +1,19 @@
 import '../mcp/cedar_conversation_target.dart';
 import '../mcp/cedar_game_protocol.dart';
+import '../mcp/cedar_receipt_book.dart';
 import '../mcp/cedar_toy_activity.dart';
 import 'agent_tool.dart';
 
 /// Snapshot only. In particular, get_guide can switch the active Cedar game.
 /// Never fetch a catalog, load/repair state, or replay a move for this read.
-abstract final class ArcadeRecordRead {
+final class ArcadeRecordRead {
   static const id = 'arcade.recent_results';
+
+  ArcadeRecordRead(String token, Map<String, String> identity)
+      : _account = CedarReceiptNote.account(token),
+        _identity = CedarReceiptNote.identity(identity);
+
+  final String _account, _identity;
 
   static final _asksFishing = RegExp(
     r'钓|鱼获|渔获|[这那一上前]竿|收竿|上鱼|咬钩|跑鱼|空军|fishing',
@@ -23,11 +30,15 @@ abstract final class ArcadeRecordRead {
 
   // Do not scan backwards for the last *successful* catch. A more recent
   // failed, unfinished or undecodable round prevents reuse of an old win.
-  static CedarGameEvent? _latest(CedarGameSession game) {
+  CedarGameEvent? _latest(CedarGameSession game) {
+    if (_account.isEmpty || game.id.isEmpty || game.gameId.isEmpty) return null;
+    final owner = CedarReceiptNote.owner(_account, _identity, game.gameId, game.id);
     for (final event in game.events.reversed) {
       if (event.kind == 'guide' && event.action == 'guide_changed') return null;
       if (event.kind == 'write_outcome_uncertain') return null;
       if (event.kind != 'outcome' && event.kind != 'failure') continue;
+      // Neither an earlier account nor an old restore epoch is a fallback.
+      if (event.receiptOwner != owner) return null;
       if (CedarPlatformActionPolicy.isPlatformAction(event.action) ||
           event.isQueryFor(game.gameId) == true) continue;
       return event;
@@ -38,12 +49,12 @@ abstract final class ArcadeRecordRead {
   static bool _confirmed(CedarGameEvent event) =>
       event.kind == 'outcome' &&
       !RegExp(r'chat|message|whisper|say|room', caseSensitive: false).hasMatch(event.action) &&
-      event.targetIdentity?['room_id'] == null &&
+      event.submittedIdentity?['room_id'] == null &&
       !CedarPlatformActionPolicy.explicitlyRejected(event.summary) &&
       CedarGameResultPolicy.succeeded(event.summary);
 
   /// A recent activity hint for the planner, never proof of a particular catch.
-  static bool recentFishing(CedarToyActivityState state, DateTime at) {
+  bool recentFishing(CedarToyActivityState state, DateTime at) {
     for (final game in state.sessions.values.where(_fishing)) {
       final event = _latest(game);
       if (event == null || !_confirmed(event)) continue;
@@ -83,7 +94,7 @@ abstract final class ArcadeRecordRead {
     return _finish.firstMatch(text)?[1];
   }
 
-  static AgentToolResult read(CedarToyActivityState state, String text) {
+  AgentToolResult read(CedarToyActivityState state, String text) {
     final fishing = _asksFishing.hasMatch(text);
     final games = state.sessions.values;
     final named = games.where((game) => _mentions(game, text)).toList();
