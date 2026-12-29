@@ -2,6 +2,8 @@
 
 ## 当前接班快照
 
+- 2026-12-29 · **主 App 0.42.388+632 已构建，待真机验收。** `agent/v042107-review-recovery` 打包提交 85f6109，schema 67，山谷沿用 R29.5 +5。[APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/52527643786/artifacts/18152570016) · [构建 #2307](https://github.com/catkiss62/ai-companion-build/actions/runs/52527643786) · [回归 #875](https://github.com/catkiss62/ai-companion-build/actions/runs/52527643751)。已包含 R29.6、R29.7、混合原文隔离和双月休息日。先看本账末尾「主 App +632 构建与验收」与[山谷计划](../LLM_VALLEY_PLAN.md)。下一项 R29.8 按需查询调研，R29.8.1 自主游玩已排期未实施，等用户安排。
+
 - 2026-12-29 · **主 App 0.42.388+632 / schema 67 准备打包。** R29.6、R29.7、混合原文修复与双月休息日合包。f74d612 无包回归 #874 全量 733 文件、文档 #606 通过，打包结果待核。真机仍待验，山谷不更换 +5。后续从本账「山谷自主游玩排期与主 App 合包复查」接班，R29.8 先调研，R29.8.1 才做自主游玩。
 
 - 2026-12-29 · **恢复主 App 合包复查，先修混合原文召回。** 上次暂停时尚未推送或构建。已复核远端 a903672，先验证同轮聊晚饭与山谷一竿时，回忆晚饭能否绕过记忆来源限制带出鱼获原文。保留独立日常事实、山谷相关查询与原始聊天。复查 R29.6、R29.7 和双月休息日，回归通过后只构建主 App，山谷沿用 +5。后续顺序见本账「山谷自主游玩排期与主 App 合包复查」和[山谷文档](../LLM_VALLEY_PLAN.md)。
@@ -8005,3 +8007,13 @@ R16 完成，第 5 批 R15–16 共 30 项已实现并通过 CI。agent/v042107-
 
 - [f74d612](https://github.com/catkiss62/ai-companion-build/commit/f74d612dea74cd1deb408f7b9d901426c59aa4ec) [无包回归 #874](https://github.com/catkiss62/ai-companion-build/actions/runs/52523915058) 通过。完整仓库文档 #606 通过，#2306 按约定跳过 APK。全 Dart 分析步骤及完整 Flutter 选择 733 文件通过。定点核对日志中的三项新增用例、山谷梦境来源与月历草稿跨年。二次复核确认原文按对过滤，其他正常证据仍可用。真实模型选择和手机上的跨月操作仍待验证。
 - 主工程升 0.42.388+632，保留 schema 67。同步 pubspec、自检标签、构建步骤与本账当前身份，16 个旧脚本只扩展准确版本对。预检 9 条正则包含新旧版本、拒绝错配，另 9 处列表只追加新版本。本批无山谷安装包，不包含自主游玩、额外查询、共玩或 QQ 群备注。
+
+### 主 App +632 构建与验收
+
+2026-12-29 · [85f6109](https://github.com/catkiss62/ai-companion-build/commit/85f61090b94cf112b6649af41825a030e8aa9eac) 主 App 0.42.388+632，Android arm64。与 f74d612 相比，只改版本、版本检查与文档。山谷端不变，无需改档。
+
+- [系统 #875](https://github.com/catkiss62/ai-companion-build/actions/runs/52527643751)、[文档 #607](https://github.com/catkiss62/ai-companion-build/actions/runs/52527643785) 和 [APK #2307](https://github.com/catkiss62/ai-companion-build/actions/runs/52527643786) 均通过。系统与打包流程均记录完整 Flutter 选择 733 个文件。Android 模拟器启动与导入、原生语音导出、源码分析、离线记忆模型、签名一致性和资源核对通过。Actions 与发布草稿上传成功，未公开发布草稿。
+- [GitHub 构建产物](https://github.com/catkiss62/ai-companion-build/actions/runs/52527643786/artifacts/18152570016) 共 848056985 字节，保留至北京时间 2027-01-12 22:00 左右。解压取 app-release.apk，构建日志标示 865.8 MB。下列摘要针对 APK 本身，压缩包另有摘要。
+- APK SHA-256 `43f34d115a269429582019d247a2b5ee97315f1b77c98fe33ce9ccb315c35d6f`。
+- 用户真机尚未验证 +632。建议先核对同一份山谷档，复合提问、省略游戏名追问和跨游戏比较需区分来源。日常与山谷同轮时，后续单问日常不能因补充共同经历原话而夹带鱼获，明确追问可按需引用。近几轮仍在正常聊天上下文中的内容与长期召回有区别。确认「记住事项」两个自然月各自保存、跨年读取、未确认与确定无休。
+- 后续从[山谷计划](../LLM_VALLEY_PLAN.md)「R29.6 至 R29.9 联动计划」接班。按 R29.8、R29.8.1、R29.9、R30 共玩候选顺序讨论和分轮实施。当前没有自动启动、每日两天上限或新授权。QQ 群备注暂不做。
