@@ -18,6 +18,7 @@ import '../../core/platform/android_bridge.dart';
 import '../../core/storage/companion_album_storage.dart';
 import '../../core/storage/generated_image_library.dart';
 import 'album_delete_dialog.dart';
+import 'album_detail_preview.dart';
 import 'collection_cover.dart';
 
 const bg = Color(0xFF15131E);
@@ -1264,20 +1265,11 @@ class _AlbumTile extends StatelessWidget {
       );
 }
 
-/// Thumbnail decoding is shared by the grid and the detail card. Only the
-/// latter may fall back to a size-limited original if the preview is missing.
+/// The grid only reads thumbnails, including after a lightweight restore.
 class _AlbumPreview extends StatefulWidget {
-  const _AlbumPreview({
-    required this.storage,
-    required this.thumbnail,
-    this.original,
-    this.detail = false,
-    super.key,
-  });
+  const _AlbumPreview({required this.storage, required this.thumbnail});
   final CompanionAlbumStorage storage;
   final String thumbnail;
-  final String? original;
-  final bool detail;
 
   @override
   State<_AlbumPreview> createState() => _AlbumPreviewState();
@@ -1285,10 +1277,9 @@ class _AlbumPreview extends StatefulWidget {
 
 class _AlbumPreviewState extends State<_AlbumPreview> {
   late final thumbnail = _resolve(widget.thumbnail);
-  late final fallback = _resolve(widget.original);
 
-  Future<File?> _resolve(String? path) async {
-    if (path == null || path.isEmpty) return null;
+  Future<File?> _resolve(String path) async {
+    if (path.isEmpty) return null;
     try {
       final file = await widget.storage.fileFor(path);
       return await file.exists() ? file : null;
@@ -1297,18 +1288,15 @@ class _AlbumPreviewState extends State<_AlbumPreview> {
     }
   }
 
-  Widget _image(int pixels, {bool original = false}) {
-    Widget onFailure() => !original && widget.original != null
-        ? _image(pixels, original: true)
-        : const _MissingAlbumImage();
+  Widget _image(int pixels) {
     return FutureBuilder<File?>(
-      future: original ? fallback : thumbnail,
+      future: thumbnail,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const ColoredBox(color: Color(0x191F2937));
         }
         final file = snapshot.data;
-        if (file == null) return onFailure();
+        if (file == null) return const _MissingAlbumImage();
         return Image(
           image: ResizeImage(
             FileImage(file),
@@ -1316,8 +1304,8 @@ class _AlbumPreviewState extends State<_AlbumPreview> {
             height: pixels,
             policy: ResizeImagePolicy.fit,
           ),
-          fit: widget.detail ? BoxFit.contain : BoxFit.cover,
-          errorBuilder: (_, __, ___) => onFailure(),
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => const _MissingAlbumImage(),
         );
       },
     );
@@ -1610,12 +1598,15 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
                 aspectRatio: 1,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(18),
-                  child: _AlbumPreview(
-                    key: ValueKey((widget.item.id, widget.item.thumbnailPath, widget.item.originalPath)),
-                    storage: widget.repository.albumStorage,
+                  child: AlbumDetailPreview(
                     thumbnail: widget.item.thumbnailPath,
                     original: widget.item.hasOriginal ? widget.item.originalPath : null,
-                    detail: true,
+                    revision: (
+                      identityHashCode(widget.repository.albumStorage), widget.item.id, widget.item.blobId,
+                      widget.item.contentSha256, widget.item.originalContentSha256,
+                    ),
+                    fileFor: widget.repository.albumStorage.fileFor,
+                    missing: const _MissingAlbumImage(),
                   ),
                 ),
               ),

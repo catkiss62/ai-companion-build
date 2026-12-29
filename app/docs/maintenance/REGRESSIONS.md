@@ -4,6 +4,7 @@
 
 | 领域 | 已有问题/容易回归的边界 | 修改时核对 | 证据 |
 | --- | --- | --- | --- |
+| 相册详情 | 原图已恢复，低清小图仍能解码并被放大 | 小图升级、原图缺失或损坏、同路径补回、切档迟到、限尺寸 | [详情预览](../../test/album_detail_preview_r2976_test.dart) |
 | 游戏控制和作品 | 单次分类误停、恢复捎带推进、漏掉深度委托、重答沿用旧目标 | 同局与纯恢复、否定与评价、重名及换版本、混合任务，核对真实回执 | [游戏](../../test/r2974_control_runner_test.dart) · [作品](../../test/r2974_action_runner_test.dart) · [控制条件](../../test/r2974_game_control_review_test.dart) · [版本](../../test/r2974_work_action_review_test.dart) |
 | 通用只读 | 空分类可能漏掉记忆，续读可能串文件，对谈只读摘要就结束 | 核对主规划和按需入口，拒绝、错源、改版、多场、原话与闲聊分别验证 | [运行器](../../test/r2973_read_runner_test.dart) · [读取边界](../../test/r2973_read_policy_test.dart) · [工作区](../../test/r2973_workspace_test.dart) · [对谈](../../test/r2973_room_policy_test.dart) |
 | 游戏短追问 | 重查鱼获时 JEV 错指鱼缸岛，可能进入出行流程 | 固定错误或空分类，检查实际读取来源、绑定、纠错次数和零意外写入，另测明确出行 | [运行器](../../test/r2972_game_route_test.dart) · [岛上边界](../../test/island_game_record_only_test.dart) |

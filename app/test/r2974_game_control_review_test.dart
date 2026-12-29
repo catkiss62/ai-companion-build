@@ -103,6 +103,18 @@ void main() {
     expect(invitation.blocksPlay(vote('resume', reviewed:true)), isFalse);
   });
 
+  test('a refused play duration cannot add a move or timer to a valid resume', () {
+    const resume = TurnTaskIntent(available:true, gameAction:'resume',
+        gameId:'bar', sessionId:'save-bar', minutes:30, durationText:'半小时');
+    for (final text in ['只恢复这局，别玩半小时', '只恢复这局，不要玩半小时',
+      '只恢复这局，不可以再玩一局']) {
+      final policy = review(text, phase:paused);
+      expect(policy.permits(resume), isTrue, reason:text);
+      expect(policy.blocksPlay(resume), isTrue, reason:text);
+    }
+    expect(review('恢复这局，继续玩半小时', phase:paused).blocksPlay(resume), isFalse);
+  });
+
   test('same-save invitation still needs present play and its real duration', () {
     const intent = TurnTaskIntent(available:true, gameAction:'resume',
         gameId:'bar', sessionId:'save-bar', actionResolution:'same_target_play_resume',
@@ -127,10 +139,12 @@ void main() {
   });
 
   test('leave invitations to the Agent, veto actual refusals', () {
-    for (final text in ['要不要去玩半小时？', '想不想继续玩？', '能不能再玩一局？']) {
+    for (final text in ['要不要去玩半小时？', '想不想继续玩？', '能不能再玩一局？',
+      '要不要玩半小时？', '可不可以再玩一局？', '不要修改作品，玩一局钓鱼吧']) {
       expect(review(text).blocksPlay(vote('play')), isFalse, reason:text);
     }
-    for (final text in ['不要去玩半小时', '别继续玩', '不想再玩了', '你不能去玩']) {
+    for (final text in ['不要去玩半小时', '别继续玩', '不想再玩了', '你不能去玩',
+      '不要玩半小时', '别玩半小时', '不许玩一局', '不可以再玩一局', '不可以去玩半小时']) {
       expect(review(text).blocksPlay(vote('play')), isTrue, reason:text);
     }
   });

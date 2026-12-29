@@ -29,8 +29,14 @@ class GameControlReview {
   static final _scope = RegExp(r'游戏|这局|那局|上局|街机');
   // A-not-A questions are invitations. Do not turn the 不 in 要不要去玩
   // into a veto, nor treat an invitation as a command to accept.
-  static final _invitation = RegExp(r'要不要|想不想|能不能|愿不愿');
-  static bool _denied(String s) => _deny.hasMatch(s.replaceAll(_invitation, ' '));
+  static final _invitation = RegExp(r'要不要|想不想|能不能|愿不愿|可(?:以)?不可以');
+  // Bind a short refusal to an existing play expression. “别玩半小时”
+  // rejects play but must not veto an independent “只恢复这局”.
+  static final _playVeto = RegExp('(?:别|禁止|不(?:可以|要|许|能)?)(?:${_play.pattern})');
+  static bool _denied(String s, {bool play = false}) {
+    final plain = s.replaceAll(_invitation, ' ');
+    return _deny.hasMatch(plain) || play && _playVeto.hasMatch(plain);
+  }
   static final _deny = RegExp(r'(?:别|禁止|不(?!可以)).{0,8}(?:恢复|继续|再玩|去玩|开始玩|续玩|(?:解除|取消)暂停|让出|切换|推进)|'
       r'^(?:那|我|先)?(?:算了|撤回|当我没说|不要了|不用了|别执行)');
   static final _mention = RegExp(r'假如|如果|比如|举例|转述|原话|说过|[他她]说|只是问|怎么|如何|是否|支持|功能|按钮|已经|明天|以后|^(?:我)?(?:刚才|上次)|(?:暂停|恢复)了');
@@ -65,7 +71,8 @@ class GameControlReview {
       _control.hasMatch(s) && !_otherControl.hasMatch(s)).lastOrNull ?? '';
   static bool _request(String s) => !_mention.hasMatch(s) &&
       (!_question.hasMatch(s) || _delegate.hasMatch(s));
-  late final _advance = _clauses.any((s) => _play.hasMatch(s) && _request(s) && !_denied(s));
+  late final _playDenied = _clauses.any((s) => _play.hasMatch(s) && _denied(s, play:true));
+  late final _advance = !_playDenied && _clauses.any((s) => _play.hasMatch(s) && _request(s));
   late final _operation = _resume.hasMatch(_clause) ? 'resume' :
       _clauses.any((s) => _release.hasMatch(s) && _request(s)) ? 'pause_and_release' : 'pause';
   late final _direct = _clause.isNotEmpty && !_blocked &&
@@ -135,7 +142,7 @@ class GameControlReview {
     }
     // A separate request to play survives e.g. “暂停做作品，去玩游戏”.
     // A denial of play itself must remain local to that action as well.
-    if (_clauses.any((s) => _denied(s) && _play.hasMatch(s))) return true;
+    if (_playDenied) return true;
     return _control.hasMatch(_raw) && (!_advance || _direct || _hasTarget);
   }
 }
