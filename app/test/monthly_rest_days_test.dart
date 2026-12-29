@@ -161,6 +161,122 @@ void main() {
     },
   );
 
+  test('next month is visible early and weekend status follows the correct roster', () async {
+    final april = DateTime(2027, 4, 30, 23, 59);
+    final may = DateTime(2027, 5);
+    await MonthlyRestDays(april, [5]).save(db);
+    await MonthlyRestDays(may, [2, 9]).save(db);
+    final early = (await MonthlyRestDays.forPrompt(db, DateTime(2027, 4, 1)))!;
+    expect(early, contains('2027年5月：用户已确认下月排班，休息日为 2、9 日'));
+    expect(early, contains('下一休息日是 2027-04-05'));
+    final end = (await MonthlyRestDays.forPrompt(db, april))!;
+    expect(end, contains('明天 2027-05-01（周六）：工作日'));
+    expect(end, contains('后天 2027-05-02（周日）：休息日'));
+    expect(end, contains('休息前最后一个工作日是 2027-05-01'));
+    expect(end, contains('下一休息日是 2027-05-02'));
+    await MonthlyRestDays(may, [1]).save(db);
+    final changed = (await MonthlyRestDays.forPrompt(db, april))!;
+    expect(changed, contains('明天 2027-05-01（周六）：休息日'));
+    expect(changed, contains('休息前最后一个工作日是 2027-04-30'));
+    await MonthlyRestDays(april, null).save(db);
+    final gap = (await MonthlyRestDays.forPrompt(db, april))!;
+    expect(gap, contains('今天 2027-04-30（周五）：排班未确认'));
+    expect(gap, contains('明天 2027-05-01（周六）：休息日'));
+    expect(gap, isNot(contains('休息前最后一个工作日是')));
+    await MonthlyRestDays(may, []).save(db);
+    expect(await MonthlyRestDays.forPrompt(db, april), contains('已确认下月没有排定的休息日'));
+    await MonthlyRestDays(may, null).save(db);
+    expect(await MonthlyRestDays.forPrompt(db, april), contains('明天 2027-05-01（周六）：排班未确认'));
+  });
+
+  test('only real calendar maintenance expires keys, preserving flags and leap-day settings', () async {
+    final dec = MonthlyRestDays(DateTime(2027, 12), [31]);
+    final jan = MonthlyRestDays(DateTime(2028, 1), []);
+    final feb = MonthlyRestDays(DateTime(2028, 2), [29]);
+    final mar = MonthlyRestDays(DateTime(2028, 3), [1]);
+    for (final roster in [dec, jan, feb, mar]) {
+      await roster.save(db);
+    }
+    const unrelated = 'user_rest_days_v1_2027_12_backup';
+    await db.setSetting(unrelated, 'keep');
+    await MonthlyRestDays.forPrompt(db, DateTime(2023, 4));
+    expect((await MonthlyRestDays.read(db, dec.month)).days, [31]);
+    await MonthlyRestDays.setEnabled(db, false);
+    DateTime now() => DateTime(2028, 1, 31);
+    await MonthlyRestDays.retainWindow(db, now);
+    await expectLater(dec.save(db, clock: now), throwsStateError);
+    expect(await db.getSetting(dec.key), isNull);
+    expect(await db.getSetting(mar.key), isNull);
+    expect(await db.getSetting(unrelated), 'keep');
+    expect((await MonthlyRestDays.read(db, jan.month)).days, isEmpty);
+    expect((await MonthlyRestDays.read(db, feb.month)).days, [29]);
+    expect(await MonthlyRestDays.forPrompt(db, now()), isNull);
+    await MonthlyRestDays.setEnabled(db, true);
+    expect(await MonthlyRestDays.forPrompt(db, now()), contains('下一休息日是 2028-02-29'));
+  });
+
+  // SQLite uses real asynchronous work, independent of the widget test clock.
+  Future<void> waitForText(WidgetTester tester, String value) async {
+    final wanted = find.textContaining(value);
+    for (var i = 0; i < 80 && wanted.evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+      await tester.pump();
+    }
+    expect(wanted, findsOneWidget);
+  }
+
+  testWidgets('month tabs keep drafts separate and roll December into January', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 720);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    var now = DateTime(2027, 12, 31, 23);
+    final dec = MonthlyRestDays(now, [7]);
+    final jan = DateTime(2028, 1);
+    await tester.runAsync(() => dec.save(db));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: SingleChildScrollView(child: MonthlyRestDaysCard(db, now: () => now)),
+    )));
+    Future<void> tap(String text) async {
+      final button = find.text(text);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pump();
+    }
+    await waitForText(tester, '排班已确认 · 1 天休息');
+    await tap('3');
+    await tap('下个月');
+    expect(find.text('下月休息日 · 2028年1月'), findsOneWidget);
+    expect(find.text('确认下月无休息日'), findsOneWidget);
+    await tap('1');
+    await tap('这个月');
+    expect(find.text('本月有未保存的修改'), findsOneWidget);
+    await tap('下个月');
+    expect(find.text('下月有未保存的修改'), findsOneWidget);
+    expect((await tester.runAsync(() => MonthlyRestDays.read(db, jan)))!.days, isNull);
+    await tap('保存下月排班');
+    await waitForText(tester, '排班已确认 · 1 天休息');
+    expect((await tester.runAsync(() => MonthlyRestDays.read(db, dec.month)))!.days, [7]);
+    expect((await tester.runAsync(() => MonthlyRestDays.read(db, jan)))!.days, [1]);
+    await tap('2');
+    now = jan;
+    await tester.pump(const Duration(hours: 1));
+    expect(find.text('本月休息日 · 2028年1月'), findsOneWidget);
+    expect(find.text('本月有未保存的修改'), findsOneWidget);
+    await tap('下个月');
+    await waitForText(tester, '排班未知。');
+    expect(find.text('下月休息日 · 2028年2月'), findsOneWidget);
+    expect(find.text('29'), findsOneWidget);
+    expect(find.text('30'), findsNothing);
+    expect(await tester.runAsync(() => db.getSetting(dec.key)), isNull);
+    await tap('确认下月无休息日');
+    await waitForText(tester, '排班已确认 · 0 天休息');
+    await tap('恢复为排班未知');
+    await waitForText(tester, '排班未知。');
+    expect((await tester.runAsync(() => MonthlyRestDays.read(db, jan)))!.days, [1]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('calendar keeps draft private until saved and permits reset', (
     tester,
   ) async {
@@ -171,10 +287,7 @@ void main() {
         ),
       ),
     );
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-    });
-    await tester.pump();
+    await waitForText(tester, '排班未知。');
     await tester.tap(find.text('3'));
     await tester.pump();
     expect(
@@ -184,24 +297,15 @@ void main() {
       isNull,
     );
     await tester.tap(find.text('保存本月排班'));
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-    });
-    await tester.pump();
+    await waitForText(tester, '排班已确认 · 1 天休息');
     expect(find.text('排班已确认 · 1 天休息'), findsOneWidget);
     await tester.tap(find.byType(Switch));
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-    });
-    await tester.pump();
+    await waitForText(tester, '聊天不使用排班');
     expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
     expect(await tester.runAsync(() => MonthlyRestDays.enabled(db)), isFalse);
     expect(find.text('排班已确认 · 1 天休息'), findsOneWidget);
     await tester.tap(find.text('恢复为排班未知'));
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-    });
-    await tester.pump();
+    await waitForText(tester, '排班未知。');
     expect(find.textContaining('排班未知。'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });

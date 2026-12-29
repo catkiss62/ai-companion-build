@@ -17,13 +17,13 @@ class MonthlyRestDays {
   String get monthLabel => '${month.year}年${month.month}月';
   String get key => 'user_rest_days_v1_${month.year}_${month.month}';
 
-  String get _monthSummary {
+  String _monthSummary(String label) {
     final rest = days;
     final schedule = rest == null
-        ? '用户尚未确认本月排班；工作日和休息日都未知，星期几不能确定用户是否休息。'
+        ? '用户尚未确认${label}排班，工作日和休息日都未知。'
         : rest.isEmpty
-        ? '用户已确认本月没有排定的休息日。'
-        : '用户已确认本月排班，休息日为 ${rest.join("、")} 日，其余日期按工作日理解。';
+        ? '用户已确认${label}没有排定的休息日。'
+        : '用户已确认${label}排班，休息日为 ${rest.join("、")} 日，其余日期按工作日理解。';
     return '$monthLabel：$schedule';
   }
 
@@ -52,32 +52,30 @@ class MonthlyRestDays {
     // Construct the next calendar date even across a clock change or New Year.
     final current = await read(db, today);
     final nextMonth = DateTime(today.year, today.month + 1);
-    // Only adjacent confirmed rosters can establish an uninterrupted run.
-    final needNext = today.day + 2 > current.length ||
-        (current.days != null && !current.days!.any((d) => d > today.day));
-    final next = needNext ? await read(db, nextMonth) : null;
+    final next = await read(db, nextMonth);
     DateTime day(int offset) => DateTime(today.year, today.month, today.day + offset);
-    MonthlyRestDays roster(DateTime d) => d.month == today.month ? current : next!;
+    MonthlyRestDays roster(DateTime d) => d.month == today.month ? current : next;
     String dated(String label, DateTime d) => roster(d)._datedStatus(label, d);
 
     final lines = <String>[
-      '【用户手动登记的月度排班】${current._monthSummary}',
+      '【用户手动登记的月度排班】${current._monthSummary("本月")}',
+      next._monthSummary('下月'),
       '${dated("今天", day(0))}；${dated("明天", day(1))}；${dated("后天", day(2))}。',
     ];
     if (current.days != null) {
-      for (var i=1; i<=current.length-today.day+(next?.length ?? 0); i++) {
+      for (var i = 1; i <= current.length - today.day + next.length; i++) {
         final candidate = day(i);
         final days = roster(candidate).days;
         if (days == null) break;
         if (!days.contains(candidate.day)) continue;
         if (!current.days!.contains(today.day)) {
-          lines.add(dated('休息前最后一个工作日是', day(i-1))+'。');
+          lines.add('${dated("休息前最后一个工作日是", day(i - 1))}。');
         }
-        lines.add(dated('下一休息日是', candidate)+'。');
+        lines.add('${dated("下一休息日是", candidate)}。');
         break;
       }
     }
-    lines.add('周六、周日也可能上班，不按星期推断双休或最后一个工作日。'
+    lines.add('两个月以外排班未知。周六、周日也可能上班，不按星期推断双休或最后一个工作日。'
         '今天、明天按上面的自然日计算。凌晨尚未入睡时，睡醒后可能仍是今天。'
         '谈到具体日期，以用户针对那一天明确说过的临时调班或请假为先，其次按已确认的月表。'
         '以前的周末习惯只作背景；起床时间以用户另外说过的安排为准。仅在相关时参考。');
@@ -100,10 +98,44 @@ class MonthlyRestDays {
     return unknown;
   }
 
-  Future<void> save(AppDatabase db) {
+  // Only the live calendar may expire settings. Prompt construction can be
+  // replayed for another date and must not modify the actual schedule.
+  static final _rosterKey = RegExp(r'^user_rest_days_v1_[0-9]{4}_([1-9]|1[0-2])$');
+
+  static Set<String> _windowKeys(DateTime date) {
+    final local = date.toLocal();
+    return {
+      MonthlyRestDays(local, null).key,
+      MonthlyRestDays(DateTime(local.year, local.month + 1), null).key,
+    };
+  }
+
+  static Future<void> retainWindow(AppDatabase db, DateTime Function() clock) async {
+    final sql = await db.database;
+    await sql.transaction((txn) async {
+      final rows = await txn.query('settings', columns: ['key'],
+          where: "key GLOB 'user_rest_days_v1_*'");
+      final keep = _windowKeys(clock());
+      for (final row in rows) {
+        final key = row['key'] as String;
+        if (_rosterKey.hasMatch(key) && !keep.contains(key)) {
+          await txn.delete('settings', where: 'key = ?', whereArgs: [key]);
+        }
+      }
+    });
+  }
+
+  Future<void> save(AppDatabase db, {DateTime Function()? clock}) async {
     if (days?.any((d) => d < 1 || d > length) == true) {
-      throw ArgumentError('日期超出本月范围');
+      throw ArgumentError('日期超出所选月份范围');
     }
-    return db.setSetting(key, days == null ? '' : jsonEncode(days));
+    final value = days == null ? '' : jsonEncode(days);
+    if (clock == null) return db.setSetting(key, value);
+    // An editor waiting on the database lock may have crossed midnight.
+    final committed = await db.setSettingsAtomically(
+      {key: value},
+      sourceGuard: (_) async => _windowKeys(clock()).contains(key),
+    );
+    if (!committed) throw StateError('该月已不在可编辑范围内');
   }
 }

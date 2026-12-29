@@ -5,17 +5,29 @@ import '../../core/database/app_database.dart';
 import '../../core/memory/monthly_rest_days.dart';
 
 class MonthlyRestDaysCard extends StatefulWidget {
-  const MonthlyRestDaysCard(this.db, {super.key});
+  const MonthlyRestDaysCard(this.db, {super.key, this.now = DateTime.now});
   final AppDatabase db;
+  final DateTime Function() now;
   @override
   State<MonthlyRestDaysCard> createState() => _MonthlyRestDaysCardState();
 }
 
+class _MonthEdit {
+  _MonthEdit(this.saved) : draft = {...?saved.days};
+
+  final MonthlyRestDays saved;
+  final Set<int> draft;
+  bool get changed => saved.days == null
+      ? draft.isNotEmpty
+      : draft.length != saved.days!.length || !draft.containsAll(saved.days!);
+}
+
 class _MonthlyRestDaysCardState extends State<MonthlyRestDaysCard>
     with WidgetsBindingObserver {
+  late DateTime current;
   late DateTime month;
-  MonthlyRestDays? saved;
-  Set<int> draft = {};
+  DateTime get next => DateTime(current.year, current.month + 1);
+  final edits = <DateTime, _MonthEdit>{};
   Timer? rollover;
   bool busy = false;
   bool? shareRoster;
@@ -37,51 +49,70 @@ class _MonthlyRestDaysCardState extends State<MonthlyRestDaysCard>
     try {
       if (value != null) await MonthlyRestDays.setEnabled(widget.db, value);
       final actual = value ?? await MonthlyRestDays.enabled(widget.db);
-      if (mounted)
+      if (mounted) {
         setState(() {
           shareRoster = actual;
           switchError = null;
         });
+      }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() => switchError = value == null ? '开关读取失败' : '开关保存失败，请重试');
+      }
     } finally {
       if (mounted) setState(() => switchBusy = false);
     }
   }
 
   void _syncMonth({bool first = false}) {
-    final now = DateTime.now();
-    final current = DateTime(now.year, now.month);
+    final now = widget.now().toLocal();
+    final anchor = DateTime(now.year, now.month);
     rollover?.cancel();
     rollover = Timer(
       DateTime(now.year, now.month + 1).difference(now),
       _syncMonth,
     );
-    if (!first && month == current) return;
+    if (!first && current == anchor) return;
     setState(() {
+      current = anchor;
       month = current;
-      saved = null;
-      draft = {};
-      busy = false;
+      // A next-month draft becomes this month's draft, never the new next one.
+      edits.removeWhere((key, _) => key != current && key != next);
       error = null;
     });
-    _load(current);
+    _loadWindow();
   }
 
-  Future<void> _load(DateTime target) async {
+  Future<void> _loadWindow() async {
+    final anchor = current;
+    final targets = [current, next];
     try {
-      final record = await MonthlyRestDays.read(widget.db, target);
-      if (mounted && target == month) {
-        setState(() {
-          saved = record;
-          draft = {...?record.days};
-          error = null;
-        });
-      }
+      final db = widget.db;
+      await MonthlyRestDays.retainWindow(db, widget.now);
+      final records = await Future.wait(
+        targets.map((target) => MonthlyRestDays.read(db, target)),
+      );
+      if (!mounted || current != anchor) return;
+      setState(() {
+        for (final record in records) {
+          edits.putIfAbsent(record.month, () => _MonthEdit(record));
+        }
+        error = null;
+      });
     } catch (_) {
-      if (mounted && target == month) setState(() => error = '排班读取失败');
+      if (mounted && current == anchor) setState(() => error = '排班读取失败');
     }
+  }
+
+  void _select(DateTime target) {
+    final anchor = current;
+    _syncMonth();
+    if (anchor != current || month == target || busy) return;
+    setState(() {
+      month = target;
+      // A failed window read still needs its retry button on the other tab.
+      if (edits.length == 2) error = null;
+    });
   }
 
   @override
@@ -99,34 +130,31 @@ class _MonthlyRestDaysCardState extends State<MonthlyRestDaysCard>
   Future<void> _save({bool clear = false}) async {
     final target = month;
     _syncMonth();
-    if (month != target || busy) return;
-    final record = MonthlyRestDays(target, clear ? null : draft);
+    final edit = edits[target];
+    if (month != target || busy || edit == null) return;
+    final record = MonthlyRestDays(target, clear ? null : edit.draft);
     setState(() => busy = true);
     try {
-      await record.save(widget.db);
+      await record.save(widget.db, clock: widget.now);
       if (mounted && month == target) {
         setState(() {
-          saved = record;
-          draft = {...?record.days};
+          edits[target] = _MonthEdit(record);
           error = null;
         });
       }
     } catch (_) {
       if (mounted && month == target) setState(() => error = '保存失败，请重试');
     } finally {
-      if (mounted && month == target) setState(() => busy = false);
+      if (mounted) setState(() => busy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final record = saved;
+    final edit = edits[month];
+    final record = edit?.saved;
+    final label = month == current ? '本月' : '下月';
     final colors = Theme.of(context).colorScheme;
-    final changed =
-        record != null &&
-        (record.days == null ||
-            draft.length != record.days!.length ||
-            !draft.containsAll(record.days!));
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -136,7 +164,7 @@ class _MonthlyRestDaysCardState extends State<MonthlyRestDaysCard>
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(
-                '本月休息日 · ${month.year}年${month.month}月',
+                '${label}休息日 · ${month.year}年${month.month}月',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               subtitle: Text(
@@ -163,19 +191,32 @@ class _MonthlyRestDaysCardState extends State<MonthlyRestDaysCard>
                     ),
                 ],
               ),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<DateTime>(
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment(value: current, label: const Text('这个月')),
+                  ButtonSegment(value: next, label: const Text('下个月')),
+                ],
+                selected: {month},
+                onSelectionChanged: busy ? null : (value) => _select(value.single),
+              ),
+            ),
+            const SizedBox(height: 8),
             if (error != null)
               Text(error!, style: TextStyle(color: colors.error)),
             if (record == null && error != null)
-              TextButton(onPressed: () => _load(month), child: const Text('重试'))
-            else if (record == null)
+              TextButton(onPressed: _loadWindow, child: const Text('重试'))
+            else if (record == null || edit == null)
               const LinearProgressIndicator()
             else ...[
               Text(
-                record.days == null
-                    ? '排班未知。请选好本月休息日后保存。'
-                    : changed
-                    ? '有未保存的修改'
-                    : '排班已确认 · ${draft.length} 天休息',
+                edit.changed
+                    ? '${label}有未保存的修改'
+                    : record.days == null
+                    ? '排班未知。请选好${label}休息日后保存。'
+                    : '排班已确认 · ${edit.draft.length} 天休息',
               ),
               const SizedBox(height: 8),
               Row(
@@ -195,7 +236,7 @@ class _MonthlyRestDaysCardState extends State<MonthlyRestDaysCard>
                       Expanded(
                         child: _day(
                           week * 7 + col + 2 - month.weekday,
-                          record,
+                          edit,
                           colors,
                         ),
                       ),
@@ -205,8 +246,9 @@ class _MonthlyRestDaysCardState extends State<MonthlyRestDaysCard>
                 spacing: 8,
                 children: [
                   FilledButton(
-                    onPressed: busy || !changed ? null : () => _save(),
-                    child: Text(draft.isEmpty ? '确认本月无休息日' : '保存本月排班'),
+                    onPressed: busy || (record.days != null && !edit.changed)
+                        ? null : () => _save(),
+                    child: Text(edit.draft.isEmpty ? '确认${label}无休息日' : '保存${label}排班'),
                   ),
                   if (record.days != null)
                     TextButton(
@@ -222,9 +264,9 @@ class _MonthlyRestDaysCardState extends State<MonthlyRestDaysCard>
     );
   }
 
-  Widget _day(int day, MonthlyRestDays record, ColorScheme colors) {
-    if (day < 1 || day > record.length) return const SizedBox.shrink();
-    final selected = draft.contains(day);
+  Widget _day(int day, _MonthEdit edit, ColorScheme colors) {
+    if (day < 1 || day > edit.saved.length) return const SizedBox.shrink();
+    final selected = edit.draft.contains(day);
     return Semantics(
       selected: selected,
       button: true,
@@ -232,9 +274,13 @@ class _MonthlyRestDaysCardState extends State<MonthlyRestDaysCard>
       child: InkWell(
         onTap: busy
             ? null
-            : () => setState(() {
-                if (!draft.remove(day)) draft.add(day);
-              }),
+            : () {
+                _syncMonth();
+                if (edits[month] != edit) return;
+                setState(() {
+                  if (!edit.draft.remove(day)) edit.draft.add(day);
+                });
+              },
         child: Container(
           alignment: Alignment.center,
           constraints: const BoxConstraints(minHeight: 44),
