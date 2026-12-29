@@ -7,6 +7,7 @@ import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/memory_item.dart';
 import 'package:ai_companion_localfirst/core/memory/background_recall_store.dart';
+import 'package:ai_companion_localfirst/core/memory/memory_brain.dart';
 import 'package:ai_companion_localfirst/core/memory/memory_lifecycle_policy.dart';
 import 'package:ai_companion_localfirst/core/memory/valley_memory_origin.dart';
 import 'package:ai_companion_localfirst/core/models/world_book_turn_context.dart';
@@ -77,7 +78,8 @@ void main() {
       client.close();
     }
     expect(requests, hasLength(1));
-    expect(requests.single.contains('正文写明拉拉米山谷'), verified);
+    expect(requests.single.contains('正文写明拉拉米山谷'),
+        verified || text.contains('拉拉米山谷'));
     final memories = await db.listMemories(kind: 'shared_experience');
     expect(memories, hasLength(proposals.length));
     return memories;
@@ -101,6 +103,37 @@ void main() {
     }
     final valley = await db.relevantMemories('拉拉米山谷 鲫鱼', recordRecall: false);
     expect(valley.any((m) => m.id == item.id), isTrue);
+  });
+
+  test('同轮晚饭记忆保留，只有山谷话题可以补出混合原话', () async {
+    final items = await extract('$question$dinner', fish,
+        [proposal(fish, ['山谷']), proposal(dinner, ['晚饭'])], verified: true);
+    final meal = items.singleWhere((m) => m.content == dinner);
+    final brain = MemoryBrain(db);
+    final ordinary = await brain.buildContext(dinner);
+    expect(ordinary.relevant.map((m) => m.id), contains(meal.id));
+    expect(ordinary.experienceSources, isEmpty);
+    expect(brain.formatForPrompt(ordinary), isNot(contains('鲫鱼')));
+
+    // The same persisted pair is still eligible when the owner asks about it.
+    final valley = await brain.buildContext('拉拉米山谷 $dinner');
+    expect(valley.experienceSources.map((m) => m.id), orderedEquals(['u', 'a']));
+    expect(brain.formatForPrompt(valley), contains('鲫鱼'));
+  });
+
+  test('用户原话写明山谷经历时一并隔离，不留下孤立回复', () async {
+    final meal = (await extract('在拉拉米山谷里，$fish$dinner', dinner,
+        [proposal(dinner, ['晚饭'])], verified: false)).single;
+    expect(await db.recallExperienceSources([meal], requireStoredSeed: true), isEmpty);
+    final source = await db.recallExperienceSources([meal],
+        requireStoredSeed: true, valleyTopic: true);
+    expect(source.map((m) => m.id), orderedEquals(['u', 'a']));
+  });
+
+  test('普通钓鱼经历仍能补回原话', () async {
+    await extract(question, fish, [proposal(fish, ['钓鱼'])], verified: false);
+    final context = await MemoryBrain(db).buildContext(fish);
+    expect(context.experienceSources.map((m) => m.id), orderedEquals(['u', 'a']));
   });
 
   test('模型标签不能替代来源，单独钓鱼不认作山谷', () async {

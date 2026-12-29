@@ -101,7 +101,7 @@ class MemoryBrain {
             MemoryRetrievalPolicy.evaluate(query: query, item: item,
                 enforceCooldown: false).strongEvidence).toList(),
             before: cutoff, notBefore: window?.from, excluded: excludedAssistantSources,
-            requireStoredSeed: true);
+            requireStoredSeed: true, valleyTopic: valleyTopic);
     final summaryCandidates = retrievalMode == 'proactive'
         ? (await db.recentConversationSummaries(limit: 8))
             .where((s) => (summaryBefore == null || s.toAt.isBefore(summaryBefore)) &&

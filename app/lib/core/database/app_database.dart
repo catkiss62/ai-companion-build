@@ -10319,6 +10319,7 @@ class AppDatabase {
     DateTime? notBefore,
     Set<String> excluded = const {},
     bool requireStoredSeed = false,
+    bool valleyTopic = false,
   }) async {
     final roots = seeds.where((m) => m.isSharedExperience && m.isActive).take(2).toList();
     if (roots.isEmpty) return const [];
@@ -10407,6 +10408,10 @@ class AppDatabase {
         if (userOnly && (!QqContextEvidence.independentOriginal(user.content) ||
             (!assistant.source.mayGrow && assistant.source.reason != 'qq_reference_assistant'))) continue;
         final pair = [user, if (!userOnly) assistant.message];
+        // A daily fact and a Valley event can share the same source turn.
+        // Check both speakers before spending a slot or splitting the pair.
+        if (!valleyTopic && pair.any((m) =>
+            ValleyMemoryOrigin.original(m.content, m.worldBookContextJson))) continue;
         if (messages.length + pair.length > 4 || !MemoryRetrievalPolicy.hasDirectTextEvidence(
             seed.content, pair.map((m) => m.promptContent).join(' '))) continue;
         final size = pair.fold<int>(0, (sum, m) => sum + m.promptContent.length);
