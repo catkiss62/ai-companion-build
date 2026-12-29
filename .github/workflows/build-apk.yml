@@ -1142,7 +1142,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f app/pubspec.yaml
-          grep -Fqx 'version: 0.42.386+630' app/pubspec.yaml
+          grep -Fqx 'version: 0.42.387+631' app/pubspec.yaml
           grep -Fqx '  static const int schemaVersion = 67;' app/lib/core/database/app_database.dart
           test -d app/lib
           test -d app/android
@@ -1305,6 +1305,10 @@ jobs:
       - name: Resolve Flutter packages
         working-directory: app
         run: flutter pub get
+
+      - name: Valley consent, current cast and per-model recall regression
+        working-directory: app
+        run: python3 tools/run_flutter_group.py --timeout 90s test/valley_fishing_test.dart test/original_recall_test.dart
 
       - name: Set up Node for offline Fishbowl DSH checks
         uses: actions/setup-node@v4

@@ -21,17 +21,26 @@ class ValleyFishingTool {
     r'有没有|[？?]|结果|核对|查一下|查查|看一下|看看|告诉我|说说',
   );
 
-  static bool named(String raw) => _name.hasMatch(ReadInstruction.unquoted(raw));
+  static final _quotes = RegExp(r'「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"|｢[^｣]*｣|`[^`]*`|‘[^’]*’|<[^>]*>');
+  static String _direct(String raw) => raw.replaceAllMapped(_quotes, (m) {
+    final inner = m[0]!.substring(1, m[0]!.length - 1);
+    return _name.hasMatch(inner) && !_action.hasMatch(inner) && !_question.hasMatch(inner)
+        ? inner : ' ';
+  });
+
+  static bool named(String raw) => _name.hasMatch(ReadInstruction.unquoted(_direct(raw)));
   static bool request(String raw) {
-    final instruction = ReadInstruction(raw);
+    final instruction = ReadInstruction(_direct(raw));
     final s = instruction.text;
     if (s.isEmpty || s.length > 220 || instruction.noTools ||
         s.startsWith('【检查系统】') || _other.hasMatch(s) ||
         ReadInstruction.decline.hasMatch(s) ||
         !_action.hasMatch(s) || !_question.hasMatch(s)) return false;
-    if (RegExp(r'怎么钓|如何钓|能钓到|可以钓|想钓|打算|攻略|钓鱼技巧|钓鱼竿|明天|去哪里钓').hasMatch(s)) {
+    if (RegExp(r'怎么钓|如何钓|能钓到|可以钓|想钓|打算|攻略|技巧|教程|翻译|好玩|操作|钓鱼竿|明天|去哪里钓|能不能钓|想不想钓|钓鱼[吗嘛]').hasMatch(s)) {
       return false;
     }
+    if (!RegExp(r'钓到|钓着|钓上|钓了|钓的|钓没|钓起|钓获|鱼获|竿|咬钩|跑鱼|'
+        r'钓鱼.{0,6}(?:结果|收获|怎么样|如何|有鱼|成功|空军)').hasMatch(s)) return false;
     if (_name.hasMatch(s)) return true;
     // Unqualified words like “鱼” or “小鲸鱼” never trigger a device lookup.
     return RegExp(r'你.{0,7}钓|(?:刚刚|刚才|刚|上次|最近).{0,4}钓|(?:上|这|那|最近一)一?竿').hasMatch(s);

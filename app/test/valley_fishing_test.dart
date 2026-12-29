@@ -54,14 +54,16 @@ void main() {
     expect(definition.risk, AgentToolRisk.readOnly);
     expect(definition.autonomousAvailable, isFalse);
     await d.bind();
-    for (final s in ['你刚才钓到什么了？','看看山谷最近的鱼获','山谷钓鱼有咬钩吗','上一竿怎么样']) {
+    for (final s in ['你刚才钓到什么了？','看看山谷最近的鱼获','山谷钓鱼有咬钩吗','上一竿怎么样','「山谷」钓鱼结果如何']) {
       final call = (await plan(s))!.calls.single;
       expect(call.toolId, ValleyFishingTool.id);
       expect(call.arguments, isEmpty);
     }
     for (final s in ['鱼缸岛上你刚才钓到什么了','游戏厅刚才钓到什么了？','钓鱼挺有意思的',
         '小鲸鱼今天吃什么','别查山谷最近一竿','如果问你刚才钓到什么了呢','朋友问“你刚才钓到什么了”',
-        '去山谷帮我钓一条鱼好吗','山谷钓鱼有什么攻略','我刚才钓到什么了？','山谷明天怎么钓鱼？']) {
+        '去山谷帮我钓一条鱼好吗','山谷钓鱼有什么攻略','我刚才钓到什么了？','山谷明天怎么钓鱼？',
+        '他问我「你刚才钓到了啥？」','「你在山谷钓到了吗？」怎么翻译',
+        '你觉得钓鱼有什么好玩的？','山谷钓鱼怎么操作？']) {
       expect(await plan(s), isNull, reason: s);
     }
     expect(d.reads, 2);
@@ -162,6 +164,21 @@ void main() {
     }
   });
 
+  test('malformed local binding and revocation during final turn check fail closed', () async {
+    final d = Device();
+    await d.bind();
+    d.token = 'main..' + d.token!.split('.').last;
+    final before = d.reads;
+    await expectLater(d.link.inspect(), failure('unbound'));
+    expect(d.reads, before);
+    await d.bind();
+    int checks = 0;
+    await expectLater(d.link.inspect(currentTurn: () async {
+      if (++checks == 2) await d.link.disconnect();
+      return true;
+    }), failure('interrupted'));
+  });
+
   testWidgets('binding needs confirmation, rechecks and clears stale results', (tester) async {
     tester.view.physicalSize = const Size(320, 720);
     tester.view.devicePixelRatio = 1;
@@ -178,6 +195,8 @@ void main() {
       await tester.pumpAndSettle();
     }
     await tap('核对并绑定');
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(find.textContaining('鲫鱼'), findsNothing);
     await tap('取消');
     expect(d.token, isNull);

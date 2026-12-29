@@ -178,14 +178,18 @@ class ValleyFishingLink {
     );
   }
 
-  Future<String?> binding() async {
-    final token = await readToken();
+  static String? _identity(String? token, String owner) {
     if (token == null) return null;
     final parts = token.split('.');
-    if (parts.length != 3 || parts.first != await scope() ||
+    if (parts.length != 3 || parts.first != owner ||
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(parts[1]) ||
         !FishingSnapshot._uuid.hasMatch(parts.last)) return null;
     return parts[1];
+  }
+
+  Future<String?> binding() async {
+    final token = await readToken();
+    return token == null ? null : _identity(token, await scope());
   }
 
   Future<bool> linked() async {
@@ -217,30 +221,29 @@ class ValleyFishingLink {
     try {
       final owner = await scope();
       final previous = await readToken();
-      final bound = previous?.split('.');
-      final local = bound != null && bound.length == 3 && bound.first == owner &&
-          FishingSnapshot._uuid.hasMatch(bound.last);
-      if (!local && confirm == null) throw const FishingFailure('unbound');
-      Future<void> check() async {
-        if (previous != await readToken() || owner != await scope() ||
-            (currentTurn != null && !await currentTurn())) {
+      final bound = _identity(previous, owner);
+      if (bound == null && confirm == null) throw const FishingFailure('unbound');
+      Future<void> check(String? expected) async {
+        if ((currentTurn != null && !await currentTurn()) ||
+            owner != await scope() || expected != await readToken()) {
           throw const FishingFailure('interrupted');
         }
       }
-      await check();
+      await check(previous);
       final snapshot = await _read();
-      await check();
-      if (local && bound != null && bound[1] == snapshot.identity) return snapshot;
+      await check(previous);
+      if (bound == snapshot.identity) return snapshot;
       if (confirm == null) throw const FishingFailure('changed');
       if (!await confirm(snapshot.label, snapshot.day)) {
         throw const FishingFailure('cancelled');
       }
-      await check();
+      await check(previous);
       final fresh = await _read();
-      await check();
+      await check(previous);
       if (fresh.identity != snapshot.identity) throw const FishingFailure('changed');
-      await writeToken([owner, fresh.identity, const Uuid().v4()].join('.'));
-      if (owner != await scope()) throw const FishingFailure('interrupted');
+      final token = [owner, fresh.identity, const Uuid().v4()].join('.');
+      await writeToken(token);
+      await check(token);
       return fresh;
     } on FishingFailure {
       rethrow;

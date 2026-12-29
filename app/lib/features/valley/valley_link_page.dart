@@ -17,6 +17,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> {
   FishingSnapshot? _snapshot;
   String? _notice;
   bool _busy = true;
+  bool _confirming = false;
 
   @override
   void initState() {
@@ -35,20 +36,26 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> {
 
   Future<bool> _confirm(String label, int day) async {
     if (!mounted) return false;
-    final accepted = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(_identity == null ? '绑定山谷居民？' : '更换绑定的居民？'),
-        content: Text('确认绑定你在山谷中选定的存档和居民。\n'
-            '游戏第 $day 天 · 授权编号 $label\n\n'
-            '绑定后，普通聊天中问起钓鱼结果时，小鲸鱼可以查看最近一竿。'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('确认绑定')),
-        ],
-      ),
-    );
-    return mounted && accepted == true;
+    // Keep the read locked, but stop animating behind a consent dialog.
+    setState(() => _confirming = true);
+    try {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(_identity == null ? '绑定山谷居民？' : '更换绑定的居民？'),
+          content: Text('确认绑定你在山谷中选定的存档和居民。\n'
+              '游戏第 $day 天 · 授权编号 $label\n\n'
+              '绑定后，普通聊天中问起钓鱼结果时，小鲸鱼可以查看最近一竿。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('确认绑定')),
+          ],
+        ),
+      );
+      return mounted && accepted == true;
+    } finally {
+      if (mounted) setState(() => _confirming = false);
+    }
   }
 
   Future<void> _read({bool disconnect = false}) async {
@@ -103,7 +110,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> {
                     Text(_identity == null ? '本机尚未绑定' :
                         '本机绑定 · ' + _identity!.substring(0, 8).toUpperCase(),
                         style: theme.textTheme.labelLarge?.copyWith(color: colors.primary)),
-                    if (_busy) ...[
+                    if (_busy && !_confirming) ...[
                       const SizedBox(height: 16),
                       const LinearProgressIndicator(),
                     ],

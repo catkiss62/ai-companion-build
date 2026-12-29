@@ -2,6 +2,8 @@
 
 核对基线：2026-11-17 / +440。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+「更多 → 能力 → [小鲸鱼山谷](../../lib/features/valley/valley_link_page.dart)」在同机确认绑定与核对最近一竿。测试时先在山谷端授权，再收竿并保存。鱼缸岛[活动窗](../../lib/features/fishbowl/fishbowl_page.dart)用相册旁的手机菜单访问小手机和串门记录。验证窄屏大字与返回路径，保留相册独立入口。见[手机菜单回归](../../test/fishbowl_ui_v567_test.dart)。
+
 ## 入口与职责
 
 | 入口 | 用途 |

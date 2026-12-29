@@ -691,7 +691,7 @@ class DurableGenerationRunner {
           explicitCedarGameId.isEmpty && answeredQuestion.isEmpty &&
           !RegExp(r'游戏厅|这款游戏|这局游戏|街机厅|筹码|游戏币|兑奖|轮盘|庄家|21点').hasMatch(user.content) &&
           islandOwner.referenceContext(recentIslandContext).isNotEmpty;
-      if (!islandDirect && !islandFollowUp && !songOnly && sessionId.isEmpty) {
+      if (valleyPlan == null && !islandDirect && !islandFollowUp && !songOnly && sessionId.isEmpty) {
         await cedarActivityStore.rememberUserAdvice(
           user.content, allowSessionAdvice: !mentionsCatalogGame,
           gameId: explicitCedarGameId, sourceId: user.id, sourceAt: user.createdAt, answeredQuestion: answeredQuestion,
@@ -1726,7 +1726,7 @@ class DurableGenerationRunner {
         final entryKeys=<String>{};
         final limits = ReadInstruction(user.content);
         while(true) {
-          final offer=!songOnly && !limits.noTools && !agentProgress.stalled && agentPlanningRounds<planningRoundLimit() &&
+          final offer=valleyPlan == null && !songOnly && !limits.noTools && !agentProgress.stalled && agentPlanningRounds<planningRoundLimit() &&
               agentToolCalls<toolCallLimit();
           final commissionOutcome = agentToolResults
               .where((r) => r.toolId == 'creative_work.commission').lastOrNull;
