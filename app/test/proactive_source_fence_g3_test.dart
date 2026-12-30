@@ -310,6 +310,7 @@ void main() {
   });
 
   for (final mode in ['WAIT', 'retry_WAIT', 'empty', 'retry_empty', 'stream_cut',
+      'stream_cut_blank', 'stream_cut_after_limit',
       'newer_claim_WAIT', 'preempt_WAIT', 'preempt', 'exception', 'sent']) {
     test('real proactive QQ story $mode settles the App claim',() async {
       const c=QqPrivateConfig(appId:'12345',secret:'fixture-only',namespace:'proactive153',owner:'owner',replyChannel:'first');
@@ -332,9 +333,15 @@ void main() {
         final claim = (await sql.query('qq_shares')).single;
         expect(claim['state'],'claimed');
         if (mode.startsWith('retry_') && calls == 1) return _answer('「我刚刚创建了闹钟。」');
-        if (mode == 'stream_cut') {
+        if (mode.startsWith('stream_cut')) {
           // Even a buffer spelling WAIT is not authoritative before the terminal event.
-          return http.Response('data: {"choices":[{"delta":{"content":"WAIT"}}]}\n\n', 200,
+          final frames = switch (mode) {
+            'stream_cut_blank' => 'data: {"choices":[{"delta":{"content":"WAIT"},"finish_reason":" "}]}\n\n',
+            'stream_cut_after_limit' => 'data: {"choices":[{"delta":{"content":"WAIT"},"finish_reason":"length"}]}\n\n'
+                'data: {"choices":[{"delta":{},"finish_reason":""}]}\n\ndata: [DONE]\n\n',
+            _ => 'data: {"choices":[{"delta":{"content":"WAIT"}}]}\n\n',
+          };
+          return http.Response(frames, 200,
               headers: {'content-type':'text/event-stream; charset=utf-8'});
         }
         if(mode=='exception') throw http.ClientException('synthetic transport failure');
@@ -353,7 +360,7 @@ void main() {
       catch(_) {if(mode!='exception') rethrow;}
       expect(calls, greaterThan(0), reason:result?.reason);
       if (mode != 'exception') {
-        expect(calls, mode.startsWith('retry_') || mode == 'stream_cut' ? 2 : 1, reason: result?.reason);
+        expect(calls, mode.startsWith('retry_') || mode.startsWith('stream_cut') ? 2 : 1, reason: result?.reason);
       }
       final share=(await sql.query('qq_shares')).single;
       final declined = mode == 'WAIT' || mode == 'retry_WAIT';
@@ -363,7 +370,7 @@ void main() {
       final decisions = (await sql.query('proactive_history')).map((row) => row['decision']);
       expect(decisions.where(['model_wait','grounding_retry_wait'].contains), hasLength(declined ? 1 : 0));
       if (mode.endsWith('empty')) expect(decisions, contains('reply_empty'));
-      if (mode == 'stream_cut') expect(decisions, contains('reply_incomplete'));
+      if (mode.startsWith('stream_cut')) expect(decisions, contains('reply_incomplete'));
       if (mode == 'sent') expect(result?.message?.content,'「群里聊到珊瑚了，我也有点想看。」');
       expect((await sql.query('messages',where:"role='assistant'")).length,mode=='sent'?1:0);
     });

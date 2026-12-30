@@ -2190,10 +2190,17 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
           reasoning.write(delta.reasoning);
           content.write(delta.content);
           if (delta.content.isNotEmpty) firstContentMs ??= clock.elapsedMilliseconds;
-          if (delta.done || delta.finishReason != null) terminalSignalMs ??= clock.elapsedMilliseconds;
+          // Some intermediaries send an empty finish_reason on ordinary
+          // chunks. EOF after such a chunk cannot authorize a WAIT.
+          final finish = delta.finishReason?.trim() ?? '';
+          if (delta.done || finish.isNotEmpty) {
+            terminalSignalMs ??= clock.elapsedMilliseconds;
+            sawTerminalSignal = true;
+          }
           if (delta.streamEndReason.isNotEmpty) streamEndReason = delta.streamEndReason;
-          if (delta.done || delta.finishReason != null) sawTerminalSignal = true;
-          if (delta.finishReason != null) finishReason = delta.finishReason!;
+          if (finish.isNotEmpty && !FinalReplyFailurePolicy.isIncompleteFinishReason(finishReason)) {
+            finishReason = finish;
+          }
         }
         try {
           await db.setSetting('proactive_request_timing_v1', jsonEncode({
