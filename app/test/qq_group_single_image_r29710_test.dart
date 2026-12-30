@@ -8,8 +8,6 @@ import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_group_judge.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 
 class _Settings extends SecureConfig {
   _Settings() : super.forTesting(const FlutterSecureStorage());
@@ -17,6 +15,23 @@ class _Settings extends SecureConfig {
   @override
   Future<({String apiKey, String endpoint})> readFirstProfile() async =>
       (apiKey: 'fixture-first', endpoint: 'https://first.test/chat');
+}
+
+// Capture the QQ fallback request before the first channel chooses a transport.
+class _Fallback implements DeepSeekClient {
+  final requests = <List<dynamic>>[];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName != #jsonCompletion) {
+      return super.noSuchMethod(invocation);
+    }
+    requests.add(invocation.namedArguments[#messages] as List<dynamic>);
+    return Future<Map<String, dynamic>>.value({
+      'participation': 'direct',
+      'reply_target': 'reply_10',
+    });
+  }
 }
 
 // Capture instructions at the decision boundary, without relying on a live
@@ -83,9 +98,7 @@ void main() {
   ]) {
     test('image decision preserves ${sample.result} with original context', () async {
       final fast = _Decisions(sample.result);
-      final client = DeepSeekClient(jsonClientFactory: () =>
-          MockClient((_) async => throw StateError('unexpected fallback')));
-      addTearDown(client.close);
+      final client = _Fallback();
       final judge = QqGroupJudge(client, _Settings(), decisions: fast);
       final focus = {...reaction, 'trusted_direct_mention': sample.at};
       final result = await judge.decide(
@@ -100,6 +113,7 @@ void main() {
         fixedTarget: sample.at ? 11 : null,
       );
       expect(result, sample.result);
+      expect(client.requests, isEmpty);
       expect(judge.replySeq, sample.at ? 11 : null);
       expect(fast.input['public_core'], '自定义核心');
       expect(fast.input['trusted_direct_mention'], sample.at);
@@ -112,21 +126,7 @@ void main() {
 
   test('fallback shares guidance and keeps names inside the outer message JSON', () async {
     final fast = _Decisions(null);
-    final requests = <List<dynamic>>[];
-    final client = DeepSeekClient(jsonClientFactory: () => MockClient((request) async {
-      requests.add(jsonDecode(request.body)['messages'] as List<dynamic>);
-      return http.Response(jsonEncode({
-        'choices': [
-          {
-            'message': {
-              'content': jsonEncode({'participation': 'direct', 'reply_target': 'reply_10'}),
-            },
-            'finish_reason': 'stop',
-          },
-        ],
-      }), 200, headers: {'content-type': 'application/json'});
-    }));
-    addTearDown(client.close);
+    final client = _Fallback();
     final judge = QqGroupJudge(client, _Settings(), decisions: fast);
     const rows = [
       {
@@ -150,7 +150,7 @@ void main() {
     expect(result, 'direct');
     expect(judge.replySeq, 10);
     _expectPictureGuidance(fast.prompts.single);
-    final messages = requests.single;
+    final messages = client.requests.single;
     _expectPictureGuidance(messages.first['content'] as String);
     final data = messages.last['content'] as String;
     expect(data, contains('本批外层发言：${jsonEncode(rows)}\n'));
