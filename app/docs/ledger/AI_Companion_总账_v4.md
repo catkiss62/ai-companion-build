@@ -4,6 +4,8 @@
 
 ## 当前接班快照
 
+- 2026-12-30 · **主 App 0.42.391+635 已构建，待真机。** `agent/v042107-review-recovery`，打包提交 `33941ea`，schema 67，山谷仍用 +5。[APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/52727547747/artifacts/18233736009)。包含 R29.7.9 QQ 群名片、R29.7.10 群图片接话和 R29.7.11 鱼缸岛异源分享重复扣分修正。系统 #901、文档 #650 与构建 #2353 通过。验收与指纹见文末「主 App +635 三轮合包」。下一步建议按「后续优化轮次建议」从 P1、P2 只读审查开始，未开工。
+
 - 2026-12-30 · **主 App 0.42.391+635 合包准备中，待构建验证。** `agent/v042107-review-recovery` 基线 `19b4309`，schema 67，山谷 +5 不变。用户已确认现在合并 R29.7.9 至 R29.7.11 构建主 App。上一轮系统 #900 和文档 #649 已通过。现有 +634 不含本批功能。详见文末「主 App +635 三轮合包」。
 
 - 2026-12-30 · **R29.7.11 已实现，R29.7.9 至 R29.7.11 合查通过，按用户决定暂不构建。** `agent/v042107-review-recovery`，主 App 0.42.390+634 / schema 67，山谷 +5。代码 `b1c8ded`，完整性校验 `98d766f`，[系统 #900](https://github.com/catkiss62/ai-companion-build/actions/runs/52721077437) 与文档 #648 通过，#2351 跳过 APK。岛侧只合并能匹配到同一次异源分享的重复扣分。现有 +634 不含本批 QQ 群名片、图片接话和岛侧改动。真机待后续主 App 合包。见文末「R29.7.11 鱼缸岛主动分享回放与合查」。后续方案见「后续优化轮次建议」，未开新轮。
@@ -8375,3 +8377,7 @@ P9 汇总后再按证据和影响面排修复轮次。可复现的错误与明�
 ## 主 App +635 三轮合包
 
 - **开始。** 2026-12-30，用户在 R29.7.11 无包交付后确认本次单独构建主 App。核对 `agent/v042107-review-recovery` 的 `19b4309`、文档 #649 与系统 #900。合入 QQ 群名片、图片接话与鱼缸岛异源分享重复扣分修正。本次只同步版本身份、相应校验和总账，不再调整行为或存档。山谷沿用 +5，不启动后续审查。
+- **版本核对。** 在 [33941ea](https://github.com/catkiss62/ai-companion-build/commit/33941eae38858011fe40a03393aeafb032727250) 同步 pubspec、Agent 自查、工作流、总账当前身份与 16 份历史校验的允许版本。独立核对非文档差异仅涉及版本。局部检出 30 个交接用例、27 个隔离构建身份用例与 git diff --check 通过。完整入口检查见[文档 #650](https://github.com/catkiss62/ai-companion-build/actions/runs/52727547759)。
+- **验证与产物。** [系统 #901](https://github.com/catkiss62/ai-companion-build/actions/runs/52727547752) 通过全量 Dart 分析和 744 个 Flutter 测试文件（493 + 251）。[构建 #2353](https://github.com/catkiss62/ai-companion-build/actions/runs/52727547747) 的 Android 原生、语音导出、恢复与隐私、作品归档和恢复、打包与资源核对、既有测试签名及包名版本验证、Actions 产物及草稿上传均成功。android-arm64，包名 `com.aicompanion.localfirst`，0.42.391+635。未变更签名、schema 或山谷。
+- **下载。** [测试包压缩档](https://github.com/catkiss62/ai-companion-build/actions/runs/52727547747/artifacts/18233736009) 为 848120691 字节，ZIP SHA-256 为 `56257f72c5e1c69a58eb3f5d8650d1de2edd6c9f71cffa26941c635c16aa2aa5`。解压安装 `app-release.apk`，APK 本体 SHA-256 为 `19583db357d5c2ec09316f6eaf4526e72e9a83e52bcc72988d52187e30cc2cb5`。
+- **结束，待真机。** 建议从 +634 覆盖安装，核对群昵称与名片不同、改名和清卡、同名成员不串人。观察群友互丢图、点名递图和接话的区别，再积累几天游戏厅分享后岛侧的提名、模型意愿和实际私聊。按上文 R29.7.11 区分未回应、冷却与自主沉默。自动测试和构建结果不能代替真实手机与模型反馈。未启动哲学审查或山谷新轮次。
