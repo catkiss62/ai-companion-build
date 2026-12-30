@@ -30,7 +30,7 @@ void main() {
   late AppDatabase db;
   late DeepSeekClient client;
   late int calls;
-  String? scene;
+  String? closureJudgment;
   String requestBody = '';
 
   setUp(() async {
@@ -40,13 +40,13 @@ void main() {
     await db.setSettingsAtomically({'auto_memory':'1','memory_consolidation_enabled':'0',
         'daily_continuity_enabled':'0','personality_learning_enabled':'0'});
     calls = 0;
-    scene = null;
+    closureJudgment = null;
     requestBody = '';
     client = DeepSeekClient(client: MockClient((request) async {
       calls++;
       requestBody = utf8.decode(request.bodyBytes);
       return http.Response(jsonEncode({'choices': [
-        {'message': {'content': jsonEncode(scene == null ? proposal : {'scene_closure': scene})}, 'finish_reason': 'stop'}
+        {'message': {'content': jsonEncode(closureJudgment == null ? proposal : {'scene_closure': closureJudgment})}, 'finish_reason': 'stop'}
       ]}), 200, headers: {'content-type': 'application/json; charset=utf-8'});
     }));
   });
@@ -89,7 +89,7 @@ void main() {
 
   for (final judgment in ['rest', 'open', 'unclear']) {
     test('R29.7.16 use only the finished scene judgment for this exact pair: $judgment', () async {
-      scene = judgment;
+      closureJudgment = judgment;
       final open = judgment == 'open';
       await turn(1, text: open ? '再练一次台词，晚安。' : '我要睡了，今天先到这里。',
           reply: open ? '「嗯，晚安。」' : '「嗯，做个好梦。」');
