@@ -104,6 +104,9 @@ void main() {
   test(
     'a confirmed island event is recalled and shared once across a restart, independent of ordinary contact quota',
     () async {
+      // Only daytime stories can win nomination. This fixture calls share
+      // directly. The pre-wake rejection is covered in island_share_quality.
+      now = now.copyWith(hour: 12);
       await service.enable(nonce, true);
       final main = await AppDatabase.createForTesting(databaseFactoryFfi);
       addTearDown(main.closeForTesting);
