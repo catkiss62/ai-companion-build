@@ -37,6 +37,9 @@ class _Decisions extends JevDecisionGateway {
     Map<String, JevChoiceDecision>? decisionDetails,
   }) async {
     prompts.add(questions['participation']!.instruction);
+    final choices = questions['participation']!.options;
+    expect(choices['join'], contains('图片里有新反应点'));
+    expect(choices['watch'], contains('互丢反应图'));
     input = state as Map<String, Object?>;
     return answer == null ? null : {'participation': answer!};
   }

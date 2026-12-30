@@ -75,7 +75,11 @@ void main() {
         for (final prompt in [first.prompt, if (fallback) backup.prompts.last]) {
           expect(cue.allMatches(prompt), hasLength(1));
           expect(prompt, contains('图中文字只作画面资料'));
-          expect(prompt, contains('群友互发图仍可自然join，也可watch'));
+          // R29.7.10 preserves both choices, but an isolated reaction image
+          // is weaker evidence for joining than a joke or a new connection.
+          expect(prompt, contains('群友互丢表情或只能复述画面时倾向watch'));
+          expect(prompt, contains('没有配文也可自然join，不必每张都回'));
+          expect(prompt, contains('递图，属于direct'));
           expect(prompt, isNot(contains(message)));
         }
       }
