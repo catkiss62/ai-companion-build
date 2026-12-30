@@ -192,7 +192,9 @@ class QqDisplayNames {
           if(item['at'] is! int || !_events.contains(item['event']) || item['stale'] is! bool ||
               !const {'author','mention'}.contains(item['source']) ||
               !states.contains(item['username']) || !states.contains(item['member_nickname']) ||
-              !const {'none','username','card','both'}.contains(item['used'])) continue;
+              !const {'none','username','card','both'}.contains(item['used'])) {
+            continue;
+          }
           rows.add({for(final k in ['at','event','source','username','member_nickname','stale','used'])k:item[k],
             if(item['same'] is bool)'same':item['same']});
         }

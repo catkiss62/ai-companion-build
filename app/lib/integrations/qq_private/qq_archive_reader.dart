@@ -579,6 +579,7 @@ class QqArchiveReader {
       else {if(groups.length>=40)break;groups.add([row]);}
     }
     final blocks=<String>[];var remaining=7500;
+    final labelledSenders=<String>{};
     for(final group in groups) {
       final ordered=group.reversed.toList(),row=group.first;
       final evidence=<Map<String,Object?>>[],observations=<String>[],materials=<String>[];
@@ -597,6 +598,14 @@ class QqArchiveReader {
       }
       final text=ordered.map((r)=>QqMessageText.project(r['content'] as String)).join('\n');
       final speaker=await _speaker(row,grouped:ordered);
+      // Here the compact speaker field already distinguishes owner, peer and
+      // assistant. Keep the stable key and display name on every turn, but
+      // give the secondary label and its source only on the newest occurrence.
+      speaker.remove('provenance_role');
+      if(row['role']=='user' && !labelledSenders.add(row['sender'] as String)) {
+        speaker.remove('display_name_source');
+        speaker.remove('qq_nickname');
+      }
       final entry=<String,Object?>{'seqs':ordered.map((r)=>r['seq']).toList(),'time':ordered.first['observed_at'],
         ...speaker,
         'speaker':row['role']=='assistant'?'她':row['owner']==1?'已确认本人':'群成员:${bound(row['sender'] as String,32)}',

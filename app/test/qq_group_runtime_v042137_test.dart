@@ -2208,12 +2208,16 @@ void main(){
     final reader=QqArchiveReader(await db.database);
     final focus=(await reader.participationFocus([row])).single;
     final recent=await reader.participationContext(cid(),through:row['seq'] as int,stamp:[]);
-    for(final item in [focus,jsonDecode(recent.split('\n').last) as Map,jsonDecode(await reader.render(row)) as Map]) {
+    final full=jsonDecode(await reader.render(row)) as Map;
+    final summary=jsonDecode(recent.split('\n').last) as Map;
+    expect(focus['provenance_role'],'GROUP_MEMBER_HISTORY');
+    expect(full['provenance_role'],'GROUP_MEMBER_HISTORY');
+    for(final item in [focus,summary,full]) {
       expect(item['display_name'],'合成群卡甲');
       expect(item['qq_nickname'],'合成账号甲');
       expect(item['display_name_source'],'member_nickname');
       expect(item['speaker_key'],focus['speaker_key']);
-      expect(item['provenance_role'],'GROUP_MEMBER_HISTORY');
+      expect(item['speaker'],'群成员:peer');
     }
     await runtime.process(cid());
     for(final stream in [false,true]) {
