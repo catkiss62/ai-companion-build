@@ -4,10 +4,17 @@ import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'package:ai_companion_localfirst/core/ai/jev_decision_gateway.dart';
 import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
+import 'package:ai_companion_localfirst/core/ai/qq_vision_observation.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/qq/qq_message_material.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_archive_reader.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_display_names.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_group_judge.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_store.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _Settings extends SecureConfig {
   _Settings() : super.forTesting(const FlutterSecureStorage());
@@ -19,6 +26,8 @@ class _Settings extends SecureConfig {
 
 // Capture the QQ fallback request before the first channel chooses a transport.
 class _Fallback implements DeepSeekClient {
+  _Fallback({this.target = 'reply_10'});
+  final String target;
   final requests = <List<dynamic>>[];
 
   @override
@@ -29,7 +38,7 @@ class _Fallback implements DeepSeekClient {
     requests.add(invocation.namedArguments[#messages] as List<dynamic>);
     return Future<Map<String, dynamic>>.value({
       'participation': 'direct',
-      'reply_target': 'reply_10',
+      'reply_target': target,
     });
   }
 }
@@ -37,9 +46,10 @@ class _Fallback implements DeepSeekClient {
 // Capture instructions at the decision boundary, without relying on a live
 // model to choose the same conversational response on every test run.
 class _Decisions extends JevDecisionGateway {
-  _Decisions(this.answer);
+  _Decisions(this.answer, {this.target});
 
-  final String? answer;
+  final String? answer, target;
+  Iterable<String> targets = const [];
   final prompts = <String>[];
   late Map<String, Object?> input;
 
@@ -56,7 +66,8 @@ class _Decisions extends JevDecisionGateway {
     expect(choices['join'], contains('图片里有新反应点'));
     expect(choices['watch'], contains('互丢反应图'));
     input = state as Map<String, Object?>;
-    return answer == null ? null : {'participation': answer!};
+    targets = questions['reply_target']?.options.keys ?? const [];
+    return answer == null ? null : {'participation': answer!, if (target != null) 'reply_target': target!};
   }
 }
 
@@ -156,5 +167,120 @@ void main() {
     expect(data, contains('本批外层发言：${jsonEncode(rows)}\n'));
     expect(data, isNot(contains('\n可信平台直接@：true')));
     expect(data, contains('可信平台直接@：false'));
+  });
+
+  group('R29.7.17 archive to participation', () {
+    sqfliteFfiInit();
+    late AppDatabase db;
+    late QqStore store;
+    const scope = 'synthetic-29717', groupId = 'room', start = 1700000000000;
+    final cid = QqStore.conversationId(scope, 'group', groupId);
+    setUp(() async {
+      db = await AppDatabase.createForTesting(databaseFactoryFfi);
+      store = QqStore(db);
+    });
+    tearDown(() => db.closeForTesting());
+
+    Future<int> add(String sender, int time, {String text = '', bool image = false}) async =>
+        (await store.append(
+          fence: await store.capture(conversationId: cid), scope: scope,
+          kind: 'group', target: groupId, platformId: 'event-$time',
+          sender: sender, text: text, observedAt: time, receivedAt: time,
+          images: image ? 1 : 0,
+          contextMeta: QqMessageMaterial(imageOrigins: image ? const ['outer'] : const []).encode(),
+        ))!;
+
+    test('distinct cards and nicknames keep the first of nine available on all three routes', () async {
+      final sql = await db.database;
+      const opening = '小鲸鱼，刚才你说的那个笑话我听懂了！';
+      final seqs = <int>[];
+      for (var i = 1; i <= 9; i++) {
+        final sender = '$i'.padLeft(32, 'x');
+        final text = i == 1 ? opening : '这是其他群友的一句普通插话。';
+        seqs.add(await add(sender, start + i, text: text));
+        await QqDisplayNames.observe(sql, scope, group: groupId, sender: sender,
+          outerText: text, observedAt: start + i, event: {
+            '_trusted_event_type': 'GROUP_MESSAGE_CREATE',
+            'author': {'member_openid': sender, 'username': '昵称$i', 'member_nickname': '群卡$i'},
+          });
+      }
+      final reader = QqArchiveReader(sql);
+      final recent = await reader.participationContext(cid, through: seqs.last, stamp: []);
+      final focus = await reader.participationFocus(await sql.query('qq_archive', orderBy: 'seq'));
+      expect(recent, contains('昵称1'));
+      expect(focus.map((m) => m['seq']), seqs);
+      expect(focus.map((m) => m['speaker_key']).toSet(), hasLength(9));
+      expect(focus.first['outer_comment'], opening);
+      expect(focus.first['display_name'], '群卡1');
+      expect(jsonEncode(focus).length, lessThanOrEqualTo(3000));
+      final choice = 'reply_${seqs.first}';
+      for (final fast in [_Decisions('continuing', target: choice), _Decisions(null), _Decisions('join')]) {
+        final client = _Fallback(target: choice);
+        final judge = QqGroupJudge(client, _Settings(), decisions: fast);
+        await judge.decide(model: DeepSeekModelProfile.flash, card: '', messages: recent,
+          mentioned: false, current: () async => true, newMessageSeqs: seqs,
+          newMessages: focus, mixedSenders: true);
+        expect(fast.targets, containsAll(['unclear', for (final seq in seqs) 'reply_$seq']));
+        if (fast.answer == 'join') {
+          expect(await judge.reviewTarget(model: DeepSeekModelProfile.flash, focus: focus,
+            recent: recent, current: () async => true), seqs.first);
+        } else {
+          expect(judge.replySeq, seqs.first);
+        }
+        expect(client.requests, hasLength(fast.target == null ? 1 : 0));
+        for (final request in client.requests) {
+          expect(request.first['content'], contains(choice));
+          expect(request.last['content'], contains(opening));
+        }
+      }
+    });
+
+    for (final sample in [
+      (gap: 1000, sender: 'a', groups: 1),
+      (gap: 12000, sender: 'a', groups: 1),
+      (gap: 12001, sender: 'a', groups: 2),
+      (gap: 1000, sender: 'b', groups: 2),
+    ]) {
+      test('third stored image reaches the judge with its own source $sample', () async {
+        final sql = await db.database;
+        final seqs = <int>[];
+        const scenes = ['普通反应甲', '普通反应乙', '小鲸鱼笑话里的反转'];
+        for (var i = 0; i < scenes.length; i++) {
+          final time = start + (i == 0 ? 0 : 1000) + (i == 2 ? sample.gap : 0);
+          final seq = await add(i == 2 ? sample.sender : 'a', time, image: true);
+          seqs.add(seq);
+          final image = (await store.images(seq)).single;
+          await store.observation(await store.capture(), image['id'] as String, 'viewed',
+            QqVisionObservationData.encode({'summary': scenes[i], 'key_text': '图中资料$i'}), 'hash$i');
+        }
+        final reader = QqArchiveReader(sql), stamp = <Map<String, Object?>>[];
+        final recent = await reader.participationContext(cid, through: seqs.last, stamp: stamp);
+        final groups = recent.split('\n').skip(1).map((line) => jsonDecode(line) as Map);
+        expect(groups, hasLength(sample.groups));
+        final views = groups.expand((g) => (g['images_unverified_contents'] as List).cast<Map>()).toList();
+        expect(views.map((view) => view['seq']), seqs);
+        for (var i = 0; i < views.length; i++) {
+          expect(views[i]['observation'], contains(scenes[i]));
+        }
+        final focus = await reader.participationFocus(await sql.query('qq_archive', orderBy: 'seq'));
+        for (final answer in ['watch', null]) {
+          final fast = _Decisions(answer), client = _Fallback();
+          final judge = QqGroupJudge(client, _Settings(), decisions: fast);
+          final result = await judge.decide(model: DeepSeekModelProfile.flash, card: '',
+            messages: recent, mentioned: false, current: () async => true,
+            newMessageSeqs: seqs, newMessages: focus, mixedSenders: sample.sender == 'b');
+          expect(fast.input['recent_messages'], contains(scenes.last));
+          if (answer == null) {
+            expect(client.requests.single.last['content'], contains(scenes.last));
+          } else {
+            expect(result, 'watch');
+            expect(client.requests, isEmpty);
+          }
+        }
+        expect(await reader.matches(stamp), isTrue);
+        await sql.delete('qq_images', where: 'archive_seq=?', whereArgs: [seqs.last]);
+        expect(await reader.matches(stamp), isFalse);
+      });
+    }
   });
 }

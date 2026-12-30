@@ -7,6 +7,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:qq_private_bridge/qq_private_bridge.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/core/database/qq_share_contract.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ai_companion_localfirst/core/ai/qwen_vision_client.dart';
@@ -45,9 +47,9 @@ void main(){
     await options.save(db:db);await db.setSetting('qq_master_enabled_v2','1');
   });
   tearDown(()async=>db.closeForTesting());
-  Future<String> note({String text='群友约周六看珊瑚',String share='群里刚刚提起周六去看珊瑚'}) async {
-    final fence=await store.capture();final scope=QqRuntime.scope(config);final cid=QqStore.conversationId(scope,'group','group');
-    await store.append(fence:fence,scope:scope,kind:'group',target:'group',platformId:'source',sender:'peer',text:text,
+  Future<String> note({String group='group',String text='群友约周六看珊瑚',String share='群里刚刚提起周六去看珊瑚'}) async {
+    final fence=await store.capture();final scope=QqRuntime.scope(config);final cid=QqStore.conversationId(scope,'group',group);
+    await store.append(fence:fence,scope:scope,kind:'group',target:group,platformId:'source',sender:'peer',text:text,
       observedAt:now.subtract(const Duration(minutes:2)).millisecondsSinceEpoch,receivedAt:now.millisecondsSinceEpoch);
     final sql=await db.database;final rows=await sql.query('qq_archive',where:'conversation_id=?',whereArgs:[cid]);
     final stamps=<Map<String,Object?>>[];final reader=QqArchiveReader(sql);
@@ -85,6 +87,50 @@ void main(){
       platformId:'owner-active',sender:'owner',owner:true,text:'最近在QQ聊天',observedAt:now.millisecondsSinceEpoch,receivedAt:now.millisecondsSinceEpoch);
     final shares=QqShareStore(db);expect(await shares.candidates(now),isEmpty);
     expect((await shares.candidates(now,destination:'qq')).length,1);
+  });
+  test('QQ pre-send failure backs off briefly, never transfers this note or masks the other group for six hours',()async{
+    now=DateTime(2026,12,31,12);
+    options=QqOptions(namespace:config.namespace,groups:const {'group','other'},ownerShare:true);
+    await options.save(db:db);
+    final id=await note(),sql=await db.database,shares=QqShareStore(db);
+    await store.append(fence:await store.capture(),scope:QqRuntime.scope(config),kind:'private',target:'owner',
+      platformId:'qq-active',sender:'owner',owner:true,text:'在QQ',observedAt:now.millisecondsSinceEpoch,receivedAt:now.millisecondsSinceEpoch);
+    var attempts=0;
+    final api=QqApi(appId:'12345',secret:'fixture-only');
+    final runtime=QqRuntime(store:store,api:api,secure:SecureConfig.forTesting(const FlutterSecureStorage()),
+      config:config,allowed:()async=>true,status:(_){},now:()=>now,configReader:()async=>config,
+      optionsReader:()async=>options,clientFactory:(_){attempts++;throw StateError('fixture before generation');});
+    try {
+      await runtime.shareToOwner();
+    } finally {await runtime.stop();api.close();}
+    expect(attempts,1);
+    final row=(await sql.query('qq_shares')).single;
+    expect(row['id'],id);expect(row['state'],'generation_failed');
+    final other=await note(group:'other',text:'另一个群约赏花',share:'有人提到赏花');
+    expect(await shares.candidates(now.add(const Duration(seconds:59)),destination:'qq'),isEmpty);
+    expect((await shares.candidates(now.add(const Duration(minutes:1)),destination:'qq')).single['id'],other);
+    final later=now.add(const Duration(hours:1));
+    expect((await shares.candidates(later)).single['id'],other);
+    for(final state in ['sending','sent','send_uncertain','sent_archive_failed','failed','permission_error']) {
+      await sql.update('qq_shares',{'state':state},where:'id=?',whereArgs:[id]);
+      expect(await shares.claim(other,'app',later),isNull,reason:state);
+      expect((await shares.candidates(now.add(const Duration(hours:6)))).single['id'],other,reason:state);
+    }
+    await sql.update('qq_shares',{'state':'generation_failed'},where:'id=?',whereArgs:[id]);
+    expect(await shares.claim(other,'app',later),isNotNull);
+  });
+  test('only the matching unsent QQ claim can decline or report a generation failure',()async{
+    final id=await note(),sql=await db.database,shares=QqShareStore(db);
+    await store.append(fence:await store.capture(),scope:QqRuntime.scope(config),kind:'private',target:'owner',
+      platformId:'qq-owner',sender:'owner',owner:true,text:'在QQ',observedAt:now.millisecondsSinceEpoch,receivedAt:now.millisecondsSinceEpoch);
+    final offer=(await shares.claim(id,'qq',now))!;
+    await sql.update('qq_shares',{'updated_at':offer.claimedAt+1},where:'id=?',whereArgs:[id]);
+    expect(await offer.settleUnsentQq(sql,reason:QqUnsentReason.declined,now:now),false);
+    await sql.update('qq_shares',{'updated_at':offer.claimedAt,'state':'sending'},where:'id=?',whereArgs:[id]);
+    expect(await offer.settleUnsentQq(sql,reason:QqUnsentReason.generationFailed,now:now),false);
+    await sql.update('qq_shares',{'state':'claimed'},where:'id=?',whereArgs:[id]);
+    expect(await offer.settleUnsentQq(sql,reason:QqUnsentReason.declined,now:now),true);
+    expect((await sql.query('qq_shares')).single['state'],'skipped');
   });
   test('known uncertain outbound sharing never becomes another entrance candidate',()async{
     final id=await note();final shares=QqShareStore(db);final offer=(await shares.claim(id,'app',now))!;

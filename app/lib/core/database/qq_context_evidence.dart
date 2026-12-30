@@ -46,7 +46,7 @@ class QqContextEvidence {
 
   static final _external = RegExp(
     r'(?:群友|群里|群内|私聊|网友|别人|群成员)(?:在群里)?'
-    r'(?:[^\s，。！？；,;“”「」‘’"：:\n]{1,24}?\s*)?'
+    r'(?:[^\s，。！？；,;“”「」‘’"：:\n\uFFFC]{1,24}?\s*)?'
     r'(?:发来|说[：:了过]?|转发|发的|提到|[：:])|(?:群聊|群记录|聊天记录)[：:]');
   static final _own = RegExp(
     r'^(?:但(?:是)?|而|不过|其实|至于|更正[一下]*[：:]?)?\s*'
@@ -55,16 +55,21 @@ class QqContextEvidence {
     r'^(?:(?:而|至于)\s*我(?!们)|(?:但(?:是)?|不过)\s*我(?:自己|本人|这边|的话|倒是)|'
     r'我(?:自己|本人|这边)?\s*[：:]|我(?:本人|这边|自己则|自己倒是))');
   static final _breaks = RegExp(r'[，。；,;\n！？!?]');
+  // A closed, attributed quotation ends a turn even when the punctuation
+  // was inside it. A quoted title in an unquoted transcript does not.
+  static final _closedReport = RegExp('(?:${_external.pattern})\\s*\uFFFC');
   static String personalText(String raw) {
     if (!_external.hasMatch(raw) && !archiveRequest(raw)) return raw;
     // Keep the original chat intact. Only independent owner clauses are
     // usable by growth, pending-task and personality evidence checks.
+    if (raw.contains('\uFFFC')) return ''; // Never trust an input placeholder.
     final plain=raw.replaceAll(RegExp(r'“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"|『[^』]*』' r"|'[^']*'"), '\uFFFC');
     if(RegExp(r'[“”「」‘’"『』]' r"|'").hasMatch(plain)) return '';
     final own = <String>[];
     var reporting = false;
     var awaitingQuote = false;
-    for (final part in plain.split(_breaks)) {
+    final turns = plain.replaceAllMapped(_closedReport, (match) => '${match[0]}\n');
+    for (final part in turns.split(_breaks)) {
       final clause = part.trim();
       if (clause.isEmpty) continue;
       final speaker = _external.firstMatch(clause);

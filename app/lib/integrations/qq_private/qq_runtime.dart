@@ -54,6 +54,7 @@ import 'qq_reply_delivery.dart';
 import 'qq_reply_parts.dart';
 import 'qq_stickers.dart';
 import 'qq_store.dart';
+import '../../core/database/qq_share_contract.dart';
 import 'qq_share_store.dart';
 import 'qq_vision.dart';
 import 'qq_vision_review.dart';
@@ -988,6 +989,9 @@ class QqRuntime {
         secondEffort:ReasoningEffort.fromApiName(await store.db.getSetting('reasoning_effort')),
         messages:[{'role':'system','content':prompt},{'role':'user','content':data}],usageLane:b.group?'qq_group_reply':'qq_private_reply'));
       if (mixed && !await targetStillCurrent()) return;
+      // Only a standalone writer decision counts, not a voice transcript
+      // or the text left after stripping a media/action tag.
+      final explicitWait = raw.trim() == 'WAIT' && reusedDraft == null && recovered == null;
       final collectCaption=QqCollectCandidate.caption(raw) ??
           (plan.requested ? collection?.acceptedCaption(raw) : null);
       raw=QqCollectCandidate.visible(raw);
@@ -1131,8 +1135,15 @@ class QqRuntime {
       var text=[...parts,if(voiceChoice!=null)voiceChoice.text].join('\n');
       if(text=='WAIT') {
         if(!await targetStillCurrent())return;
-        if(songFact.isNotEmpty || mentioned)throw const QqOperationFailure('direct_reply_empty');
-        await store.mark(b,continuedPrior?'interrupted':'watching');return;
+        final continuing = continuedPrior || deferredContinuation != null || b.inheritedStamp.isNotEmpty;
+        if (songFact.isNotEmpty || mentioned && (!explicitWait || continuing)) {
+          throw const QqOperationFailure('direct_reply_empty');
+        }
+        await store.mark(b,continuedPrior?'interrupted':'watching');
+        if (b.group && !continuedPrior) {
+          if (wakingGroup) {_nightResult('night_declined');} else {status('watching');}
+        }
+        return;
       }
       if(text.isEmpty && selected==null && !hasDrawing && echoChoice==null) throw StateError('reply_invalid');
       QqReplyDelivery.validate(text,parts);
@@ -1190,6 +1201,8 @@ class QqRuntime {
         }
       }
       await tasks.saveDraft(b,{'raw':hasDrawing && drawing==null && illustration==null?parts.join(QqReplyParts.separator):raw,
+        // Ordinary joins and night replies may skip tasks.addressed().
+        if(b.group && b.rows.length>1)QqReplyTasks.targetKey:replyRow['seq'],
         if(groupImageRequired && drawing==null && illustration==null)'image_status_only':true,
         'sticker_key':selected?.record.usageKey??'','echo_key':echoChoice!=null?echo!.usageKey:'',
         'sketch_svg':drawing?.svg??'','sketch_description':drawing?.description??''});
@@ -1522,15 +1535,17 @@ class QqRuntime {
     final fence=await store.capture();
     final offer=await shares.claim(candidates.first['id'] as String,'qq',now(),fence:fence);if(offer==null) return;
     final material=<String,Object?>{};
-    var remoteSent=false;
+    var dispatching=false,remoteSent=false;
+    var unsent=QqUnsentReason.interrupted;
+    DeepSeekClient? active;
     Future<bool> current() async {
       if(!await _enabled() || await resting() || !await offer.matches(await store.db.database)) return false;
       final fresh=await configReader();
       if(!_sameDevice(fresh) || fresh.owner!=c.owner || fresh.replyChannel!=c.replyChannel || !(await optionsReader()).ownerShare) return false;
       return material.isEmpty || await QqReadOnlyContext.readMain((ctx)=>ctx.matchesStamp(material));
     }
-    final client=clientFactory(() async=>!await current());_clients.add(client);
     try {
+      final client=clientFactory(() async=>!await current());active=client;_clients.add(client);
       final prompt=await QqReadOnlyContext.readMain((ctx)=>ctx.build(offer.content,stamp:material,qqScope:scope(c),media:true));
       if(!await current()) return;
       final generator=QqReplyGenerator(client:client,secure:secure,current:current,diagnosticDb:store.db,onStatus:status);
@@ -1540,14 +1555,14 @@ class QqRuntime {
         messages:[{'role':'system','content':'$prompt\n这是向已绑定本人主动分享的一次机会，没有新的用户发言。只发一小段自然的话，或者输出WAIT。不必汇报，不声称用户刚说了话。不发送工具或媒体标签。${QqMessageMaterial.policy}\n${UserAddressPolicy.dialogue}'},
           {'role':'user','content':offer.prompt}],usageLane:'qq_owner_group_share');
       final text=QqReplyParts.cleanFaces(StickerReplyChoice.visible(raw));
-      if(text=='WAIT' || text.isEmpty) {
-        await store.write(fence,(txn) async {await txn.update('qq_shares',{'state':'skipped'},where:'id=?',whereArgs:[offer.id]);});return;
-      }
-      if(text.runes.length>1800 || !await current()) throw StateError('share_invalid');
+      if(!await current()) return;
+      if(raw.trim()=='WAIT') {unsent=QqUnsentReason.declined;return;}
+      if(text=='WAIT' || text.isEmpty || text.runes.length>1800) throw StateError('share_invalid');
       await store.write(fence,(txn) async {
         if(!await offer.matches(txn)) throw const BrainWorkInvalidated();
         await txn.update('qq_shares',{'state':'sending','updated_at':now().millisecondsSinceEpoch},where:'id=?',whereArgs:[offer.id]);
       });
+      dispatching=true;
       // Genuine active C2C send. Never borrow a group/expired private msg_id.
       // Explicit permission failures and unknown sends are not retried elsewhere.
       await api.sendMessage(group:false,target:c.owner,messageId:'',sequence:1,text:text,current:current);
@@ -1570,10 +1585,24 @@ class QqRuntime {
       }
       status('share_sent');
     } catch(error) {
-      final state=remoteSent?'sent_archive_failed':error is QqApiException && error.uncertain?'send_uncertain':'failed';
-      try {await store.write(fence,(txn) async {await txn.update('qq_shares',{'state':state,'updated_at':now().millisecondsSinceEpoch},where:'id=?',whereArgs:[offer.id]);});} catch(_) {}
+      if(!dispatching) {
+        if(error is! BrainWorkInvalidated) {unsent=QqUnsentReason.generationFailed;status('share_failed');}
+        return;
+      }
+      final state=remoteSent?'sent_archive_failed':error is QqApiException && !error.uncertain?'failed':'send_uncertain';
+      try {await store.write(fence,(txn) async {
+        await txn.update('qq_shares',{'state':state,'updated_at':now().millisecondsSinceEpoch},
+          where:"id=? AND destination='qq' AND state IN ('sending','sent_archive_pending')",whereArgs:[offer.id]);
+      });} catch(_) {}
       status(state=='send_uncertain' || state=='sent_archive_failed'?state:'share_failed');
-    } finally {client.close();_clients.remove(client);}
+    } finally {
+      if(!dispatching) {
+        try {
+          await store.write(fence,(txn)=>offer.settleUnsentQq(txn,reason:unsent,now:now()));
+        } catch(_) { /* Recovery retains ownership if local work was interrupted. */ }
+      }
+      active?.close();_clients.remove(active);
+    }
   }
   Future<void> stop() async {
     _songMenus.clear();

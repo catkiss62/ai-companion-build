@@ -582,19 +582,31 @@ class QqArchiveReader {
     final labelledSenders=<String>{};
     for(final group in groups) {
       final ordered=group.reversed.toList(),row=group.first;
-      final evidence=<Map<String,Object?>>[],observations=<String>[],materials=<String>[];
+      final evidence=<Map<String,Object?>>[],materials=<String>[];
       var partial=false,legacy=false;final spokenLanguages=<String>{};
       for(final item in ordered) {
         final language=await _spokenLanguage(item);if(language.isNotEmpty)spokenLanguages.add(language);
         final material=QqMessageMaterial.fromRow(item);legacy=legacy || material.kind=='legacy';partial=partial || material.partial;
         if(materials.length<2 && material.parts.isNotEmpty)materials.add(QqMessageMaterial.bound(material.parts.map((p)=>QqMessageText.project(p['text'] as String)).join('\n'),120));
-        final images=observations.length>=2?<Map<String,Object?>>[]:await sql.query('qq_images',
-          where:'archive_seq=?',whereArgs:[item['seq']],orderBy:'ordinal',limit:2-observations.length);
         evidence.add({'table':'qq_archive','id':item['id'],'version':item['version']});
-        for(final image in images) {
-          observations.add(image['state']=='viewed'?QqVisionObservationData.participation(image['description'] as String):image['state']=='failed'?QqFailure.visionMessage(image['description'] as String):'[未查看]');
-          evidence.add({'table':'qq_images','id':image['id'],'version':image['version']});
-        }
+      }
+      // Match the four observation slots in QqVisionReview.selectBatch.
+      // Read only stored observations. Prefer actual views over placeholders,
+      // then restore message and attachment order with unambiguous sources.
+      const slots=4;
+      final seqs=ordered.map((r)=>r['seq']).toList();
+      final images=await sql.query('qq_images',
+        where:'archive_seq IN (${List.filled(seqs.length,'?').join(',')})',whereArgs:seqs,
+        orderBy:"(state='viewed') DESC, archive_seq DESC, ordinal DESC",limit:slots+1);
+      final selected=images.take(slots).toList()..sort((a,b) {
+        final seq=(a['archive_seq'] as int).compareTo(b['archive_seq'] as int);
+        return seq!=0 ? seq : (a['ordinal'] as int).compareTo(b['ordinal'] as int);
+      });
+      final observations=<Map<String,Object?>>[];
+      for(final image in selected) {
+        observations.add({'seq':image['archive_seq'],'number':(image['ordinal'] as int)+1,
+          'observation':image['state']=='viewed'?QqVisionObservationData.participation(image['description'] as String):image['state']=='failed'?QqFailure.visionMessage(image['description'] as String):'[未查看]'});
+        evidence.add({'table':'qq_images','id':image['id'],'version':image['version']});
       }
       final text=ordered.map((r)=>QqMessageText.project(r['content'] as String)).join('\n');
       final speaker=await _speaker(row,grouped:ordered);
@@ -606,7 +618,7 @@ class QqArchiveReader {
         speaker.remove('display_name_source');
         speaker.remove('qq_nickname');
       }
-      final entry=<String,Object?>{'seqs':ordered.map((r)=>r['seq']).toList(),'time':ordered.first['observed_at'],
+      final entry=<String,Object?>{'seqs':seqs,'time':ordered.first['observed_at'],
         ...speaker,
         'speaker':row['role']=='assistant'?'她':row['owner']==1?'已确认本人':'群成员:${bound(row['sender'] as String,32)}',
         if(spokenLanguages.isNotEmpty)'outgoing_voice_languages':spokenLanguages.toList(),
@@ -614,10 +626,27 @@ class QqArchiveReader {
         'text_scope':row['role']=='assistant'?'assistant_history':legacy?'legacy_origin_unverified':'outer_sender_comment',
         if(group.any((r)=>(r['seq'] as int)>through))'already_sent_after_pending_input':true,
         if(materials.isNotEmpty)'unverified_material':materials,
-        if(partial || text.length>400)'partial':true,
+        if(partial || text.length>400 || images.length>slots)'partial':true,
+        if(images.length>slots)'partial_images':'部分图片省略，可按原消息序号查阅存档',
         if(observations.isNotEmpty)'images_unverified_contents':observations};
       var block=jsonEncode(entry);
       if(block.length+1>remaining && entry.remove('mentioned_members')!=null) block=jsonEncode(entry);
+      if(block.length+1>remaining && observations.isNotEmpty) {
+        // Escaped legacy descriptions can exceed the remaining window even
+        // when the stored strings are short. Keep sources and shorter views
+        // instead of losing the whole group or slicing a JSON observation.
+        final longest=[for(var i=0;i<selected.length;i++)
+          if(selected[i]['state']=='viewed') observations[i]]
+          ..sort((a,b)=>jsonEncode(b['observation']).length.compareTo(jsonEncode(a['observation']).length));
+        for(final view in longest) {
+          if(jsonEncode(view['observation']).length<=64) break;
+          view['observation']='[已识别，内容可按原消息序号查阅存档]';
+          entry['partial']=true;
+          entry['partial_images']='部分观察省略';
+          block=jsonEncode(entry);
+          if(block.length+1<=remaining) break;
+        }
+      }
       if(block.length+1>remaining || stamp.length+evidence.length>280)break;
       blocks.add(block);remaining-=block.length+1;stamp.addAll(evidence);
     }
@@ -626,7 +655,7 @@ class QqArchiveReader {
   }
   Future<List<Map<String,Object?>>> participationFocus(List<Map<String,Object?>> rows,
       {List<Map<String,Object?>>? stamp,int resetAt=0,int? prioritySeq}) async {
-    final result=<Map<String,Object?>>[];var remaining=3000;
+    final result=<Map<String,Object?>>[];
     // Reserve the addressed input before spending the bounded excerpt on
     // newer bystanders. Restore archive order for the participation judge.
     final ordered = prioritySeq == null ? rows.reversed : [
@@ -650,13 +679,55 @@ class QqArchiveReader {
         'trusted_direct_mention':row['mentioned']==1,
         if(row['mentioned']==1)'addressing':'@小鲸鱼（可信平台直接提及）',
         'has_image':material.imageOrigins.isNotEmpty};
-      var size=jsonEncode(item).length;
-      if(size>remaining && item.remove('mentioned_members')!=null) size=jsonEncode(item).length;
-      if(size>remaining)break;
-      result.add(item);remaining-=size;
+      result.add(item);
     }
+    _fitFocus(result,prioritySeq);
     if (prioritySeq == null) return result.reversed.toList();
     return result..sort((a,b)=>(a['seq'] as int).compareTo(b['seq'] as int));
+  }
+
+  // The same list supplies the fast judge, fallback and target review. Reserve
+  // a join to the recent transcript for every input (at most 40 per claim)
+  // before spending space on labels, addresses and longer excerpts.
+  static void _fitFocus(List<Map<String,Object?>> items,int? prioritySeq) {
+    const limit=3000;
+    if(jsonEncode(items).length<=limit) return;
+    final keys=[for(final item in items)
+      <String,Object?>{'seq':item['seq'],'speaker_key':item['speaker_key']}];
+    var spare=limit-jsonEncode(keys).length;
+    for(var i=0;i<items.length;i++) {
+      final item=items[i], key=keys[i];
+      final minimum=jsonEncode(key).length;
+      // A verified target goes first. Share the rest so newer bystanders
+      // cannot crowd an earlier speaker's entire comment out of the batch.
+      final room=minimum+(item['seq']==prioritySeq ? spare : spare~/(items.length-i));
+      for(final field in ['mentioned_members','qq_nickname','display_name_source',
+          'display_name','speaker','received_at','observed_at','provenance_role']) {
+        if(jsonEncode(item).length<=room) break;
+        item.remove(field);
+      }
+      if(jsonEncode(item).length>room) {
+        final quote=item['quoted_assistant'];
+        final compact=<String,Object?>{...key,
+          if(item['trusted_direct_mention']==true)'trusted_direct_mention':true,
+          if(quote is Map)
+            'quoted_assistant':{'seq':quote['seq'],'platform_confirmed':true},
+          if(item['has_image']==true)'has_image':true};
+        final text=item['outer_comment'] as String;
+        if(text.isNotEmpty) {
+          compact['outer_comment']='';
+          var length=room-jsonEncode(compact).length;
+          while(length>0) {
+            compact['outer_comment']=text.length<=length ? text : '${QqMessageMaterial.bound(text,length-1)}…';
+            if(jsonEncode(compact).length<=room) break;
+            length~/=2;
+          }
+          if(length<=0) compact.remove('outer_comment');
+        }
+        items[i]=jsonEncode(compact).length<=room ? compact : key;
+      }
+      spare-=jsonEncode(items[i]).length-minimum;
+    }
   }
   Future<bool> noteCurrent(Map<String,Object?> note,{int resetAt=0,int? until,int? through}) async {
     if(note['valid']!=1) return false;

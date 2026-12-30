@@ -725,7 +725,7 @@ ${jsonEncode({for (final k in ['id', 'title', 'direct', 'previous', 'notes', 'us
 只是继续讨论同一条视频且尚无新笔记时，可返回 video_continuation:{video_id,user_quote,previous_quote}，双引文要分别摘当轮用户和上条中属于同一视频的具体信息。
 画面纠正只写进 video_note；普通 memories 只保留用户在本轮另外陈述的个人事实，其 user_evidence_quote 逐字摘与画面纠正独立的完整原话。'''}
 
-【刚发生的对话】
+【刚发生的对话】${personalText != user.content ? '\n请结合整条发言辨认说话人。引文里的“我”属于原发言人，即使没有换行，也留意引文结束后用户是否亲自表态或更正。只摘录足以独立说明本人意思的连续完整分句，保留主语和限定，不拼接。归属不清就留空。' : ''}
 用户（${user.historicalFormLabel}）：${user.promptContent}
 AI（${assistant.historicalFormLabel}）：${assistant.content}
 '''.trim(),
@@ -1038,26 +1038,27 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
     // A single piece of evidence classified as a content preference must
     // not also teach a new interaction style. Distinct quotes stay eligible.
     final memories = extractionResult['memories'];
-    final contentQuotes = <String>{
-      if (memories is List)
-        for (final item in memories.whereType<Map>())
-          if (item['preference_target'] == 'content' &&
-              (item['kind'] == 'preference' || item['kind'] == 'user_profile') &&
-              item['user_evidence_quote'] is String &&
-              _personalQuote(personalText, (item['user_evidence_quote'] as String).trim()))
-            (item['user_evidence_quote'] as String).trim(),
-    };
+    final contentQuotes = <String>{};
+    if (memories is List) {
+      for (final item in memories.whereType<Map>()) {
+        if (item['preference_target'] != 'content' ||
+            (item['kind'] != 'preference' && item['kind'] != 'user_profile')) continue;
+        final quote = _projectedQuote(user.content, personalText, item['user_evidence_quote']);
+        if (_personalQuote(personalText, quote)) contentQuotes.add(quote);
+      }
+    }
     final signals = rawSignals.take(3).toList(growable: false);
     for (var signalIndex = 0; signalIndex < signals.length; signalIndex += 1) {
-      final raw = signals[signalIndex];
-      final quote = raw is Map ? raw['evidence_quote'] : null;
-      if (quote is! String || !user.content.contains(quote.trim()) ||
-          !_personalQuote(personalText, quote.trim())) {
+      final signal = signals[signalIndex];
+      final quote = _projectedQuote(user.content, personalText,
+          signal is Map ? signal['evidence_quote'] : null);
+      if (signal is! Map || !user.content.contains(quote) || !_personalQuote(personalText, quote)) {
         rejected++;
         const reason = PersonalityLearningRejectionReason.invalidQuote;
         rejectionReasons[reason] = (rejectionReasons[reason] ?? 0) + 1;
         continue;
       }
+      final raw = {...signal, 'evidence_quote': quote};
       var parsed = PersonalityLearningProposal.parseDetailed(
         raw: raw,
         userText: personalText,
@@ -1073,7 +1074,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       // A shorter excerpt (or an existing target without a new scope)
       // still describes the same object. Leave separate feedback intact.
       if (scope == PersonalityLearningScope.userPreference && contentQuotes.isNotEmpty &&
-          quote.trim().allMatches(personalText).every((part) => contentQuotes.any((source) =>
+          quote.allMatches(personalText).every((part) => contentQuotes.any((source) =>
               source.allMatches(personalText).any((span) =>
                   span.start <= part.start && part.end <= span.end)))) continue;
       final target = proposed?.targetCandidateId == null ? null : existingById[proposed!.targetCandidateId];
@@ -1787,6 +1788,17 @@ AI 主动消息：${entry.message.content}
         (span[1] != null || match.start >= span.start || match.end < span.end)));
   }
 
+  // A mixed-speaker projection omits punctuation and joins owner clauses.
+  // Verify against the original first, then match a complete owner clause:
+  // a fragment shared with somebody else's words may omit a negation.
+  static String _projectedQuote(String original, String personal, Object? value) {
+    final quote = value is String ? value.trim() : '';
+    if (original == personal) return quote;
+    if (quote.isEmpty || !original.contains(quote)) return '';
+    final body = quote.replaceFirst(RegExp(r'[。！？!?]+$'), '').trimRight();
+    return personal.split('。').contains(body) ? body : '';
+  }
+
   Future<void> applyMemoryProposals(
     Object? rawMemories,
     String sourceMessageId, {
@@ -1808,6 +1820,7 @@ AI 主动消息：${entry.message.content}
   }) async {
     if (rawMemories is! List) return;
     final personalText = QqContextEvidence.personalText(userText);
+    final usesQq = externalQqReference || userText != personalText;
     final timeSources = localTimeSources is Map ? localTimeSources : const {};
     final userSource = QualifiedConversationSource.fromJson(timeSources['user']);
     final assistantSource = QualifiedConversationSource.fromJson(timeSources['assistant']);
@@ -1884,9 +1897,8 @@ AI 主动消息：${entry.message.content}
         rejected++;
         continue;
       }
-      final rawQuote = item['user_evidence_quote'];
-      var quote = rawQuote is String ? rawQuote.trim() : '';
-      if (knowledgeReferenceActive || externalQqReference || videoCorrectionQuote.isNotEmpty) {
+      var quote = _projectedQuote(userText, personalText, item['user_evidence_quote']);
+      if (knowledgeReferenceActive || usesQq || videoCorrectionQuote.isNotEmpty) {
         if (quote.isEmpty || !personalText.contains(quote) || !userText.contains(quote) ||
             (videoCorrectionQuote.isNotEmpty &&
                 (quote.contains(videoCorrectionQuote) || videoCorrectionQuote.contains(quote)))) {
@@ -1896,7 +1908,7 @@ AI 主动消息：${entry.message.content}
       }
       if ((item['subject_key'] as String? ?? '').startsWith('game_plan.')) { rejected++; continue; }
       final proposedKind = item['kind'] as String?;
-      if(externalQqReference && (!const {'user_profile','preference'}.contains(proposedKind) ||
+      if(usesQq && (!const {'user_profile','preference'}.contains(proposedKind) ||
         quote.length<4)) {rejected++;continue;}
       final proposedContent = item['content'] as String?;
       final style = PersonalityCatalog.special(specialStyleKey);
@@ -1945,7 +1957,7 @@ AI 主动消息：${entry.message.content}
           const <String>[]),
         if (hasSpecialStyle) '特殊风格体验',
         if (hasSpecialStyle) style.label,
-        if (!hasSpecialStyle && !externalQqReference &&
+        if (!hasSpecialStyle && !usesQq &&
             (item['semantic'] == 'current_fact' || item['semantic'] == 'shared_experience'))
           ...MemoryRetrievalPolicy.normalizeRecallAliases(item['recall_aliases']),
       }.take(12).toList(growable: false);
@@ -2018,10 +2030,10 @@ AI 主动消息：${entry.message.content}
         continue;
       }
       final island = islandItems.contains(item) && !hasSpecialStyle && !knowledgeReferenceActive &&
-          !externalQqReference && videoCorrectionQuote.isEmpty && kind == 'shared_experience' &&
+          !usesQq && videoCorrectionQuote.isEmpty && kind == 'shared_experience' &&
           semantic == 'shared_experience' && !revision && action == 'append';
       final valley = !island && valleyItems.contains(item) && !hasSpecialStyle &&
-          !knowledgeReferenceActive && !externalQqReference && videoCorrectionQuote.isEmpty &&
+          !knowledgeReferenceActive && !usesQq && videoCorrectionQuote.isEmpty &&
           kind == 'shared_experience' && semantic == 'shared_experience' &&
           !revision && action == 'append';
       final storedContent = valley ? ValleyMemoryOrigin.qualify(content) :

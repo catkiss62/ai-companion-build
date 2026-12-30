@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.17 分享 QQ 见闻给本人
+
+[领取和候选筛选](../../lib/integrations/qq_private/qq_share_store.dart)共用冷却检查。[当前 QQ 领取](../../lib/core/database/qq_share_contract.dart)在调用发送前遇到技术失败，记 generation_failed，其他见闻退避一分钟。明确 WAIT 记 skipped，发送前检查发现已失效按 interrupted 处理。原条目均不改道重发。已发、部分发送、归档未决、送达不明、权限失败与无法判断发送阶段的旧 failed 保留六小时保护。App 未发领取仍按 R29.7.16 处理。见[分享回放](../../test/qq_media_share_v042137_test.dart)。
+
 ## R29.7.16 主动消息、沉默与送达
 
 - [防打扰](../../lib/core/desire/proactive_scene_continuity_policy.dart)保留最近普通对话 10 分钟的安静窗口。双方有休息线索才读取同一对话已完成的整理结果，核对来源和修订。没有可靠判断时按双方对白末尾明确道别处理。长保护从回复时起算，最多 90 分钟。新用户发言按新场景处理。独立夜间保护不变。

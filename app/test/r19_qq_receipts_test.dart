@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qq_private_bridge/qq_private_bridge.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -87,6 +89,41 @@ void main() {
       await store.mark(b, error.state, confirmedParts: error.confirmed);
       return error.state;
     }
+  }
+
+  for (final stage in ['sending','sent_archive_pending','partially_sent','send_uncertain',
+      'sent_archive_failed','legacy','foreign target','inherited']) {
+    test('R29.7.17 a late AT cannot replay mixed work after restart: $stage', () async {
+      final fence = await store.capture();
+      Future<int?> add(String id, {bool mention = false}) => store.append(
+          fence:fence, scope:scope, kind:'group', target:'g', platformId:id,
+          sender:id, text:'合成消息', observedAt:now, receivedAt:now, mentioned:mention, policy:'p');
+      final a = (await add('a'))!;
+      final b = (await add('b'))!;
+      final mixed = (await store.claim(fence,cid,b,now,policy:'p'))!;
+      if (stage != 'legacy') await tasks.addressed(mixed,targetSeq:b);
+      await tasks.saveDraft(mixed,{'raw':'不能重投的旧稿'});
+      final sent = const {'legacy','foreign target','inherited'}.contains(stage);
+      await store.mark(mixed,sent ? 'sent' : stage);
+      final sql = await db.database;
+      if (stage == 'foreign target' || stage == 'inherited') {
+        final other = (await add('unrelated'))!;
+        await store.mark((await store.claim(fence,cid,other,now,policy:'p'))!,'watching');
+        await sql.update('qq_reply_tasks',{'draft':jsonEncode({
+          QqReplyTasks.targetKey:stage == 'foreign target' ? other : b,
+          QqReplyTasks.triggersKey:stage == 'foreign target' ? [a,b,other] : [b],
+        })},where:'id=?',whereArgs:[mixed.id]);
+      }
+      store = QqStore(db);
+      await store.recover(await store.capture());
+      final old = (await sql.query('qq_reply_tasks',where:'id=?',whereArgs:[mixed.id])).single;
+      if (stage == 'legacy') expect(old['draft'],'');
+      if (stage == 'sending') expect(old['stage'],'send_uncertain');
+      if (stage == 'sent_archive_pending') expect(old['stage'],'sent_archive_failed');
+      expect(await add('a',mention:true),isNull);
+      expect(await store.pending(cid),isEmpty);
+      expect(await QqReplyRecovery(store).claim(fence,cid,now,'p'),isNull);
+    });
   }
 
   for (final scenario in ['rejected', 'uncertain', 'before_upload']) {

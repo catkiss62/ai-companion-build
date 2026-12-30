@@ -3,6 +3,8 @@ import 'brain_work_fence.dart';
 import 'qq_context_evidence.dart';
 import '../qq/qq_message_material.dart';
 
+enum QqUnsentReason { declined, interrupted, generationFailed }
+
 class QqShareOffer {
   const QqShareOffer({required this.id,required this.noteId,required this.noteToken,required this.content,
     required this.destination,required this.policyKey,required this.policyToken,required this.fence,
@@ -30,6 +32,20 @@ class QqShareOffer {
     return await sql.update('qq_shares',{'state':declined?'skipped':'pending',
       'destination':'','updated_at':due>claimedAt?due:claimedAt+1},
       where:"id=? AND note_id=? AND state='claimed' AND destination='app' AND updated_at=?",
+      whereArgs:[id,noteId,claimedAt])==1;
+  }
+  /// Stop only this unsent QQ attempt. Even on generation failure the same
+  /// note must not migrate to App. Never rewrite a send or a newer claim.
+  Future<bool> settleUnsentQq(DatabaseExecutor sql,{required QqUnsentReason reason,required DateTime now}) async {
+    if(destination!='qq' || !await fence.matches(sql)) return false;
+    final state=switch(reason) {
+      QqUnsentReason.declined=>'skipped',
+      QqUnsentReason.interrupted=>'interrupted',
+      QqUnsentReason.generationFailed=>'generation_failed',
+    };
+    return await sql.update('qq_shares',{'state':state,
+      'updated_at':now.millisecondsSinceEpoch},
+      where:"id=? AND note_id=? AND state='claimed' AND destination='qq' AND updated_at=?",
       whereArgs:[id,noteId,claimedAt])==1;
   }
   Future<void> delivered(DatabaseExecutor sql,String target,int at) async {

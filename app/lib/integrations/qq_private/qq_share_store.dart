@@ -1,3 +1,4 @@
+import 'package:sqflite/sqflite.dart';
 import '../../core/database/app_database.dart';
 import '../../core/database/brain_work_fence.dart';
 import '../../core/database/qq_share_contract.dart';
@@ -34,14 +35,26 @@ class QqShareStore {
         whereArgs:[now.subtract(const Duration(minutes:10)).millisecondsSinceEpoch]);
     });
   }
+  // Only a verified pre-send failure gets the short technical backoff used
+  // by App. Keep legacy 'failed' conservative: delivery cannot be ruled out.
+  static Future<bool> _coolingDown(DatabaseExecutor sql,DateTime now) async {
+    final rows=await sql.rawQuery('''
+      SELECT 1 FROM qq_shares
+      WHERE (state IN ('sent','sending','send_uncertain','sent_archive_pending','sent_archive_failed',
+        'partially_sent','claimed','failed','permission_error') AND updated_at>?)
+        OR (state='generation_failed' AND updated_at>?)
+      LIMIT 1
+    ''',[now.subtract(const Duration(hours:6)).millisecondsSinceEpoch,
+         now.subtract(const Duration(minutes:1)).millisecondsSinceEpoch]);
+    return rows.isNotEmpty;
+  }
   Future<List<Map<String,Object?>>> _candidates(DateTime now,{String destination='app'}) async {
     final c=await QqPrivateConfig.read();if(c.owner.isEmpty) return [];
     final o=await QqOptions.read(namespace:c.namespace);
     if(!o.ownerShare || await db.getSetting('qq_master_enabled_v2')!='1' ||
       await db.getSetting(policyKey(c.namespace))!=QqStore.hash(o.toJson()) || (await prefersQq(now,c))!=(destination=='qq')) return [];
     final sql=await db.database;
-    final cooldown=await sql.rawQuery("SELECT 1 FROM qq_shares WHERE state IN ('sent','sending','send_uncertain','sent_archive_pending','sent_archive_failed','partially_sent','claimed','failed','permission_error') AND updated_at>? LIMIT 1",[now.subtract(const Duration(hours:6)).millisecondsSinceEpoch]);
-    if(cooldown.isNotEmpty) return [];
+    if(await _coolingDown(sql,now)) return [];
     final rows=await sql.rawQuery('SELECT s.*,n.content AS memory,n.source_stamp,n.sources,n.valid,n.conversation_id,c.target '
       'FROM qq_shares s JOIN qq_notes n ON n.id=s.note_id JOIN qq_conversations c ON c.id=n.conversation_id '
       "JOIN qq_archive a ON a.seq=n.through_seq WHERE c.scope=? AND c.kind='group' AND s.state='pending' AND s.updated_at<=? AND n.valid=1 AND a.observed_at>? ORDER BY s.updated_at DESC LIMIT 12",
@@ -64,8 +77,7 @@ class QqShareStore {
     return (await db.database).transaction((txn) async {
       if(!await captured.matches(txn) || await BrainWorkFence.value(txn,offer.policyKey)!=offer.policyToken ||
           await BrainWorkFence.value(txn,'qq_master_enabled_v2')!='1' || !await offer.evidence.matches(txn)) return null;
-      final other=await txn.rawQuery("SELECT 1 FROM qq_shares WHERE state IN ('sent','sending','send_uncertain','sent_archive_pending','sent_archive_failed','partially_sent','claimed','failed','permission_error') AND updated_at>? LIMIT 1",[now.subtract(const Duration(hours:6)).millisecondsSinceEpoch]);
-      if(other.isNotEmpty) return null;
+      if(await _coolingDown(txn,now)) return null;
       final count=await txn.update('qq_shares',{'state':'claimed','destination':destination,'updated_at':claimedAt},where:'id=? AND state=? AND updated_at=?',whereArgs:[id,'pending',previousAt]);
       return count==1?offer:null;
     });

@@ -123,6 +123,37 @@ class QqReplyTasks {
     return row;
   }
 
+  // A successful mixed-group send needs no reusable draft. Keep just the
+  // actual platform target and this turn's rows, excluding inherited sources.
+  static String sentEvidence(QqBatch b, Map<String,dynamic> draft) {
+    final seq = draft[targetKey];
+    if (seq is! int || _target(b.rows,seq) == null) return '';
+    return jsonEncode({targetKey:seq, triggersKey:b.rows.map((r) => r['seq']).toList()});
+  }
+
+  static Future<bool> sentToOther(DatabaseExecutor sql, Map<String,Object?> task,
+      String cid, int seq) async {
+    final raw = task['draft'];
+    if (task['stage'] != 'sent' || task['valid'] != 1 || raw is! String || raw.isEmpty) return false;
+    final int target;
+    try {
+      final evidence = jsonDecode(raw);
+      if (evidence is! Map || evidence.length != 2) return false;
+      final selected = evidence[targetKey], triggers = evidence[triggersKey];
+      if (selected is! int || selected == seq || triggers is! List ||
+          !triggers.contains(seq) || !triggers.contains(selected)) return false;
+      final sources = jsonDecode(task['sources'] as String);
+      if (sources is! List || !sources.contains(selected)) return false;
+      target = selected;
+    } on FormatException {
+      return false;
+    }
+    final rows = await sql.query('qq_archive', columns:['sender'],
+        where:"conversation_id=? AND role='user' AND trim(sender)<>'' AND seq IN (?,?)",
+        whereArgs:[cid,seq,target]);
+    return rows.length == 2 && rows.first['sender'] != rows.last['sender'];
+  }
+
   Future<void> addressed(QqBatch b, {int? targetSeq}) => store.write(b.fence, (sql) async {
     final target = b.group ? _target(b.rows, targetSeq) : null;
     if (b.group && target == null) return;

@@ -10,7 +10,8 @@ class QqDisplayNames {
   final Map<String,String> groups,members;
   // Keep the v1 members map as the account nickname, including on old saves.
   final _cards = <String,String>{};
-  final _updated = <String,int>{};
+  // Empty cards need a clock too. Missing fields carry no new information.
+  final _updated = <String,({int nickname,int card})>{};
   // Short-lived index of actual platform mentions. Do not resolve arbitrary
   // user-typed IDs against the group's name cache.
   final _mentions = <String,Map<String,String>>{};
@@ -67,10 +68,20 @@ class QqDisplayNames {
         for(final e in raw.entries) if(e.key is String && e.value is String)e.key as String:e.value as String}:{};
       final names=QqDisplayNames(groups:strings(v['groups']),members:strings(v['members']));
       names._cards.addAll(strings(v['cards']));
-      final updated=v['updated'], mentions=v['mentions'];
+      final updated=v['updated'], fields=v['field_times'], mentions=v['mentions'];
       if(updated is Map) {
         for(final e in updated.entries) {
-          if(e.key is String && e.value is int) names._updated[e.key as String]=e.value as int;
+          final id=e.key, last=e.value;
+          if(id is! String || last is! int) continue;
+          // v1 saves only have one timestamp. Use it as a conservative floor
+          // for both fields until we observe them separately.
+          final pair=fields is Map?fields[id]:null;
+          if(pair case [int nick,int card] when nick>=0 && card>=0 &&
+              nick<=last && card<=last && (nick==last || card==last)) {
+            names._updated[id]=(nickname:nick,card:card);
+          } else {
+            names._updated[id]=(nickname:last,card:last);
+          }
         }
       }
       if(mentions is Map) {
@@ -112,7 +123,12 @@ class QqDisplayNames {
     }
     while(_mentions.length>64) {_mentions.remove(_mentions.keys.first);}
     await sql.insert('settings',{'key':key(scope),'value':jsonEncode({
-      'groups':groups,'members':members,'cards':_cards,'updated':_updated,'mentions':_mentions})},
+      'groups':groups,'members':members,'cards':_cards,'mentions':_mentions,
+      'updated':{for(final e in _updated.entries)
+        e.key:e.value.nickname>e.value.card?e.value.nickname:e.value.card},
+      'field_times':{for(final e in _updated.entries) if(e.value.nickname!=e.value.card)
+        e.key:[e.value.nickname,e.value.card]},
+    })},
       conflictAlgorithm:ConflictAlgorithm.replace);
   }
 
@@ -131,19 +147,22 @@ class QqDisplayNames {
       final id=memberKey(group,member);
       final account=fields['username'], card=fields['member_nickname'];
       final nick=account is String?clean(account,80):'';
-      final stale=(names._updated[id]??0)>observedAt;
-      if(!stale && (nick.isNotEmpty || card is String)) {
-        if(nick.isNotEmpty) {
+      final prior=names._updated[id]??(nickname:0,card:0);
+      final useNick=nick.isNotEmpty && observedAt>=prior.nickname;
+      final newCard=card is String && observedAt>=prior.card?clean(card,80):null;
+      final stale=(nick.isNotEmpty && !useNick) || (card is String && newCard==null);
+      if(useNick || newCard!=null) {
+        if(useNick) {
           names.members.remove(id);
           names.members[id]=nick;
         }
         // Only a supplied string can replace or clear a previously known card.
-        if(card is String) {
-          final value=clean(card,80);
-          if(value.isEmpty) {names._cards.remove(id);} else {names._cards[id]=value;}
+        if(newCard!=null) {
+          if(newCard.isEmpty) {names._cards.remove(id);} else {names._cards[id]=newCard;}
         }
         names._updated.remove(id);
-        names._updated[id]=observedAt;
+        names._updated[id]=(nickname:useNick?observedAt:prior.nickname,
+          card:newCard!=null?observedAt:prior.card);
         changed=true;
       }
       final label=names._label(id);

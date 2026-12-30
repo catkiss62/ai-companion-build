@@ -2308,6 +2308,31 @@ void main(){
     }
     expect(options.ownerMembers,isEmpty);
   });
+  test('nickname and card follow independent event times, including a late clear and a legacy clock',()async{
+    final sql=await db.database;
+    final scope=QqRuntime.scope(config), key=QqDisplayNames.memberKey('group-a','peer');
+    final start=clock.subtract(const Duration(seconds:20));
+    await db.setSetting(QqDisplayNames.key(scope),jsonEncode({
+      'members':{key:'旧昵称'},'cards':{key:'旧名片'},'updated':{key:start.millisecondsSinceEpoch}}));
+    Future<Map<String,Object?>> receive(String id,int second,Map<String,Object?> fields)async{
+      final e=event(id,'普通文字',target:'group-a');
+      e['author']={'member_openid':'peer',...fields};
+      e['timestamp']=start.add(Duration(seconds:second)).toUtc().toIso8601String();
+      await runtime.accept(e,group:true);
+      return (await QqDisplayNames.read(sql,scope)).speakerLabel('group-a','peer');
+    }
+    expect((await receive('legacy-late',-1,{'member_nickname':''}))['display_name'],'旧名片');
+    final missing=await receive('nick-3',3,{'username':'新昵称'});
+    expect(missing['display_name'],'旧名片');
+    expect(missing['qq_nickname'],'新昵称');
+    expect(await receive('clear-2',2,{'member_nickname':''}),{'display_name':'新昵称'});
+    expect(await receive('old-1',1,{'username':'更早','member_nickname':'过期卡'}),{'display_name':'新昵称'});
+    await receive('card-6',6,{'member_nickname':'新名片'});
+    final partlyOld=await receive('mixed-5',5,{'username':'再改昵称','member_nickname':''});
+    expect(partlyOld['display_name'],'新名片');
+    expect(partlyOld['qq_nickname'],'再改昵称');
+    expect((await receive('older-4',4,{'username':'更早'}))['qq_nickname'],'再改昵称');
+  });
   test('legacy nickname, missing, equal, renamed, cleared and out-of-order cards stay group scoped',()async{
     final sql=await db.database;
     final scope=QqRuntime.scope(config);
@@ -2509,6 +2534,92 @@ void main(){
     expect(api.sent.single['text'],'继续聊呀');expect(jevRequests,hasLength(1));
     expect((await store.pending(cid())),isEmpty);
   });
+  test('R29.7.17 a late AT reopens only the other speaker after a mixed join and restart',() async {
+    final a = event('a','我想说海星',sender:'member-a');
+    final b = event('b','我喜欢水母',sender:'member-b');
+    final extra = event('extra','透明的那种',sender:'member-b');
+    for (final input in [a,b,extra]) {
+      await runtime.accept(input,group:true);
+    }
+    final rows = await store.pending(cid());
+    final target = rows[1]['seq'];
+    var bodies = 0;
+    handler = (r,payload) async {
+      if (payload['stream'] == true) return _sse(++bodies == 1 ? '透明水母很漂亮呀' : '海星也很好看');
+      if (payload['max_tokens'] == 60) return _json({'safe':true});
+      return _json({'participation':bodies == 0 ? 'join' : 'watch','reply_target':'reply_$target'});
+    };
+    await runtime.process(cid());
+    expect(api.sent.single['messageId'],'b');
+    final sql = await db.database;
+    final original = (await sql.query('qq_reply_tasks')).single;
+    expect(original['addressed'],0);
+    expect(jsonDecode(original['draft'] as String),{
+      'group_reply_seq':target,'group_trigger_seqs':rows.map((r) => r['seq']).toList(),
+    });
+    await runtime.stop();
+    store = QqStore(db);
+    await store.recover(await store.capture());
+    vision = _Vision(secure);
+    runtime = create();
+    Future<void> upgrade(Map<String,dynamic> input) =>
+        runtime.accept({...input,'_trusted_event_type':'GROUP_AT_MESSAGE_CREATE'},group:true);
+    await upgrade(b);
+    await upgrade(extra);
+    expect(await store.pending(cid()),isEmpty);
+    await upgrade(a);
+    expect((await store.pending(cid())).single['platform_id'],'a');
+    await runtime.process(cid());
+    await upgrade(a);
+    await runtime.process(cid());
+    expect(api.sent.map((m) => m['messageId']),['b','a']);
+    expect(bodies,2);
+    expect(await store.pending(cid()),isEmpty);
+    final latest = (await sql.query('qq_reply_tasks',where:'id<>?',whereArgs:[original['id']])).single;
+    expect(jsonDecode(latest['sources'] as String),[rows.first['seq']]);
+  });
+  test('R29.7.17 a trusted AT reaches the writer and a standalone WAIT ends without a failed task',() async {
+    await useJev(gateway((r)async=>jevAnswer({'watch':1})));
+    final replies = ['海星有五条腕','WAIT','水母没有骨头','这个我不想聊'];
+    var bodies = 0;
+    handler = (r,payload) async => payload['stream'] == true
+        ? _sse(replies[bodies++]) : _json({'safe':true});
+    for (final text in ['海星有几条腕','刚才问的海星有几条腕','那水母有骨头吗','再聊一件事吧']) {
+      await accept('ask-$bodies',text,mention:true);
+      await runtime.process(cid());
+    }
+    expect(bodies,4);
+    expect(api.sent.map((m) => m['text']),[replies[0],replies[2],replies[3]]);
+    expect(statuses,contains('watching'));
+    expect(statuses,isNot(contains('reply_failed')));
+    final tasks = await (await db.database).query('qq_reply_tasks',orderBy:'through_seq');
+    expect(tasks.map((r) => r['stage']),['sent','watching','sent','sent']);
+    expect(tasks[1]['failure_phase'],'');
+    expect(tasks[1]['draft'],'');
+    expect(requests.where((r) => r.body.contains('previous_request_unfinished')),isEmpty);
+  });
+  for (final scenario in ['empty','song result','media tag']) {
+    test('R29.7.17 $scenario is not a standalone listening choice',() async {
+      options = options.copy(voiceEnabled:false);
+      final raw = scenario == 'empty' ? ' ' : scenario == 'media tag'
+          ? 'WAIT<qq_voice>{"language":"zh","text":"你好"}</qq_voice>' : 'WAIT';
+      handler = (r,payload) async => payload['stream'] == true
+          ? _sse(raw) : _json(payload['max_tokens'] == 60 ? {'safe':true} : {'participation':'direct'});
+      await accept('request',scenario == 'song result' ? '点歌' : '你好',mention:true);
+      await runtime.process(cid());
+      expect(api.sent,isEmpty);
+      expect((await (await db.database).query('qq_reply_tasks')).single['stage'],'failed');
+      if (scenario == 'empty') {
+        handler = (r,payload) async => payload['stream'] == true ? _sse('WAIT')
+            : _json({'participation':'direct','pending_relation':'continue'});
+        await accept('resume','继续刚才的问题',mention:true);
+        await runtime.process(cid());
+        final tasks = await (await db.database).query('qq_reply_tasks',orderBy:'through_seq');
+        expect(tasks.map((r) => r['stage']),['continued','failed']);
+        expect(api.sent,isEmpty);
+      }
+    });
+  }
   test('+392 late AT during the judge updates evidence without duplicate generation',() async {
     final entered=Completer<void>(),release=Completer<void>();
     await useJev(gateway((r)async {entered.complete();await release.future;return jevAnswer({'watch':1},choice:'watch');}));

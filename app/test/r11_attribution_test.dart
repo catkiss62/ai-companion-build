@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/memory_extractor.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/database/conversation_source_store.dart';
 import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
 import 'package:ai_companion_localfirst/core/memory/local_semantic_index.dart';
 import 'package:ai_companion_localfirst/core/memory/memory_brain.dart';
@@ -44,6 +45,7 @@ void main() {
     String content = fact, String kind = 'user_profile',
     String subject = 'user.desk.material', String target = '', String learningQuote = feedback,
     String proposition = '用户偏好更少客气、更自然直接的交流', bool checkInference = false,
+    bool checkSpeakers = false,
   }) async {
     final images = <MessageAttachment>[
       if (image != null) MessageAttachment(id: 'pix', messageId: 'u', kind: 'image',
@@ -89,6 +91,10 @@ void main() {
       await MemoryExtractor(db: db, client: client, desireEngine: DesireEngine(db))
           .extractSimulationTurn((await db.messageById('u'))!, (await db.messageById('a'))!);
       expect(prompts, hasLength(roleplay ? 0 : 1));
+      if (checkSpeakers) {
+        expect(prompts.single, contains('辨认说话人'));
+        expect(prompts.single, contains(typed));
+      }
       if (image != null) expect(prompts.single, contains(image));
       if (checkInference) {
         expect(prompts.single, contains('用户可能喜欢香菜'));
@@ -132,6 +138,88 @@ void main() {
       expect(prompt, contains(memory.content));
       expect(prompt, isNot(contains('互动偏好/边界')));
       expect(await (await db.database).query('personality_learning_evidence'), isEmpty);
+    });
+  }
+
+  const report = '群友说：“我喜欢抹茶。”';
+  const coffee = '我本人喜欢咖啡';
+  const mixed = '$report$coffee。';
+  test('R29.7.17 one extraction sees both speakers, only the owner reaches recall', () async {
+    await extract(mixed, quote: '$coffee。', kind: 'preference', target: 'content',
+        subject: 'preference.drink', content: '用户喜欢咖啡',
+        learningQuote: '我喜欢抹茶', checkSpeakers: true);
+    expect((await db.messageById('u'))!.content, mixed);
+    final memory = (await db.listMemories()).single;
+    expect(MemorySourceContext.decode(memory.sourceContextJson)['dependency'], 'user_basis');
+    final brain = MemoryBrain(db);
+    final context = await brain.buildContext('喜欢咖啡', retrievalMode: 'explicitRecall');
+    expect(context.preferences.single.id, memory.id);
+    final prompt = brain.formatForPrompt(context);
+    expect(prompt, contains('用户喜欢咖啡'));
+    expect(prompt, isNot(contains('抹茶')));
+    expect(await (await db.database).query('personality_learning_evidence'), isEmpty);
+  });
+
+  for (final quote in ['我喜欢抹茶', '喜欢抹茶', '']) {
+    test('R29.7.17 no third-party, shortened negative or missing evidence: $quote', () async {
+      await extract('${report}我本人不喜欢抹茶。', quote: quote, kind: 'preference', target: 'content',
+          subject: 'preference.drink', content: '用户喜欢抹茶', learningQuote: quote);
+      expect(await db.listMemories(), isEmpty);
+      expect(await (await db.database).query('personality_learning_evidence'), isEmpty);
+    });
+  }
+
+  test('R29.7.17 a quote cannot match only by joining separate owner clauses', () async {
+    const joined = '我喜欢咖啡。我喜欢红茶';
+    await extract('我喜欢咖啡。群友说：“$joined。”我喜欢红茶。',
+        quote: joined, kind: 'preference', target: 'content', subject: 'preference.drink',
+        content: '用户喜欢咖啡和红茶', learningQuote: joined);
+    expect(await db.listMemories(), isEmpty);
+    expect(await (await db.database).query('personality_learning_evidence'), isEmpty);
+  });
+
+  for (final own in [false, true]) {
+    test('R29.7.17 only the independent correction can revise a preference, owner=$own', () async {
+      await db.insertMemory(kind: 'preference', content: '用户喜欢红茶', subjectKey: 'preference.drink',
+          importance: .9, confidence: .95, source: 'fixture', sourceObservedAt: at.subtract(const Duration(days: 1)));
+      final old = (await db.listMemories()).single;
+      await extract('${report}更正：$coffee。', quote: own ? coffee : '我喜欢抹茶', kind: 'preference',
+          target: 'content', subject: 'preference.drink', content: own ? '用户喜欢咖啡' : '用户喜欢抹茶',
+          correct: old.id);
+      final current = (await db.listMemories()).single;
+      expect(current.content, own ? '用户喜欢咖啡' : old.content);
+      expect(own ? current.revisionOf : current.id, old.id);
+    });
+  }
+
+  for (final withdrawn in [false, true]) {
+    test('R29.7.17 replay rechecks the owner and original source, withdrawn=$withdrawn', () async {
+      final sql = await db.database;
+      await db.insertMessage(ChatMessage(id: 'u', role: 'user', content: mixed, createdAt: at));
+      await db.insertMessage(ChatMessage(id: 'a', role: 'assistant', content: '原来如此。',
+          createdAt: at.add(const Duration(seconds: 1))));
+      final sources = {
+        'user': (await ConversationSourceStore.captureMaterial(sql, 'u'))!.source.toJson(),
+        'assistant': (await ConversationSourceStore.captureMaterial(sql, 'a'))!.source.toJson(),
+      };
+      if (withdrawn) await sql.delete('messages', where: 'id = ?', whereArgs: ['u']);
+      final client = DeepSeekClient(client: MockClient((_) async => throw StateError('unexpected call')));
+      try {
+        await MemoryExtractor(db: db, client: client, desireEngine: DesireEngine(db))
+            .applyMemoryProposals([
+          // A pre-target proposal still has to prove who spoke.
+          {'kind': 'preference', 'content': '用户喜欢抹茶', 'user_evidence_quote': '我喜欢抹茶'},
+          {'kind': 'preference', 'content': '用户喜欢咖啡', 'user_evidence_quote': coffee,
+            'preference_target': 'content', 'actor': 'user', 'owner': 'user',
+            'importance': .9, 'confidence': .95, 'subject_key': 'preference.drink'},
+        ], 'a', userText: mixed, userMessageId: 'u', localSnapshots: {},
+            localTimeSources: sources, requireTimeSources: true, knowledgeReferenceActive: false);
+        final stored = await db.listMemories();
+        expect(stored, hasLength(withdrawn ? 0 : 1));
+        if (!withdrawn) expect(stored.single.content, '用户喜欢咖啡');
+      } finally {
+        client.close();
+      }
     });
   }
 

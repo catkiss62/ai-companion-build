@@ -2,6 +2,16 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## R29.7.17 QQ 的资料、发言人与回复对象
+
+~~~sh
+flutter test --timeout 150s test/qq_group_runtime_v042137_test.dart test/r19_qq_target_test.dart test/r19_qq_receipts_test.dart test/qq_mentions_v042156_test.dart
+flutter test --timeout 150s test/qq_group_single_image_r29710_test.dart test/qq_participation_v042149_test.dart test/qq_archive_agent_v042139_test.dart
+flutter test --timeout 150s test/r11_attribution_test.dart test/memory_repair_v606_test.dart test/qq_speaker_identity_v042145_test.dart test/qq_media_share_v042137_test.dart
+~~~
+
+合包后看平台实际下发的昵称、空名片、补提及与回执顺序。核对同群同名、第三张图、转述后本人更正、点歌、旁听和送达不明。不要用必回率衡量判断质量。
+
 ## R29.7.16 主动消息、沉默与送达
 
 ~~~sh

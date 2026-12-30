@@ -19,6 +19,73 @@ void main() {
       platformId: id, sender: role == 'assistant' ? 'self' : 'speaker-a', text: text, observedAt: time, receivedAt: time,
       role: role, replyTo: reply, contextMeta: const QqMessageMaterial().encode()))!;
 
+  test('crowded inputs retain sequence and speaker, reserving the verified quote or direct mention first', () async {
+    final own = await append('own', '原来那条已经发出的话', 100, role: 'assistant');
+    final first = await append('quoted', '在接你刚才那句', 101, reply: 'own');
+    final sql = await db.database;
+    for (var i = 1; i < 40; i++) {
+      await store.append(fence: await store.capture(), scope: scope, kind: 'group', target: target,
+        platformId: 'peer-$i', sender: 'other-$i', text: i == 1 ? '直接提及' : List.filled(400, '长🙂"').join(),
+        observedAt: 101 + i, receivedAt: 101 + i, mentioned: i == 1,
+        contextMeta: const QqMessageMaterial().encode());
+    }
+    final reader = QqArchiveReader(sql);
+    final rows = await sql.query('qq_archive', where: "role='user'", orderBy: 'seq');
+    for (final priority in [first, rows[1]['seq'] as int]) {
+      final stamp = <Map<String, Object?>>[];
+      final focus = await reader.participationFocus(rows, stamp: stamp, prioritySeq: priority);
+      expect(jsonEncode(focus).length, lessThanOrEqualTo(3000));
+      expect(focus.map((r) => r['seq']), rows.map((r) => r['seq']));
+      expect(focus.map((r) => r['speaker_key']).toSet(), hasLength(40));
+      if (priority == first) {
+        expect((focus.first['quoted_assistant'] as Map)['seq'], own);
+        expect(focus.first['outer_comment'], '在接你刚才那句');
+        expect(stamp, isNotEmpty);
+      } else {
+        expect(focus[1]['trusted_direct_mention'], isTrue);
+        expect(focus[1]['addressing'], contains('@小鲸鱼'));
+      }
+    }
+  });
+
+  test('failed or skipped images cannot displace stored views, and omitted slots are explicit', () async {
+    final seq = (await store.append(fence: await store.capture(), scope: scope, kind: 'group', target: target,
+      platformId: 'album', sender: 'speaker-a', text: '', observedAt: 200, receivedAt: 200, images: 6,
+      contextMeta: QqMessageMaterial(imageOrigins: List.filled(6, 'outer')).encode()))!;
+    final images = await store.images(seq);
+    for (var i = 0; i < images.length; i++) {
+      await store.observation(await store.capture(), images[i]['id'] as String,
+        i == 0 ? 'failed' : i == 1 ? 'skipped' : 'viewed', '图片${i + 1}', 'hash$i');
+    }
+    final reader = QqArchiveReader(await db.database), stamp = <Map<String, Object?>>[];
+    final recent = await reader.participationContext(cid, through: seq, stamp: stamp);
+    final entry = jsonDecode(recent.split('\n').last) as Map;
+    expect(entry['partial'], isTrue);
+    expect(entry['partial_images'], contains('存档'));
+    final views = (entry['images_unverified_contents'] as List).cast<Map>();
+    expect(views.map((view) => view['number']), [3, 4, 5, 6]);
+    expect(views.map((view) => view['observation']), ['图片3', '图片4', '图片5', '图片6']);
+    expect(stamp.where((s) => s['table'] == 'qq_images'), hasLength(4));
+  });
+
+  test('large escaped observations leave sources and the short third view inside the existing window', () async {
+    final seq = (await store.append(fence: await store.capture(), scope: scope, kind: 'group', target: target,
+      platformId: 'escaped', sender: 'speaker-a', text: '', observedAt: 200, receivedAt: 200, images: 3,
+      contextMeta: const QqMessageMaterial(imageOrigins: ['outer', 'outer', 'outer']).encode()))!;
+    final images = await store.images(seq);
+    for (var i = 0; i < images.length; i++) {
+      await store.observation(await store.capture(), images[i]['id'] as String, 'viewed',
+        i == 2 ? '第三张正接上话' : List.filled(640, '\u0001').join(), 'hash$i');
+    }
+    final reader = QqArchiveReader(await db.database);
+    final recent = await reader.participationContext(cid, through: seq, stamp: []);
+    final entry = jsonDecode(recent.split('\n').last) as Map;
+    expect(entry['partial'], isTrue);
+    expect(recent, contains('存档'));
+    expect(recent, contains('第三张正接上话'));
+    expect(recent.split('\n').last.length, lessThan(7500));
+  });
+
   test('focus preserves external addressee and actual input time beside a later delivered assistant reply', () async {
     await append('old-own', '先前她说的话', 100, role: 'assistant');
     final input = await append('input', '<@speaker-b> 那你打算怎么选？', 120);

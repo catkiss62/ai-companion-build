@@ -61,14 +61,18 @@ class QqStore {
     });} catch(_) { /* Diagnostics cannot replace the original failure. */ }
   }
   static Future<bool> _responded(DatabaseExecutor sql,String cid,int seq) async {
-    final rows=await sql.rawQuery('SELECT stage FROM qq_reply_tasks WHERE conversation_id=? AND through_seq>=? '
+    final rows=await sql.rawQuery("SELECT stage,valid,sources,CASE WHEN stage='sent' THEN draft END AS draft "
+      'FROM qq_reply_tasks WHERE conversation_id=? AND through_seq>=? '
       'AND EXISTS(SELECT 1 FROM json_each(qq_reply_tasks.sources) WHERE value=?)',[cid,seq,seq]);
-    if(rows.any((r)=>const {'sent','sent_archive_pending','sent_archive_failed','partially_sent','send_uncertain'}.contains(r['stage'])))return true;
+    for (final row in rows) {
+      if (QqReplyTasks.deliveredStages.contains(row['stage']) &&
+          !await QqReplyTasks.sentToOther(sql,row,cid,seq)) return true;
+    }
     if(rows.isNotEmpty)return false;
     // Pre-upgrade sent rows have no task record. Keep their existing receipts.
     final legacy=await sql.query('qq_deliveries',columns:['state'],where:'conversation_id=? AND through_seq>=?',
       whereArgs:[cid,seq],orderBy:'through_seq',limit:1);
-    return legacy.isNotEmpty && const {'sent','sent_archive_pending','sent_archive_failed','partially_sent','send_uncertain'}.contains(legacy.single['state']);
+    return legacy.isNotEmpty && QqReplyTasks.deliveredStages.contains(legacy.single['state']);
   }
   Future<bool> mentioned(QqBatch b) async =>
       (await directMentionSeqs(b, consume: true)).isNotEmpty;
@@ -259,22 +263,27 @@ class QqStore {
   Future<void> mark(QqBatch b,String state,{String? text,String? sticker,int? confirmedParts})=>write(b.fence,(txn) =>
       markInTransaction(txn,b,state,text:text,sticker:sticker,confirmedParts:confirmedParts));
   Future<void> markInTransaction(Transaction txn,QqBatch b,String state,{String? text,String? sticker,int? confirmedParts}) async {
-    String? journal;
-    if(confirmedParts!=null) {
+    String? journal = state == 'sent' ? '' : null;
+    final mixedSent = state == 'sent' && b.group && b.rows.any((r) => r['sender'] != b.rows.last['sender']);
+    if(mixedSent || state != 'sent' && confirmedParts!=null) {
       try {
         final rows=await txn.query('qq_reply_tasks',columns:['draft'],where:'id=?',whereArgs:[b.id],limit:1);
         final raw=rows.firstOrNull?['draft'] as String? ?? '';
         final draft=(jsonDecode(raw.isEmpty?'{}':raw) as Map).cast<String,dynamic>();
-        final delivery=draft['delivery'] is Map?Map<String,dynamic>.from(draft['delivery'] as Map):<String,dynamic>{};
-        draft['delivery']={...delivery,'failure_confirmed_count':confirmedParts};
-        final encoded=jsonEncode(draft);if(encoded.length<=48000)journal=encoded;
+        if (mixedSent) {
+          journal = QqReplyTasks.sentEvidence(b,draft);
+        } else {
+          final delivery=draft['delivery'] is Map?Map<String,dynamic>.from(draft['delivery'] as Map):<String,dynamic>{};
+          draft['delivery']={...delivery,'failure_confirmed_count':confirmedParts};
+          final encoded=jsonEncode(draft);if(encoded.length<=48000)journal=encoded;
+        }
       }catch(_){/* Missing facts remain conservative; status still persists. */}
     }
     await txn.update('qq_deliveries',{'state':state,'updated_at':DateTime.now().millisecondsSinceEpoch,
       if(text!=null)'content':text,if(sticker!=null)'sticker_key':sticker},where:'id = ?',whereArgs:[b.id]);
     await txn.update('qq_reply_tasks',{'stage':state,'updated_at':DateTime.now().millisecondsSinceEpoch,
       if(journal!=null)'draft':journal,
-      if(const {'watching','context_invalidated','address_rejected','sent'}.contains(state))'draft':''},where:'id=?',whereArgs:[b.id]);
+      if(const {'watching','context_invalidated','address_rejected'}.contains(state))'draft':''},where:'id=?',whereArgs:[b.id]);
     final raw=await BrainWorkFence.value(txn,QqFailure.historyKey);
     await txn.rawInsert('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',[QqFailure.historyKey,QqFailureHistory.finish(raw,b.id,state)]);
   }

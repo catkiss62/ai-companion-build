@@ -501,6 +501,47 @@ void main() {
     expect(work.materials.map((m)=>m.message.id),unorderedEquals([live,'u1','a1']));
   });
 
+  test('R29.7.17 an attributed closing quote can return the floor without an extra newline', () {
+    const personal = QqContextEvidence.personalText;
+    const owner = '我本人喜欢咖啡';
+    for (final lead in [
+      '群友说：“我喜欢抹茶。”',
+      '群友说：“我喜欢抹茶。”\n',
+      '群友说：\n「我喜欢抹茶」',
+      '群友小李说：“我喜欢抹茶。”群友小王说：「我喜欢奶茶。」',
+      '群友说：“朋友说「我喜欢抹茶」，我也喜欢。”',
+      '群友说：“我喜欢抹茶。”更正：',
+    ]) {
+      expect(personal('$lead$owner。'), owner, reason: lead);
+    }
+    for (final text in [
+      '群友说：“我喜欢抹茶。$owner。',
+      '群友说：“我喜欢抹茶。”群友又说：“$owner。”',
+      '群友说：“我喜欢抹茶。”群友小王：我爱奶茶。\n我喜欢咖啡',
+      '群友说：我看过「咖啡」我喜欢咖啡',
+      '群友说：\uFFFC$owner',
+    ]) {
+      expect(personal(text), isEmpty, reason: text);
+    }
+  });
+
+  test('R29.7.17 a previously stored turn keeps the original but projects only the owner', () async {
+    const raw = '群友说：“我喜欢抹茶。”我本人喜欢咖啡。';
+    await pair(1, raw, '转述', qq: true);
+    final sql = await db.database;
+    final sources = await DreamStore.originals(sql, ['chat:u1', 'chat:a1']);
+    expect(sources.keys, ['chat:u1']);
+    expect(sources['chat:u1']!.text, '我本人喜欢咖啡');
+    final fence = (await db.captureBrainWorkFence(settingKeys: const [
+      'conversation_context_reset_at', 'conversation_context_reset_count']))!;
+    final work = (await db.prepareConversationSummary(workFence: fence, minimumMessages: 1))!;
+    expect(work.materials.single.message.content, '我本人喜欢咖啡');
+    expect((await db.messageById('u1'))!.content, raw);
+    expect(await search('喜欢抹茶吗？'), isNot(contains('抹茶')));
+    await sql.delete('messages', where: 'id = ?', whereArgs: ['u1']);
+    expect(await DreamStore.originals(sql, ['chat:u1']), isEmpty);
+  });
+
   test('quoted speakers are isolated across dream, summary and original search',() async {
     const raw='群友说“我喜欢橙子”，我自己喜欢梨';
     expect(QqContextEvidence.personalText(raw),'我自己喜欢梨');
