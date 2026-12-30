@@ -1,12 +1,14 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
 
 import '../../core/storage/message_attachment_storage.dart';
 
-/// Detail cards alone may use an original. A restored item's dimensions can
-/// describe the original even while the readable preview is only 256 px.
+/// A restored item's dimensions can describe the original even while its
+/// readable preview is only 256 px. Inspect the file actually being shown.
 class AlbumDetailPreview extends StatelessWidget {
   const AlbumDetailPreview({
     super.key,
@@ -15,8 +17,18 @@ class AlbumDetailPreview extends StatelessWidget {
     required this.revision,
     required this.fileFor,
     required this.missing,
-  });
+  }) : _grid = false;
 
+  const AlbumDetailPreview.grid({
+    super.key,
+    required this.thumbnail,
+    required this.original,
+    required this.revision,
+    required this.fileFor,
+    required this.missing,
+  }) : _grid = true;
+
+  final bool _grid;
   final String thumbnail;
   final String? original;
   final Object revision;
@@ -27,9 +39,9 @@ class AlbumDetailPreview extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final edge = constraints.biggest.longestSide * MediaQuery.devicePixelRatioOf(context);
-      final pixels = edge.clamp(1, MessageAttachmentStorage.thumbnailLongestEdge).ceil();
+      final pixels = edge.clamp(1, _grid ? 512 : MessageAttachmentStorage.thumbnailLongestEdge).ceil();
       return _DetailFrame(
-        key: ValueKey((thumbnail, original, revision, pixels)),
+        key: ValueKey((_grid, thumbnail, original, revision, pixels)),
         source: this,
         pixels: pixels,
       );
@@ -80,13 +92,23 @@ class _DetailFrameState extends State<_DetailFrame> {
       ui.ImageDescriptor? descriptor;
       try {
         descriptor = await ui.ImageDescriptor.encoded(buffer);
-        final edge = descriptor.width > descriptor.height ? descriptor.width : descriptor.height;
+        final longest = math.max(descriptor.width, descriptor.height);
+        final shortest = math.min(descriptor.width, descriptor.height);
+        // Detail contains the entire image. A square grid tile crops it, so
+        // the SHORT side must cover the tile. Bound panoramas on both axes.
+        const limit = MessageAttachmentStorage.thumbnailLongestEdge;
+        final target = source._grid
+            ? math.min(limit, (pixels * longest / shortest).ceil())
+            : pixels;
+        final edge = source._grid
+            ? math.min(shortest, (shortest * limit / longest).round())
+            : longest;
         final revision = (source.revision, stat.size, stat.modified, stat.changed);
         return (
           image: ResizeImage(
             _RevisionImage(file, revision),
-            width: pixels,
-            height: pixels,
+            width: target,
+            height: target,
             policy: ResizeImagePolicy.fit,
           ),
           edge: edge,
@@ -114,6 +136,59 @@ class _DetailFrameState extends State<_DetailFrame> {
 
   static const _loading = ColoredBox(color: Color(0x191F2937));
 
+  // Limit both file probes and first-frame decodes. Remove tiles scrolled
+  // away before their turn. Never queue any work for off-screen album pages.
+  static int _active = 0;
+  static final _waiting = <Completer<bool>>{};
+  Completer<bool>? _ticket;
+  late final _gridImage = _loadGrid();
+
+  @override
+  void dispose() {
+    final ticket = _ticket;
+    if (ticket != null && _waiting.remove(ticket)) ticket.complete(false);
+    super.dispose();
+  }
+
+  Future<_Candidate?> _loadGrid() async {
+    if (_active >= 2) {
+      final ticket = Completer<bool>();
+      _ticket = ticket;
+      _waiting.add(ticket);
+      if (!await ticket.future) return null;
+    } else {
+      _active++;
+    }
+    try {
+      if (!mounted) return null;
+      final choice = await selection;
+      if (!mounted) return null;
+      for (final useOriginal in [
+        choice.preferOriginal,
+        if (choice.canRetry) !choice.preferOriginal,
+      ]) {
+        final candidate = await (useOriginal ? original : thumbnail);
+        if (!mounted) return null;
+        if (candidate == null) continue;
+        // Share Flutter's existing image cache with the Image below. A
+        // readable header can still be followed by a damaged first frame.
+        var failed = false;
+        await precacheImage(candidate.image, context, onError: (_, __) => failed = true);
+        if (!mounted) return null;
+        if (!failed) return candidate;
+      }
+      return null;
+    } finally {
+      if (_waiting.isEmpty) {
+        _active--;
+      } else {
+        final next = _waiting.first;
+        _waiting.remove(next);
+        next.complete(true);
+      }
+    }
+  }
+
   Widget _show(bool useOriginal, bool canRetry) {
     Widget fallback() => canRetry ? _show(!useOriginal, false) : widget.source.missing;
     return FutureBuilder<_Candidate?>(
@@ -133,12 +208,29 @@ class _DetailFrameState extends State<_DetailFrame> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder(
-    future: selection,
-    builder: (context, snapshot) {
-      final choice = snapshot.data;
-      if (choice == null) return _loading;
-      return _show(choice.preferOriginal, choice.canRetry);
-    },
-  );
+  Widget build(BuildContext context) {
+    if (widget.source._grid) {
+      return FutureBuilder<_Candidate?>(
+        future: _gridImage,
+        builder: (_, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) return _loading;
+          final candidate = snapshot.data;
+          if (candidate == null) return widget.source.missing;
+          return Image(
+            image: candidate.image,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => widget.source.missing,
+          );
+        },
+      );
+    }
+    return FutureBuilder(
+      future: selection,
+      builder: (context, snapshot) {
+        final choice = snapshot.data;
+        if (choice == null) return _loading;
+        return _show(choice.preferOriginal, choice.canRetry);
+      },
+    );
+  }
 }

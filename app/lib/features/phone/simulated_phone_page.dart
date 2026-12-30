@@ -1239,7 +1239,16 @@ class _AlbumTile extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              _AlbumPreview(storage: storage, thumbnail: item.thumbnailPath),
+              AlbumDetailPreview.grid(
+                thumbnail: item.thumbnailPath,
+                original: item.hasOriginal ? item.originalPath : null,
+                revision: (
+                  identityHashCode(storage), item.id, item.blobId,
+                  item.contentSha256, item.originalContentSha256,
+                ),
+                fileFor: storage.fileFor,
+                missing: const _MissingAlbumImage(),
+              ),
               if (item.isPendingDelete)
                 Positioned(
                   left: 5,
@@ -1263,63 +1272,6 @@ class _AlbumTile extends StatelessWidget {
           ),
         ),
       );
-}
-
-/// The grid only reads thumbnails, including after a lightweight restore.
-class _AlbumPreview extends StatefulWidget {
-  const _AlbumPreview({required this.storage, required this.thumbnail});
-  final CompanionAlbumStorage storage;
-  final String thumbnail;
-
-  @override
-  State<_AlbumPreview> createState() => _AlbumPreviewState();
-}
-
-class _AlbumPreviewState extends State<_AlbumPreview> {
-  late final thumbnail = _resolve(widget.thumbnail);
-
-  Future<File?> _resolve(String path) async {
-    if (path.isEmpty) return null;
-    try {
-      final file = await widget.storage.fileFor(path);
-      return await file.exists() ? file : null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Widget _image(int pixels) {
-    return FutureBuilder<File?>(
-      future: thumbnail,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const ColoredBox(color: Color(0x191F2937));
-        }
-        final file = snapshot.data;
-        if (file == null) return const _MissingAlbumImage();
-        return Image(
-          image: ResizeImage(
-            FileImage(file),
-            width: pixels,
-            height: pixels,
-            policy: ResizeImagePolicy.fit,
-          ),
-          fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => const _MissingAlbumImage(),
-        );
-      },
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final edge = constraints.biggest.longestSide;
-      final pixels = (edge * MediaQuery.devicePixelRatioOf(context))
-          .ceil().clamp(1, 1024).toInt();
-      return _image(pixels);
-    },
-  );
 }
 
 class _MissingAlbumImage extends StatelessWidget {

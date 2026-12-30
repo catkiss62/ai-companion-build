@@ -452,17 +452,6 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
         ),
         actions: [
           if (showIslandActions) ...[
-            IconButton(
-              tooltip: '岛上相册',
-              icon: const Icon(Icons.photo_library_outlined),
-              onPressed: () {
-                final binding = nonce;
-                final island = service;
-                Navigator.of(context).push(MaterialPageRoute<void>(
-                  builder: (_) => IslandPhotosPage(load: () => island.browseIslandAlbum(binding)),
-                ));
-              },
-            ),
             PopupMenuButton<bool>(
               // Drop a pending selection if the binding changes under the menu.
               key: ValueKey((f?['binding'], f?['epoch'])),
@@ -475,6 +464,17 @@ class _FishbowlPageState extends State<FishbowlPage> with WidgetsBindingObserver
                 PopupMenuItem(value: true, child: Text('小手机')),
                 PopupMenuItem(value: false, child: Text('串门记录')),
               ],
+            ),
+            IconButton(
+              tooltip: '岛上相册',
+              icon: const Icon(Icons.photo_library_outlined),
+              onPressed: () {
+                final binding = nonce;
+                final island = service;
+                Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => IslandPhotosPage(load: () => island.browseIslandAlbum(binding)),
+                ));
+              },
             ),
           ],
           if (!settings && f != null)

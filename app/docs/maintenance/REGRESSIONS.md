@@ -4,7 +4,7 @@
 
 | 领域 | 已有问题/容易回归的边界 | 修改时核对 | 证据 |
 | --- | --- | --- | --- |
-| 相册详情 | 原图已恢复，低清小图仍能解码并被放大 | 小图升级、原图缺失或损坏、同路径补回、切档迟到、限尺寸 | [详情预览](../../test/album_detail_preview_r2976_test.dart) |
+| 相册网格和详情 | 原图已恢复，低清小图仍能解码并被放大 | 小图升级、原图缺失或损坏、同路径补回、切档迟到、短边裁切、限尺寸、快速滑走 | [网格和详情预览](../../test/album_detail_preview_r2976_test.dart) |
 | 游戏控制和作品 | 单次分类误停、恢复捎带推进、漏掉深度委托、重答沿用旧目标 | 同局与纯恢复、否定与评价、重名及换版本、混合任务，核对真实回执 | [游戏](../../test/r2974_control_runner_test.dart) · [作品](../../test/r2974_action_runner_test.dart) · [控制条件](../../test/r2974_game_control_review_test.dart) · [版本](../../test/r2974_work_action_review_test.dart) |
 | 通用只读 | 空分类可能漏掉记忆，续读可能串文件，对谈只读摘要就结束 | 核对主规划和按需入口，拒绝、错源、改版、多场、原话与闲聊分别验证 | [运行器](../../test/r2973_read_runner_test.dart) · [读取边界](../../test/r2973_read_policy_test.dart) · [工作区](../../test/r2973_workspace_test.dart) · [对谈](../../test/r2973_room_policy_test.dart) |
 | 游戏短追问 | 重查鱼获时 JEV 错指鱼缸岛，可能进入出行流程 | 固定错误或空分类，检查实际读取来源、绑定、纠错次数和零意外写入，另测明确出行 | [运行器](../../test/r2972_game_route_test.dart) · [岛上边界](../../test/island_game_record_only_test.dart) |
@@ -19,7 +19,7 @@
 | 岛上照片与记忆 | 分批缺图、锁定阻断写入、推断及 QQ 旧上下文 | 分批实图、关岛回档、跨鱼同图、三条记忆、私聊生成中关岛 | [照片](../../test/fishbowl_photo_recovery_v573_test.dart)、[记忆](../../test/fishbowl_event_memory_v570_test.dart) |
 | 鱼缸岛私聊与订单 | 查询被当作购买，错人错歌，延期委托套到新信，回报与结果相反 | 对照模拟请求体、原信与实际附件，验证撤回及取消约见各自生效 | [私聊](../../test/fishbowl_dsh_chat_test.dart) · [媒体](../../test/fishbowl_media_v567_test.dart) · [委托](../../test/fishbowl_dsh_scheduling_test.dart) · [回报](../../test/fishbowl_reports_v568_test.dart) |
 | 读档、关岛与切换鱼号 | 同单多图只修首张，旧鱼经历参与普通召回 | 首次回包丢失、原图乱序、手动删除、分鱼及显式问历史 | [照片](../../test/fishbowl_event_recovery_v571_test.dart) · [记忆](../../test/fishbowl_event_memory_v570_test.dart) |
-| QQ 群选人 | 他人插话清旧任务，选人未决时误回末条，重试被历史 @ 抢走 | 甲失败乙换话题、引用冲突、迟到 @、混批未决和重试来源 | [群运行时](../../test/qq_group_runtime_v042137_test.dart) · [任务恢复](../../test/qq_recovery_v042148_test.dart) |
+| QQ 群选人 | 他人插话清旧任务，选人未决时误回末条，重试被历史 @ 抢走 | 甲失败乙换话题、引用冲突、多次继承、迟到 @ 或回执、混批未决和重试来源 | [群运行时](../../test/qq_group_runtime_v042137_test.dart) · [任务恢复](../../test/qq_recovery_v042148_test.dart) |
 | QQ 群收藏 | 跨批次跟图，插图、关闭或失效后仍声称成功 | 同人和明确引用优先，实际检查写盘、关闭、拒绝与重复 | [群聊验证](../../test/qq_group_runtime_v042137_test.dart) |
 | 装饰开启条件 | 辅助导航开启时星群与鲸尾意外静止 | 比对间隔帧与关闭后的帧，同时核文字位置 | [控件验证](../../test/whale_controls_v568_test.dart) |
 | 鱼缸岛外发 | 问询、拟稿、代回、相近昵称与延迟约见可能被当成立即操作 | 相同意图同时测合法命令、询问和错误工具参数，按真实请求计数，完成后查对方及回报依据 | [聊天](../../test/fishbowl_dsh_chat_test.dart) · [直发](../../test/fishbowl_dsh_process_test.dart) · [延期](../../test/fishbowl_dsh_scheduling_test.dart) |

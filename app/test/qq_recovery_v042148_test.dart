@@ -281,6 +281,82 @@ void main() {
     expect(await probe('five','unknown'),isNull);
     expect((await probe('six','origin-b'))?.id,b.id);
   });
+  test('R29.7.8 same sender can quote the first receipt after two failed continuations', () async {
+    final tasks = QqReplyTasks(store);
+    final original = await claim((await add('question',mention:true))!);
+    store.received(original,1,platformId:'confirmed-id',platformIndex:'confirmed-index');
+    await tasks.confirmed(original,1,'已确认的第一段',false,'');
+    await store.mark(original,'sent_archive_failed');
+    var previous = original;
+    for (var i=0; i<2; i++) {
+      now += 1000;
+      final next = await claim((await add('again-$i'))!);
+      final old = (await tasks.pending(next,now,'policy'))!;
+      expect(old.id,previous.id);
+      expect(await tasks.consume(next,old,cancel:false),isTrue);
+      await tasks.saveDraft(next,{'raw':'旧稿不可重发'});
+      await tasks.failure(next,'group_boundary');
+      await store.mark(next,'failed');
+      previous = next;
+    }
+    Future<QqPendingReply?> probe(String id,{String index='confirmed-index',String sender='peer'}) async {
+      now += 1000;
+      final next = await claim((await add(id,sender:sender,reply:'confirmed-id',
+          context:QqMessageMaterial(kind:'quote',reference:index).encode()))!);
+      final candidate = await tasks.pending(next,now,'policy');
+      await store.mark(next,'watching');
+      return candidate;
+    }
+    expect(await probe('wrong-index',index:'wrong-index'),isNull);
+    expect(await probe('other',sender:'bystander'),isNull);
+    final match = (await probe('right'))!;
+    expect(match.id,previous.id);
+    expect(match.hint['confirmed_delivered'],['已确认的第一段']);
+    expect(match.hint['platform_confirmed'],isTrue);
+    expect(match.draft,isNull);
+  });
+  test('R29.7.8 late receipt cannot consume or cancel another sender’s pending task', () async {
+    final tasks = QqReplyTasks(store);
+    final original = await claim((await add('original',mention:true))!);
+    await store.mark(original,'failed');
+    now += 1000;
+    final target = (await add('follow',text:'继续'))!;
+    final mixed = await claim((await add('other',sender:'other',reply:'late-receipt'))!);
+    final prior = (await tasks.pending(mixed,now,'policy',targetSeq:target))!;
+    await (await db.database).insert('qq_archive',{
+      'id':'late-confirmation','conversation_id':cid,'platform_id':'late-receipt',
+      'sender':'assistant','role':'assistant','content':'这是另一件事',
+      'observed_at':now,'received_at':now,
+    });
+    expect(await tasks.consume(mixed,prior,cancel:false,targetSeq:target),isFalse);
+    expect(await tasks.consume(mixed,prior,cancel:true,targetSeq:target),isFalse);
+    expect((await tasks.pending(mixed,now,'policy',targetSeq:target))?.id,original.id);
+    // A trusted direct mention of the original speaker still wins.
+    expect(await add('follow',text:'继续',mention:true),target);
+    expect(await tasks.consume(mixed,prior,cancel:false,targetSeq:target),isTrue);
+  });
+  test('R29.7.8 quote retry drops the stale addressee and cannot repeat or restart an illustration', () async {
+    final tasks = QqReplyTasks(store);
+    final recovery = QqReplyRecovery(store);
+    final first = (await add('first'))!;
+    final batch = await claim((await add('other',sender:'other'))!);
+    await tasks.addressed(batch,targetSeq:first);
+    await tasks.saveDraft(batch,{'raw':'不能复用'});
+    await store.mark(batch,'generated',text:'不能复用');
+    expect(await recovery.recheckQuote(batch,now),isTrue);
+    final retry = (await recovery.claim(batch.fence,cid,now,'policy'))!;
+    expect(retry.recoveryTarget,isNull);
+    expect(retry.id,batch.id);
+    await store.mark(retry,'generating');
+    expect(await recovery.recheckQuote(retry,now),isFalse);
+    await store.mark(retry,'context_invalidated');
+    now += 1000;
+    await add('second');
+    final paid = await claim((await add('more',sender:'other'))!);
+    await tasks.saveDraft(paid,{QqReplyTasks.illustrationStartedKey:true});
+    await store.mark(paid,'generated');
+    expect(await recovery.recheckQuote(paid,now),isFalse);
+  });
   test('R29.7.5 an inherited mention is evidence only, never a new retry target', () async {
     final tasks = QqReplyTasks(store);
     final recovery = QqReplyRecovery(store);

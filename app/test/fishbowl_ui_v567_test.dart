@@ -186,7 +186,12 @@ void main() {
     final phone = find.byTooltip('岛上通信记录');
     final album = find.byTooltip('岛上相册');
     expect(find.descendant(of: find.byType(AppBar), matching: phone), findsOneWidget);
-    expect(tester.getCenter(phone).dx, greaterThan(tester.getCenter(album).dx));
+    // R29.7.8 Only the first two actions swap places, including on narrow screens.
+    final refresh = find.byTooltip('刷新');
+    final settings = find.byTooltip('设置');
+    expect(tester.getCenter(phone).dx, lessThan(tester.getCenter(album).dx));
+    expect(tester.getCenter(album).dx, lessThan(tester.getCenter(refresh).dx));
+    expect(tester.getCenter(refresh).dx, lessThan(tester.getCenter(settings).dx));
 
     Future<void> openMenu() async {
       await tester.tap(phone);

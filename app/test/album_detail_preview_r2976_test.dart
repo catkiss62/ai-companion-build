@@ -67,6 +67,111 @@ void main() {
     fail('Detail did not finish resolving');
   }
 
+  Widget tile({String thumb='portable', String? original='old', double dpr=2,
+      String rev='slot', Future<File> Function(String)? resolve}) {
+    return MediaQuery(
+      data: MediaQueryData(devicePixelRatio:dpr),
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(child: SizedBox.square(dimension:160,
+          child: AlbumDetailPreview.grid(
+            revision: rev, thumbnail: thumb, original: original,
+            fileFor: resolve ?? (name) async {reads.add(name); return file(name);},
+            missing: const SizedBox(key:missing),
+          ),
+        )),
+      ),
+    );
+  }
+
+  testWidgets('R29.7.8 grid covers its physical short side and skips a needless original', (tester) async {
+    // The portable file's long edge is 256, its short edge only 175.
+    final before = file('portable').readAsBytesSync();
+    await tester.pumpWidget(tile(dpr:1.25));
+    final portrait = (await decoded(tester))!;
+    expect(portrait.width, closeTo(200,1));
+    expect(portrait.height, closeTo(200*1216/832,1));
+    expect(tester.widget<Image>(find.byType(Image)).fit, BoxFit.cover);
+    expect(reads, ['portable','old']);
+    await tester.pumpWidget(tile(dpr:1.25));
+    await tester.pump();
+    expect(reads, ['portable','old']);
+    reads.clear();
+    await tester.pumpWidget(tile(original:'large'));
+    final landscape = (await decoded(tester))!;
+    expect((landscape.width,landscape.height),(640,320));
+    expect(reads, ['portable','large']);
+    reads.clear();
+    await tester.pumpWidget(tile(thumb:'fresh'));
+    expect((await decoded(tester))!.height,320);
+    expect(reads,['fresh']);
+    await tester.pumpWidget(tile(thumb:'fresh',dpr:5));
+    expect((await decoded(tester))!.height,closeTo(512,1));
+    expect(reads,['fresh','fresh']);
+    expect(file('portable').readAsBytesSync(),before);
+    expect(root.listSync(),hasLength(6));
+  });
+
+  testWidgets('R29.7.8 grid bounds a panorama and falls back when the original is unavailable', (tester) async {
+    final wide = file('wide');
+    try {
+      await tester.runAsync(() => png('wide',2400,240));
+      await tester.pumpWidget(tile(thumb:'broken',original:'wide'));
+      final image = (await decoded(tester))!;
+      expect((image.width,image.height),(1000,100));
+      for (final name in <String?>['wide','gone','broken','tiny',null]) {
+        await tester.pumpWidget(tile(original:name));
+        // A capped panorama delivers fewer pixels across a crop than this thumbnail.
+        expect((await decoded(tester))!.width,175);
+      }
+      await tester.pumpWidget(tile(thumb:'gone',original:'broken'));
+      expect(await decoded(tester),isNull);
+    } finally {
+      if (wide.existsSync()) wide.deleteSync();
+    }
+  });
+
+  testWidgets('R29.7.8 grid rechecks a recovered file and keys the same path by save revision', (tester) async {
+    final slot = file('grid-slot');
+    try {
+      await tester.pumpWidget(tile(original:'grid-slot'));
+      expect((await decoded(tester))!.width,175);
+      await tester.pumpWidget(const SizedBox.shrink());
+      file('old').copySync(slot.path);
+      await tester.pumpWidget(tile(original:'grid-slot'));
+      expect((await decoded(tester))!.width,closeTo(320,1));
+      final before = tester.widget<Image>(find.byType(Image)).image;
+      await tester.pumpWidget(tile(original:'grid-slot',rev:'other'));
+      expect((await decoded(tester))!.width,closeTo(320,1));
+      expect(tester.widget<Image>(find.byType(Image)).image,isNot(equals(before)));
+      file('large').copySync(slot.path);
+      await tester.pumpWidget(tile(original:'grid-slot',rev:'newer'));
+      expect((await decoded(tester))!.width,640);
+    } finally {
+      if (slot.existsSync()) slot.deleteSync();
+    }
+  });
+
+  testWidgets('R29.7.8 fast scroll discards queued probes and ignores old results', (tester) async {
+    final gate = Completer<File>();
+    await tester.pumpWidget(Wrap(
+      textDirection: TextDirection.ltr,
+      children: List.generate(10, (i) => SizedBox.square(dimension:80,
+        child: tile(thumb:'slow-$i',resolve:(name) {
+          reads.add(name);
+          return gate.future;
+        }),
+      )),
+    ));
+    expect(reads, ['slow-0','slow-1']);
+    await tester.pumpWidget(tile(thumb:'fresh'));
+    gate.complete(file('portable'));
+    await tester.pump();
+    expect((await decoded(tester))!.height,320);
+    expect(reads, ['slow-0','slow-1','fresh']);
+    expect(tester.takeException(),isNull);
+  });
+
   testWidgets('a valid 256 px portable file upgrades without writing or reloading on tag edits', (tester) async {
     final before = file('portable').readAsBytesSync();
     await tester.pumpWidget(card());

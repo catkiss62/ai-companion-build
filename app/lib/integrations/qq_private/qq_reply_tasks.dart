@@ -24,6 +24,7 @@ class QqPendingReply {
     catch (_) {return {};}
   }
   List<Map> get confirmations => (delivery['confirmed'] as List? ?? []).whereType<Map>().toList();
+  List<Map> get inheritedConfirmations => (inherited['confirmed'] as List? ?? []).whereType<Map>().toList();
   bool get imageMissing => delivery['group_image_required']==true && !confirmations.any((p)=>p['image']==true);
   bool get allConfirmed => delivery['planned'] is int && (delivery['planned'] as int)>0 &&
       confirmations.length==delivery['planned'] && !imageMissing;
@@ -37,11 +38,11 @@ class QqPendingReply {
   }
   Map<String, Object?> get hint => {
     'previous_request_unfinished':!allConfirmed,
-    'platform_confirmed':confirmations.isNotEmpty || delivered.isNotEmpty || row['stage']=='sent_archive_failed',
+    'platform_confirmed':confirmations.isNotEmpty || inheritedConfirmations.isNotEmpty || delivered.isNotEmpty || row['stage']=='sent_archive_failed',
     'all_parts_confirmed':allConfirmed,
     if(imageMissing)'image_confirmed':false,
     if(delivery['planned'] is int)'planned_parts':delivery['planned'],
-    'confirmed_parts':[...(inherited['confirmed'] as List? ?? []),...confirmations],
+    'confirmed_parts':[...inheritedConfirmations,...confirmations],
     'requests': requests,
     'stage': row['stage'], 'failure_phase': row['failure_phase'],
     'confirmed_delivered':{...(inherited['confirmed'] as List? ?? []).whereType<Map>().map((p)=>p['text']).whereType<String>(),
@@ -80,11 +81,11 @@ class QqReplyTasks {
   }
   static Map<String,Object?> _inherited(QqPendingReply pending) {
     final parts=<String,Map>{};
-    for(final raw in [...(pending.inherited['confirmed'] as List? ?? []),
+    for(final raw in [...pending.inheritedConfirmations,
       ...pending.confirmations.map((p)=>{...p,'operation':pending.id}),
       if(pending.confirmations.isEmpty)for(var i=0;i<pending.delivered.length;i++)
         {'operation':pending.id,'sequence':i+1,'text':pending.delivered[i]}]) {
-      if(raw is Map)parts['${raw['operation']}:${raw['sequence']}']=raw;
+      parts['${raw['operation']}:${raw['sequence']}']=raw;
     }
     return {'unknown':pending.row['stage']=='send_uncertain' || pending.inherited['unknown']==true,'confirmed':parts.values.toList()};
   }
@@ -217,12 +218,14 @@ class QqReplyTasks {
   static bool _relatedQuotes(QqBatch b, Object? sender,
       List<Map<String,Object?>> requests, List<Map<String,Object?>> receipts,
       QqPendingReply pending) {
+    // Continuation moves confirmed parts, not the original archive IDs. Keep
+    // the same sender and two-field checks even after several failed retries.
+    final sources = <Map>[...requests,...receipts,...pending.confirmations,...pending.inheritedConfirmations];
     for (final row in b.rows.where((r) => r['sender'] == sender)) {
       final id = row['reply_to'] as String? ?? '';
       final material = QqMessageMaterial.fromRow(row);
       final index = material.reference;
       if (id.isEmpty && index.isEmpty && material.kind != 'quote') continue;
-      final sources = <Map>[...requests,...receipts,...pending.confirmations];
       if (!sources.any((r)=>QqArchiveReader.matchesReceipt(id,index,r))) return false;
     }
     return true;
@@ -299,8 +302,12 @@ class QqReplyTasks {
       final mentions = await sql.rawQuery("SELECT seq FROM qq_archive WHERE conversation_id=? "
           "AND role='user' AND mentioned=1 AND seq IN (SELECT value FROM json_each(?)) "
           "ORDER BY seq DESC LIMIT 1", [b.cid,jsonEncode(b.rows.map((r)=>r['seq']).toList())]);
-      if (b.rows.any((r) => r['sender'] != target['sender']) &&
-          mentions.isNotEmpty && mentions.single['seq'] != target['seq']) return false;
+      if (b.rows.any((r) => r['sender'] != target['sender'])) {
+        final strongest = mentions.isNotEmpty ? mentions.single['seq'] :
+            await QqArchiveReader(sql).latestAssistantQuote(b.rows,stamp:[],
+                resetAt:int.tryParse(b.fence.identity['conversation_context_reset_at']??'')??0);
+        if (strongest != null && strongest != target['seq']) return false;
+      }
     }
     final sources={...(jsonDecode(fresh['sources'] as String) as List).cast<int>(),
       ...(jsonDecode(pending.row['sources'] as String) as List).cast<int>()}.toList()..sort();

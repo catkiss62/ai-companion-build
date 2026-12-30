@@ -2068,6 +2068,55 @@ void main(){
     });
   }
 
+  for (final scenario in ['draft','boundary','same','mention']) {
+    test('R29.7.8 assistant receipt confirmed after target selection: $scenario', () async {
+      final first = event('first','这件事你觉得呢？')
+        ..['message_reference'] = {'message_id':'late-receipt'};
+      await runtime.accept(first,group:true);
+      await runtime.accept(event('other','另外一件事',sender:'other',mention:scenario=='mention'),group:true);
+      final sql = await db.database;
+      final rows = await store.pending(cid());
+      final selected = scenario=='same' ? rows.first['seq'] : rows.last['seq'];
+      var inserted=false, bodies=0;
+      Future<void> confirm() async {
+        if (inserted) return;
+        inserted=true;
+        await sql.insert('qq_archive',{
+          'id':'confirmation','conversation_id':cid(),'platform_id':'late-receipt',
+          'sender':'assistant','role':'assistant','content':'刚发的消息',
+          'observed_at':clock.millisecondsSinceEpoch,'received_at':clock.millisecondsSinceEpoch,
+        });
+      }
+      handler=(r,payload) async {
+        if (payload['stream']==true) {
+          if (scenario!='boundary') await confirm();
+          return _sse(++bodies==1 ? '最初的回答' : '重新判断后的回答');
+        }
+        if (payload['max_tokens']==60) {
+          if (scenario=='boundary') await confirm();
+          return _json({'safe':true});
+        }
+        return _json({'participation':'direct','reply_target':'reply_$selected'});
+      };
+      await runtime.process(cid());
+      expect(inserted,isTrue);
+      final changed = scenario=='draft' || scenario=='boundary';
+      if (changed) {
+        expect(api.sent,isEmpty);
+        final task=(await sql.query('qq_reply_tasks')).single;
+        expect(task['stage'],'interrupted');
+        expect(task['addressed'],0);
+        expect(task['draft'],isNot(contains('最初的回答')));
+      }
+      await runtime.process(cid());
+      await runtime.process(cid());
+      expect(bodies,changed ? 2 : 1);
+      expect(api.sent.single['messageId'],scenario=='mention' ? 'other' : 'first');
+      expect(api.sent.single['text'],changed ? '重新判断后的回答' : '最初的回答');
+      expect(await store.pending(cid()),isEmpty);
+    });
+  }
+
   test('R19 a single JEV decision can target a standalone sticker without forcing a reply', () async {
     late String choice;
     await useJev(gateway((r) async {

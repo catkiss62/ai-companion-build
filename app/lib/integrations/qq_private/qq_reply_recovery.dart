@@ -35,6 +35,25 @@ class QqReplyRecovery {
     await store.markInTransaction(sql,b,'failed');
     return _schedule(sql,b,now);
   });
+  // The inbox cursor has already passed this batch. A newly verified quote
+  // has no separate attention event like a late @. Reuse the normal fenced
+  // retry queue once, retaining the original deadline and no old addressee.
+  Future<bool> recheckQuote(QqBatch b, int now) => store.write(b.fence, (sql) async {
+    if (!b.group || !b.rows.any((r) => r['sender'] != b.rows.last['sender'])) return false;
+    final row = (await sql.query('qq_reply_tasks', where:'id=? AND conversation_id=? AND valid=1',
+        whereArgs:[b.id,b.cid])).firstOrNull;
+    if (row == null || !const {'generating','generated'}.contains(row['stage']) ||
+        !unsent(row) || now - (row['source_at'] as int) >= windowMs) return false;
+    final draft = decode(row['draft']);
+    if (draft.containsKey(key) || draft.containsKey(QqReplyTasks.triggersKey) ||
+        draft.containsKey('inherited_delivery') || draft[QqReplyTasks.illustrationStartedKey] == true ||
+        !await _eligible(sql,row,null)) return false;
+    await store.markInTransaction(sql,b,'interrupted',text:'',sticker:'');
+    await sql.update('qq_reply_tasks', {
+      'addressed':0, 'draft':jsonEncode({key:{'attempts':0,'next_at':now}}),
+    }, where:'id=?', whereArgs:[b.id]);
+    return true;
+  });
   Future<bool> defer(QqBatch b,int now) => store.write(b.fence,(sql) => _schedule(sql,b,now));
   Future<bool> _schedule(Transaction sql,QqBatch b,int now) async {
     final rows=await sql.query('qq_reply_tasks',where:'id=? AND valid=1',whereArgs:[b.id],limit:1);

@@ -729,14 +729,28 @@ class QqRuntime {
       }
       String prompt;String data;
       final boundOwnerReplySeq = ownerSeq();
-      // A changed @ after generation needs a fresh reply, not a re-addressed
-      // draft. Leave the upgrade pending so the next claim can take it.
-      Future<bool> targetStillCurrent() async {
+      // Re-resolve platform evidence after async generation. A late @ has
+      // its own event. A newly verified quote needs a fresh participation
+      // decision on the original batch, never a re-addressed draft.
+      Future<bool> targetStillCurrent({bool consume = true}) async {
         final target = mixed ? replyRow['seq'] as int : null;
-        final latest = await store.directMentionSeqs(b,consume:true,expectedTarget:target);
-        mentioned = latest.isNotEmpty;
-        if (target == null || !mentioned ||
-            QqGroupJudge.dayTarget(b.rows,latest)?['seq'] == target) return true;
+        final proof = <Map<String,Object?>>[];
+        final freshQuote = mixed && !mentioned
+            ? await reader.latestAssistantQuote(b.rows,resetAt:reset,stamp:proof) : null;
+        final latest = await store.directMentionSeqs(b,consume:consume,expectedTarget:target);
+        if (consume) mentioned = latest.isNotEmpty;
+        if (target == null) return true;
+        final selected = QqGroupJudge.dayTarget(b.rows,latest,quote:freshQuote,suggestion:target);
+        if (selected?['seq'] == target && (latest.isNotEmpty || freshQuote != null || quote == null)) {
+          if (latest.isEmpty && freshQuote != quote) {
+            batchStamp.addAll(proof);
+            quote = freshQuote;
+          }
+          return true;
+        }
+        if (!consume) return false;
+        if (latest.isEmpty && freshQuote != null && await current() &&
+            await QqReplyRecovery(store).recheckQuote(b,now().millisecondsSinceEpoch)) return false;
         await store.mark(b,'context_invalidated');
         return false;
       }
@@ -967,6 +981,7 @@ class QqRuntime {
       var raw=songReceipt.isNotEmpty ? songReceipt : offeredMenu != null ? '想听哪首？' : recovered?.raw ?? (reusedDraft?['raw'] is String?reusedDraft!['raw'] as String:await generator.generate(channel:channel,firstModel:model,firstEffort:await FirstChannelModel.readEffort(store.db),
         secondEffort:ReasoningEffort.fromApiName(await store.db.getSetting('reasoning_effort')),
         messages:[{'role':'system','content':prompt},{'role':'user','content':data}],usageLane:b.group?'qq_group_reply':'qq_private_reply'));
+      if (mixed && !await targetStillCurrent()) return;
       final collectCaption=QqCollectCandidate.caption(raw) ??
           (plan.requested ? collection?.acceptedCaption(raw) : null);
       raw=QqCollectCandidate.visible(raw);
@@ -977,10 +992,7 @@ class QqRuntime {
       final collectingAuthor = plan.requester ?? collection?.source['sender'];
       Future<bool> collectionCurrent() async {
         if (!await current()) return false;
-        if (mixed) {
-          final direct = await store.directMentionSeqs(b);
-          if (direct.isNotEmpty && QqGroupJudge.dayTarget(b.rows,direct)?['seq'] != replyRow['seq']) return false;
-        }
+        if (mixed && !await targetStillCurrent(consume:false)) return false;
         final later = await (await store.db.database).query('qq_archive',
           columns:['content','mentioned'],
           where:"conversation_id=? AND role='user' AND sender=? AND seq>? "
@@ -1240,6 +1252,7 @@ class QqRuntime {
       if (!await targetStillCurrent()) return;
       if (deferredContinuation != null && !await tasks.consume(b,deferredContinuation,
           cancel:false,targetSeq:replyRow['seq'] as int)) {
+        if (!await targetStillCurrent()) return;
         await store.mark(b,'context_invalidated');return;
       }
       var partStartedAt=0,confirmedParts=0;
