@@ -277,6 +277,16 @@ class ProactiveEngine {
   late final CedarToyAutonomyEngine cedarToyAutonomy =
       CedarToyAutonomyEngine(db: db, ai: ai, secureConfig: secureConfig);
 
+  static bool canOfferIslandStory({
+    required bool forceForDebug,
+    required bool nightContact,
+    required bool userBusy,
+    required bool beforeWake,
+    required double fatigue,
+  }) =>
+      !forceForDebug && !nightContact && !userBusy && !beforeWake &&
+      fatigue < DesireCorePolicy.fatigueRestGate;
+
   Future<String> continueCedarActivityIfDue({required DateTime now}) async {
     if ((await db.getSetting('transfer_lock')) == '1' ||
         !(await db.brainWorkAllowed())) {
@@ -765,7 +775,13 @@ class ProactiveEngine {
         );
         thoughtsById.addEntries(thoughts.map((thought) => MapEntry(thought.id, thought)));
         final unifiedCandidates = previewCandidates.toList(growable: true);
-        if(!forceForDebug && !nightContact && !userBusy && !dailyWake.beforeWake(evaluationStartedAt) && fatigue<DesireCorePolicy.fatigueRestGate){
+        if (canOfferIslandStory(
+          forceForDebug: forceForDebug,
+          nightContact: nightContact,
+          userBusy: userBusy,
+          beforeWake: dailyWake.beforeWake(evaluationStartedAt),
+          fatigue: fatigue,
+        )) {
           try {
             islandOffer=await IslandStories(db).offer(evaluationStartedAt);
             if(islandOffer!=null) unifiedCandidates.add(DesireIntent(drive:DriveKey.social,score:IslandStories.impulse(islandOffer),
@@ -936,9 +952,6 @@ class ProactiveEngine {
                   const Duration(hours: 24),
             )
             .toList(growable: false);
-        final recentIntentKinds = recentFeedback
-            .map((item) => item.intentKind)
-            .toList(growable: false);
         final lastNightUserAt = nightContact ? await db.lastUserMessageAt() : null;
         final nightFeedback = nightContact ? await (await db.database).rawQuery('''
           SELECT f.* FROM proactive_feedback f JOIN proactive_history h ON h.message_id=f.proactive_message_id
@@ -968,10 +981,6 @@ class ProactiveEngine {
           });
           unifiedCandidates.sort((a,b) => b.score.compareTo(a.score));
         }
-        final recentTopicKeys = recentFeedback
-            .map((item) => item.topicKey)
-            .where((value) => value.trim().isNotEmpty)
-            .toList(growable: false);
         final recentSourceTypes = await db.recentDeliveredProactiveSourceTypes(
           now: evaluationStartedAt,
           limit: 8,
@@ -990,9 +999,8 @@ class ProactiveEngine {
         selection = ProactiveSelectionPolicy.select(
           candidates: unifiedCandidates,
           thoughtsById: thoughtsById,
-          recentIntentKinds: recentIntentKinds,
+          recentFeedback: recentFeedback,
           recentSourceTypes: recentSourceTypes,
-          recentTopicKeys: recentTopicKeys,
           now: evaluationStartedAt,
           readySinceByThoughtId: readySinceByThoughtId,
           recentBehaviors: recentBehaviors,

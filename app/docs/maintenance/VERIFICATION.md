@@ -17,6 +17,11 @@ flutter test --timeout 150s test/r09_*_test.dart test/r10_*_test.dart test/first
 | 提示词/路由/预算 | 对应卡测试，输入装配、截断/终止、停止、重试与费用边界；真实模型另验 |
 | 数据库/存档/跨进程 | 事务身份、恢复、目录交换、并发与故障注入；再按当前工作流完整回归 |
 | 原生语音/Live2D/悬浮 | 原生检查及 Android 构建、真机生命周期与声音/画面；Flutter 测试不能替代 |
+| 鱼缸岛主动分享 | 同一经历对照未回应与已回应、异源分享与同源重复、休息领跑、模型不说和实际入聊。缺少时间或主题证据时保留原冷却 |
+
+~~~sh
+flutter test --timeout 150s test/island_share_quality_v595_test.dart test/fishbowl_sharing_v588_test.dart test/proactive_selection_policy_v0403_test.dart test/proactive_night_v042142_test.dart
+~~~
 
 ```sh
 # 只验证活动门禁清单完整性，不会执行所有门禁

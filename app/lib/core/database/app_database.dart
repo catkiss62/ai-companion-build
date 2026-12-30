@@ -5980,6 +5980,7 @@ class AppDatabase {
         'topic_hash',
         'status',
         'started_at',
+        'finished_at',
       ],
       where: 'started_at >= ?',
       whereArgs: <Object?>[

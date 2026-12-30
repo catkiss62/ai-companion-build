@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import '../models/desire_state.dart';
+import '../models/proactive_feedback.dart';
 import '../models/thought.dart';
 import 'desire_engine.dart';
 import 'proactive_presentation.dart';
@@ -119,7 +120,8 @@ class ProactiveSelectionPolicy {
   static ProactiveSelectionResult? select({
     required List<DesireIntent> candidates,
     required Map<String, CompanionThought> thoughtsById,
-    required List<String> recentIntentKinds,
+    List<ProactiveFeedback>? recentFeedback,
+    List<String> recentIntentKinds = const [],
     List<String> recentSourceTypes = const [],
     List<String> recentTopicKeys = const [],
     required DateTime now,
@@ -131,7 +133,11 @@ class ProactiveSelectionPolicy {
     bool night = false,
   }) {
     if (candidates.isEmpty) return null;
-    final recent = recentIntentKinds
+    // Keep the timed feedback together. Kind/topic lists alone can still
+    // score repetition but cannot prove that a cooldown covers the same send.
+    assert(recentFeedback == null ||
+        (recentIntentKinds.isEmpty && recentTopicKeys.isEmpty));
+    final recent = (recentFeedback?.map((f) => f.intentKind) ?? recentIntentKinds)
         .map((value) => value.trim())
         .where((value) => value.isNotEmpty)
         .take(8)
@@ -141,7 +147,7 @@ class ProactiveSelectionPolicy {
         .where((value) => value.isNotEmpty)
         .take(8)
         .toList(growable: false);
-    final recentTopics = recentTopicKeys
+    final recentTopics = (recentFeedback?.map((f) => f.topicKey) ?? recentTopicKeys)
         .map((value) => canonicalTopic(value))
         .where((value) => value.isNotEmpty)
         .take(8)
@@ -189,17 +195,6 @@ class ProactiveSelectionPolicy {
         final repeatedNewestTopicDepth = recentTopics.isEmpty
             ? 0
             : _repeatDepth(recentTopics, recentTopics.first);
-        final cooldownPenalty = repetition
-            ? _behaviorCooldownPenalty(
-                candidate: effectiveCandidate,
-                thought: thought,
-                behaviorKind: behaviorKind,
-                sourceType: sourceType,
-                intentKind: intentKind,
-                recent: recentBehaviors,
-                now: now,
-              )
-            : 0.0;
         final intentPenalty = repetition
             ? switch (repeatDepth) {
                 0 => 0.0,
@@ -207,6 +202,19 @@ class ProactiveSelectionPolicy {
                 2 => 0.18,
                 _ => 0.26,
               }
+            : 0.0;
+        final cooldownPenalty = repetition
+            ? _behaviorCooldownPenalty(
+                candidate: effectiveCandidate,
+                thought: thought,
+                behaviorKind: behaviorKind,
+                sourceType: sourceType,
+                intentKind: intentKind,
+                intentPenalty: intentPenalty,
+                feedback: recentFeedback ?? const [],
+                recent: recentBehaviors,
+                now: now,
+              )
             : 0.0;
         final topicPenalty = repetition
             ? switch (topicRepeatDepth) {
@@ -475,12 +483,42 @@ class ProactiveSelectionPolicy {
   static bool isGameTopic(String topicKey) =>
       canonicalTopic(topicKey).startsWith('game:');
 
+  // The feedback and behavior windows have different lengths and can contain
+  // unrelated actions. Only match an actual send in the leading social run.
+  static bool _overlapsOtherShare(
+    Map<String, Object?> event,
+    List<ProactiveFeedback> feedback,
+    DateTime now,
+  ) {
+    final source = (event['behavior_kind'], event['source_type']);
+    if (source != ('game_share', 'mcp') &&
+        source != ('public_web_share', 'public_web')) return false;
+    final start = event['started_at'];
+    final end = event['finished_at'];
+    if (start is! int || end is! int || end > now.millisecondsSinceEpoch) {
+      return false;
+    }
+    for (final item in feedback.take(8)) {
+      if (item.intentKind != 'social_share') break;
+      final sent = item.sentAt.millisecondsSinceEpoch;
+      if (sent < start || sent > end) continue;
+      final topic = item.topicKey.trim().toLowerCase();
+      if (topic.isNotEmpty &&
+          sha256.convert(utf8.encode(topic)).toString() == event['topic_hash']) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static double _behaviorCooldownPenalty({
     required DesireIntent candidate,
     required CompanionThought? thought,
     required String behaviorKind,
     required String sourceType,
     required String intentKind,
+    required double intentPenalty,
+    required List<ProactiveFeedback> feedback,
     required List<Map<String, Object?>> recent,
     required DateTime now,
   }) {
@@ -532,7 +570,14 @@ class ProactiveSelectionPolicy {
       }
       if ((event['intent_kind']?.toString() ?? '') == intentKind &&
           age < const Duration(minutes: 90)) {
-        penalty = penalty < 0.18 ? 0.18 : penalty;
+        // Keep the larger of the two charges for this send. Another event
+        // can still impose its full cooldown, regardless of iteration order.
+        final overlaps = candidate.reasonSource == 'fishbowl_share' &&
+            intentKind == 'social_share' &&
+            intentPenalty > 0 &&
+            _overlapsOtherShare(event, feedback, now);
+        final remaining = overlaps ? 0.18 - intentPenalty : 0.18;
+        if (remaining > penalty) penalty = remaining;
       }
       if ((event['source_type']?.toString() ?? '') == sourceType &&
           age < const Duration(minutes: 60)) {

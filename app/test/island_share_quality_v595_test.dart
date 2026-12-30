@@ -4,7 +4,9 @@ import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_keepsakes.dart';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/desire/desire_core_policy.dart';
 import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
+import 'package:ai_companion_localfirst/core/desire/proactive_engine.dart';
 import 'package:ai_companion_localfirst/core/desire/proactive_selection_policy.dart';
 import 'package:ai_companion_localfirst/core/models/desire_state.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
@@ -143,18 +145,20 @@ void main() {
   }
 
   const detail = '她竟然把最后一盏灯留给我了，真有点舍不得走。';
-  Future<void> gameShare(int minutes) async {
+  Future<void> priorShare(int minutes, {bool web = false}) async {
     final at = now.subtract(Duration(minutes: minutes));
-    final id = 'game-$minutes';
-    final topic = minutes > 90 ? 'game:fishing' : 'game:bottle_ecosystem';
+    final id = 'share-$minutes';
+    final topic = web ? 'public_web_candidate:sample'
+        : minutes > 90 ? 'game:fishing' : 'game:bottle_ecosystem';
     final event = await app.claimAutonomousBehavior(
-      heartbeatKey: id, behaviorKind: 'game_share', sourceType: 'mcp',
+      heartbeatKey: id, behaviorKind: web ? 'public_web_share' : 'game_share',
+      sourceType: web ? 'public_web' : 'mcp',
       intentKind: 'social_share', topicKey: topic,
       now: at.subtract(const Duration(seconds: 10)),
     );
     expect(event, isNotNull);
     await app.insertMessage(ChatMessage(
-      id: id, role: 'assistant', content: '游戏有新进展。', createdAt: at,
+      id: id, role: 'assistant', content: web ? '读到一篇文章。' : '游戏有新进展。', createdAt: at,
       isProactive: true, proactiveIntent: 'social_share',
     ));
     await app.createProactiveFeedback(
@@ -164,23 +168,43 @@ void main() {
         reasonTag: 'delivered', now: at.add(const Duration(seconds: 1)));
   }
 
-  Future<ProactiveSelectionResult> rank(IslandStory ticket, {bool rest = false}) async {
+  Future<ProactiveSelectionResult> rank(IslandStory ticket, {
+    bool rest = false, bool stronger = false, bool sameGame = false,
+  }) async {
     final feedback = await app.recentProactiveFeedback(limit: 8);
     return ProactiveSelectionPolicy.select(
       candidates: [
-        if (rest) DesireIntent(drive: DriveKey.fatigue, score: .8,
+        if (rest) const DesireIntent(drive: DriveKey.fatigue, score: .80,
             reason: '休息', wantAction: 'rest', reasonSource: 'drive_state'),
-        DesireIntent(drive: DriveKey.social, score: IslandStories.impulse(ticket),
-            reason: '岛上有件事', wantAction: 'share_thought', reasonSource: 'fishbowl_share'),
+        if (sameGame) const DesireIntent(drive: DriveKey.social, score: .95,
+            reason: '游戏进度', wantAction: 'share_thought',
+            reasonSource: 'mcp/cedar_game:bottle_ecosystem'),
+        if (!sameGame)
+          DesireIntent(drive: DriveKey.social, score: IslandStories.impulse(ticket),
+              reason: '岛上有件事', wantAction: 'share_thought', reasonSource: 'fishbowl_share'),
+        if (stronger) const DesireIntent(drive: DriveKey.curiosity, score: .90,
+            reason: '其他念头', wantAction: 'share_thought', reasonSource: 'drive_state'),
       ],
       thoughtsById: const {},
-      recentIntentKinds: feedback.map((f) => f.intentKind).toList(),
-      recentTopicKeys: feedback.map((f) => f.topicKey).toList(),
+      recentFeedback: feedback,
       recentSourceTypes: await app.recentDeliveredProactiveSourceTypes(now: now),
       recentBehaviors: await app.recentAutonomousBehaviors(now: now),
       now: now,
     )!;
   }
+
+  test('R29.7.11 busy, night, wake and fatigue still stop nomination', () {
+    bool allowed({bool busy = false, bool night = false, bool beforeWake = false,
+        bool debug = false, double fatigue = 0}) =>
+        ProactiveEngine.canOfferIslandStory(forceForDebug: debug,
+          nightContact: night, userBusy: busy, beforeWake: beforeWake, fatigue: fatigue);
+    expect(allowed(), isTrue);
+    expect(allowed(busy: true), isFalse);
+    expect(allowed(night: true), isFalse);
+    expect(allowed(beforeWake: true), isFalse);
+    expect(allowed(debug: true), isFalse);
+    expect(allowed(fatigue: DesireCorePolicy.fatigueRestGate), isFalse);
+  });
 
   test('R29.7.11 island replay separates ranking, rest and voluntary silence', () async {
     await add('lamp', detail);
@@ -200,8 +224,8 @@ void main() {
 
   test('R29.7.11 replay two game shares before and after a reply', () async {
     await add('lamp', detail);
-    await gameShare(180);
-    await gameShare(40);
+    await priorShare(180);
+    await priorShare(40);
     expect(await stories.offer(now), isNull);
     expect(await shared('lamp'), 0);
     await app.insertMessage(ChatMessage(id: 'reply', role: 'user', content: '好呀',
@@ -212,11 +236,90 @@ void main() {
     expect(result.repeatDepth, 2);
     expect(result.sourceRepeatDepth, 0);
     expect(result.repetitionPenalty, closeTo(.18, .0001));
-    expect(result.cooldownPenalty, closeTo(.18, .0001));
-    expect(result.intent.score, closeTo(.44, .0001));
-    expect(result.intent.score, lessThan(.52));
+    expect(result.cooldownPenalty, 0);
+    expect(result.intent.score, closeTo(.62, .0001));
+    expect(result.intent.score, greaterThanOrEqualTo(.52));
+    expect((await rank(ticket, stronger: true)).intent.reasonSource, 'drive_state');
+    expect(prompts, isEmpty);
+    decision['thought'] = '有点舍不得走';
+    expect(await deliver(ticket), 'fishbowl:fish1:lamp');
+    expect(prompts, hasLength(1));
+    expect(await shared('lamp'), isPositive);
+    expect(await stories.offer(now), isNull);
+    expect(await app.recentProactiveFeedback(), hasLength(2));
+    expect(await app.recentAutonomousBehaviors(now: now), hasLength(2));
+  });
+
+  test('R29.7.11 one game share keeps the stronger charge and same-game cooldown', () async {
+    await priorShare(40);
+    await add('lamp', detail);
+    final ticket = (await stories.offer(now))!;
+    final result = await rank(ticket);
+    expect(result.repetitionPenalty, closeTo(.10, .0001));
+    expect(result.cooldownPenalty, closeTo(.08, .0001));
+    expect(result.intent.score, closeTo(.58, .0001));
+    expect((await rank(ticket, sameGame: true)).cooldownPenalty, 1);
+
+    // A second, unrelated action must retain its own cooldown.
+    final other = await app.claimAutonomousBehavior(
+      heartbeatKey: 'played', behaviorKind: 'play_game', sourceType: 'mcp',
+      intentKind: 'social_share', now: now.subtract(const Duration(minutes: 12)),
+    );
+    await app.finishAutonomousBehavior(other, status: 'completed', reasonTag: 'played', now: now);
+    expect((await rank(ticket)).cooldownPenalty, closeTo(.18, .0001));
+  });
+
+  test('R29.7.11 require the same topic, send interval and continuous feedback', () async {
+    await add('lamp', detail);
+    await priorShare(40, web: true);
+    final ticket = (await stories.offer(now))!;
+    final sql = await app.database;
+    Future<void> change(Map<String, Object?> patch, double expected) async {
+      await sql.update('autonomous_behavior_events', patch);
+      expect((await rank(ticket)).cooldownPenalty, closeTo(expected, .0001));
+    }
+    final original = (await app.recentAutonomousBehaviors(now: now)).single;
+    await change({'finished_at': null}, .18);
+    await change({'finished_at': now.subtract(const Duration(minutes: 40, seconds: 2))
+        .millisecondsSinceEpoch}, .18);
+    await change({'finished_at': original['finished_at'], 'topic_hash': 'different'}, .18);
+    await change({'topic_hash': original['topic_hash'], 'source_type': 'unknown'}, .18);
+    await change({'source_type': 'public_web'}, .08);
+    await change({'status': 'failed'}, 0);
+    await change({'status': 'completed'}, .08);
+    await app.createProactiveFeedback(proactiveMessageId: 'break', intentKind: 'miss_you',
+        sentAt: now.subtract(const Duration(minutes: 30)));
+    await app.createProactiveFeedback(proactiveMessageId: 'newer', intentKind: 'social_share',
+        sentAt: now.subtract(const Duration(minutes: 20)));
+    expect((await rank(ticket)).cooldownPenalty, closeTo(.18, .0001));
+  });
+
+  test('R29.7.11 repeated island event stays closed, distinct event may compete', () async {
+    await add('sent', detail, sent: true, minutes: 10);
+    await add('copy', detail);
+    expect(await stories.offer(now), isNull);
+    await add('new', '没想到这回真的破纪录了。', kind: 'service');
+    final ticket = (await stories.offer(now))!;
+    expect(ticket.row['rid'], 'new');
+    expect((await rank(ticket)).intent.score, closeTo(.69, .0001));
     expect(prompts, isEmpty);
   });
+
+  for (final (fact, kind, base) in [
+    ('路上打了招呼，闲聊几句就道别。', 'visit', .27),
+    ('约好下午去书店。', 'visit', .40),
+    ('从车站到达广场。', 'trip', .53),
+  ]) {
+    test('R29.7.11 no automatic promotion for $kind at $base', () async {
+      await add('ordinary', fact, kind: kind);
+      final ticket = (await stories.offer(now))!;
+      expect(IslandStories.impulse(ticket), base);
+      await priorShare(40);
+      expect((await rank((await stories.offer(now))!)).intent.score, lessThan(.52));
+      expect(prompts, isEmpty);
+      expect(await shared('ordinary'), 0);
+    });
+  }
 
   test('one comparison, distinct facts and selection owns the correct receipt', () async {
     await add('older', '她竟然把最后一盏灯留给我了。', minutes: 54);

@@ -13,6 +13,8 @@
 | [daily_continuity_engine.dart](../../lib/core/continuity/daily_continuity_engine.dart) | 日常连续性 |
 | [grounding_engine.dart](../../lib/core/grounding/grounding_engine.dart) | 现实状态依据 |
 | [proactive_engine.dart](../../lib/core/desire/proactive_engine.dart) | 主动候选及后台创作调度入口 |
+| [island_stories.dart](../../lib/core/fishbowl/island_stories.dart) | 岛侧去重、提名、意愿和独立投递 |
+| [proactive_selection_policy.dart](../../lib/core/desire/proactive_selection_policy.dart) | 同类反馈、来源、行为冷却及候选排序 |
 
 ## 状态与边界
 
@@ -24,12 +26,17 @@
 
 调整频率先查资格、冷却、配额、去重及当前上下文，避免只改一个概率。新的感知字段需检查来源时间及是否意外触发新想法。
 
+鱼缸岛先看用户是否忙碌、夜间与起床时间、疲劳，以及最近 8 条中用户上次发言后是否已有两条主动消息。近 6 小时最多四件经历合为一个候选。按 shareCandidate、shareSelected、shareSkipped / shareNotRich、shareSent 分辨提名、胜出、不说与写入私聊。提名不能证明实际送达。岛侧独立投递不写通用反馈与行为表，核对同一经历须查岛侧记录。
+
+仅对岛侧候选，若已完成的游戏厅或网页分享与连续 social_share 反馈的非空主题哈希相同，且发送时间落在该行为的起止区间，则同类连续扣分与该条意图冷却取较重的一项。不能按反馈和行为行号配对。记录缺失、其他行为、同源与同主题冷却照旧。游戏厅即时投递仍独立，不能用它的指定分来比较胜率。
+
 ## 回归入口
 
 - [desire_core_policy_v031_test.dart](../../test/desire_core_policy_v031_test.dart)
 - [perception_snapshot_test.dart](../../test/perception_snapshot_test.dart)
 - [proactive_topic_evidence_test.dart](../../test/proactive_topic_evidence_test.dart)
 - [proactive_final_reply_retry_test.dart](../../test/proactive_final_reply_retry_test.dart)
+- [鱼缸岛参选与意愿回放](../../test/island_share_quality_v595_test.dart) · [投递与计数](../../test/fishbowl_sharing_v588_test.dart) · [通用排序](../../test/proactive_selection_policy_v0403_test.dart)
 
 上述为定位起点，不代表覆盖全部调用者。历史教训及证据见 [回归索引](REGRESSIONS.md)；执行方式见 [验证导航](VERIFICATION.md)。
 
