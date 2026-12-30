@@ -11,6 +11,7 @@ import '../../integrations/qq_private/qq_failure_history.dart';
 import '../../integrations/qq_private/qq_voice_usage.dart';
 import '../../integrations/qq_private/qq_illustration_audit.dart';
 import '../../integrations/qq_private/qq_addressing.dart';
+import '../../integrations/qq_private/qq_display_names.dart';
 import '../agent/agent_task_loop.dart';
 import '../self/dream_store.dart';
 import '../creative/creative_store.dart';
@@ -683,6 +684,8 @@ class PreflightDiagnosticsService {
       );
       (report['qqOperations'] as Map<String,Object?>)['recentAddressing'] =
         QqAddressing.auditRows(await db.getSetting(QqAddressing.diagnosticKey) ?? '[]');
+      (report['qqOperations'] as Map<String,Object?>)['recentGroupNames'] =
+        QqDisplayNames.diagnostics(await db.getSetting(QqDisplayNames.diagnosticKey) ?? '[]');
       (report['qqOperations'] as Map<String,Object?>)['recentVoiceChoices'] = [
         for(final row in QqVoiceUsage.decode(await db.getSetting(QqVoiceUsage.key) ?? '[]'))
           {for(final k in ['at','voice','language'])k:row[k]}];

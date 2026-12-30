@@ -89,15 +89,17 @@ class QqArchiveReader {
     _names[row['scope'] as String]=names;
     return _descriptors[cid]={...row,'name':row['kind']=='group'?names.group(row['target'] as String):'本人QQ私聊'};
   }
-  Future<Map<String,Object?>> _speaker(Map<String,Object?> row) async {
+  Future<Map<String,Object?>> _speaker(Map<String,Object?> row,
+      {Iterable<Map<String,Object?>>? grouped}) async {
     final d=await descriptor(row['conversation_id'] as String);
     final assistant=row['role']=='assistant',owner=row['owner']==1;
-    final label=d['kind']=='group' && !assistant
-      ?_names[d['scope']]?.member(d['target'] as String,row['sender'] as String):null;
+    final names=d['kind']=='group' && !assistant ? _names[d['scope']] : null;
+    final mentions=names?.mentionLabels(grouped??[row]);
     return {'speaker':assistant?'她':owner?'已确认本人':'群成员:${bound(row['sender'] as String,64)}',
       'speaker_key':QqDisplayNames.memberKey(row['conversation_id'] as String,row['sender'] as String).substring(0,12),
       'provenance_role':assistant?'ASSISTANT_HISTORY':owner?'REAL_USER_HISTORY':'GROUP_MEMBER_HISTORY',
-      if(label!=null && label.isNotEmpty)'display_name':QqDisplayNames.clean(label,80)};
+      if(names!=null)...names.speakerLabel(d['target'] as String,row['sender'] as String),
+      if(mentions!=null && mentions.isNotEmpty)'mentioned_members':mentions};
   }
   static String _slice(String text,int start,int count) {
     var a=start.clamp(0,text.length).toInt(),b=(start+count).clamp(0,text.length).toInt();
@@ -361,6 +363,9 @@ class QqArchiveReader {
 
     var encoded = jsonEncode(data());
     if (maxChars != null) {
+      if(encoded.length>maxChars && speaker.remove('mentioned_members')!=null) {
+        encoded=jsonEncode(data());
+      }
       for (var i = 0; encoded.length > maxChars && i < 40; i++) {
         if (imageCursor == null &&
             !ownTextOnly &&
@@ -591,17 +596,19 @@ class QqArchiveReader {
         }
       }
       final text=ordered.map((r)=>QqMessageText.project(r['content'] as String)).join('\n');
-      final speaker=await _speaker(row);
-      final block=jsonEncode({'seqs':ordered.map((r)=>r['seq']).toList(),'time':ordered.first['observed_at'],
+      final speaker=await _speaker(row,grouped:ordered);
+      final entry=<String,Object?>{'seqs':ordered.map((r)=>r['seq']).toList(),'time':ordered.first['observed_at'],
+        ...speaker,
         'speaker':row['role']=='assistant'?'她':row['owner']==1?'已确认本人':'群成员:${bound(row['sender'] as String,32)}',
-        'speaker_key':speaker['speaker_key'],if(speaker['display_name']!=null)'display_name':speaker['display_name'],
         if(spokenLanguages.isNotEmpty)'outgoing_voice_languages':spokenLanguages.toList(),
         'text':QqMessageMaterial.bound(text,400),
         'text_scope':row['role']=='assistant'?'assistant_history':legacy?'legacy_origin_unverified':'outer_sender_comment',
         if(group.any((r)=>(r['seq'] as int)>through))'already_sent_after_pending_input':true,
         if(materials.isNotEmpty)'unverified_material':materials,
         if(partial || text.length>400)'partial':true,
-        if(observations.isNotEmpty)'images_unverified_contents':observations});
+        if(observations.isNotEmpty)'images_unverified_contents':observations};
+      var block=jsonEncode(entry);
+      if(block.length+1>remaining && entry.remove('mentioned_members')!=null) block=jsonEncode(entry);
       if(block.length+1>remaining || stamp.length+evidence.length>280)break;
       blocks.add(block);remaining-=block.length+1;stamp.addAll(evidence);
     }
@@ -634,7 +641,9 @@ class QqArchiveReader {
         'trusted_direct_mention':row['mentioned']==1,
         if(row['mentioned']==1)'addressing':'@小鲸鱼（可信平台直接提及）',
         'has_image':material.imageOrigins.isNotEmpty};
-      final size=jsonEncode(item).length;if(size>remaining)break;
+      var size=jsonEncode(item).length;
+      if(size>remaining && item.remove('mentioned_members')!=null) size=jsonEncode(item).length;
+      if(size>remaining)break;
       result.add(item);remaining-=size;
     }
     if (prioritySeq == null) return result.reversed.toList();

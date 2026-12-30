@@ -276,8 +276,12 @@ class QqRuntime {
       mentioned:mentioned,replyTo:incoming.replyTo,images:urls.length,policy:policy(c,o));
     if(seq==null) return; // Platform duplicate is not a new message.
     // Optional display labels cannot recognize an owner or block reception.
-    if(group && author['username'] is String) {
-      try {await store.write(fence,(txn)=>QqDisplayNames.write(txn,scope(c),group:target,member:sender,nickname:author['username'] as String));} catch(_) {}
+    if(group) {
+      try {
+        await store.write(fence,(txn)=>QqDisplayNames.observe(txn,scope(c),
+            group:target,sender:sender,event:event,observedAt:at.millisecondsSinceEpoch,
+            outerText:incoming.text));
+      } catch(_) { /* Optional display metadata must not drop a message. */ }
     }
     _imageUrls.putIfAbsent(seq,()=>urls); // URLs are volatile; never enter snapshots or prompts.
     final cid=QqStore.conversationId(scope(c),group?'group':'private',target);
