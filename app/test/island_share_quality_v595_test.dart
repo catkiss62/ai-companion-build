@@ -4,6 +4,9 @@ import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_keepsakes.dart';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
+import 'package:ai_companion_localfirst/core/desire/proactive_selection_policy.dart';
+import 'package:ai_companion_localfirst/core/models/desire_state.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_client.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_identity.dart';
 import 'package:ai_companion_localfirst/core/fishbowl/island_outbox.dart';
@@ -138,6 +141,82 @@ void main() {
     final fence = (await app.captureBrainWorkFence())!;
     return (await stories.share(ticket, now, fence))?.id;
   }
+
+  const detail = '她竟然把最后一盏灯留给我了，真有点舍不得走。';
+  Future<void> gameShare(int minutes) async {
+    final at = now.subtract(Duration(minutes: minutes));
+    final id = 'game-$minutes';
+    final topic = minutes > 90 ? 'game:fishing' : 'game:bottle_ecosystem';
+    final event = await app.claimAutonomousBehavior(
+      heartbeatKey: id, behaviorKind: 'game_share', sourceType: 'mcp',
+      intentKind: 'social_share', topicKey: topic,
+      now: at.subtract(const Duration(seconds: 10)),
+    );
+    expect(event, isNotNull);
+    await app.insertMessage(ChatMessage(
+      id: id, role: 'assistant', content: '游戏有新进展。', createdAt: at,
+      isProactive: true, proactiveIntent: 'social_share',
+    ));
+    await app.createProactiveFeedback(
+      proactiveMessageId: id, sentAt: at, intentKind: 'social_share', topicKey: topic,
+    );
+    await app.finishAutonomousBehavior(event, status: 'completed',
+        reasonTag: 'delivered', now: at.add(const Duration(seconds: 1)));
+  }
+
+  Future<ProactiveSelectionResult> rank(IslandStory ticket, {bool rest = false}) async {
+    final feedback = await app.recentProactiveFeedback(limit: 8);
+    return ProactiveSelectionPolicy.select(
+      candidates: [
+        if (rest) DesireIntent(drive: DriveKey.fatigue, score: .8,
+            reason: '休息', wantAction: 'rest', reasonSource: 'drive_state'),
+        DesireIntent(drive: DriveKey.social, score: IslandStories.impulse(ticket),
+            reason: '岛上有件事', wantAction: 'share_thought', reasonSource: 'fishbowl_share'),
+      ],
+      thoughtsById: const {},
+      recentIntentKinds: feedback.map((f) => f.intentKind).toList(),
+      recentTopicKeys: feedback.map((f) => f.topicKey).toList(),
+      recentSourceTypes: await app.recentDeliveredProactiveSourceTypes(now: now),
+      recentBehaviors: await app.recentAutonomousBehaviors(now: now),
+      now: now,
+    )!;
+  }
+
+  test('R29.7.11 island replay separates ranking, rest and voluntary silence', () async {
+    await add('lamp', detail);
+    final ticket = (await stories.offer(now))!;
+    expect((await rank(ticket, rest: true)).intent.wantAction, 'rest');
+    final first = await rank(ticket);
+    expect(first.intent.reasonSource, 'fishbowl_share');
+    expect(first.intent.score, closeTo(.76, .0001));
+    expect(prompts, isEmpty);
+    expect(await shared('lamp'), 0);
+    decision = {'share': false};
+    expect(await deliver(ticket), isNull);
+    expect(prompts, hasLength(1));
+    expect(outbox.drafts, isEmpty);
+    expect(await shared('lamp'), -1);
+  });
+
+  test('R29.7.11 replay two game shares before and after a reply', () async {
+    await add('lamp', detail);
+    await gameShare(180);
+    await gameShare(40);
+    expect(await stories.offer(now), isNull);
+    expect(await shared('lamp'), 0);
+    await app.insertMessage(ChatMessage(id: 'reply', role: 'user', content: '好呀',
+        createdAt: now.subtract(const Duration(minutes: 20))));
+    final ticket = (await stories.offer(now))!;
+    final result = await rank(ticket);
+    expect(result.intentKind, 'social_share');
+    expect(result.repeatDepth, 2);
+    expect(result.sourceRepeatDepth, 0);
+    expect(result.repetitionPenalty, closeTo(.18, .0001));
+    expect(result.cooldownPenalty, closeTo(.18, .0001));
+    expect(result.intent.score, closeTo(.44, .0001));
+    expect(result.intent.score, lessThan(.52));
+    expect(prompts, isEmpty);
+  });
 
   test('one comparison, distinct facts and selection owns the correct receipt', () async {
     await add('older', '她竟然把最后一盏灯留给我了。', minutes: 54);
