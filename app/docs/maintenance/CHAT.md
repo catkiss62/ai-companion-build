@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.15 正文所见的事项与约定
+
+[正文提示](../../lib/core/ai/prompt_builder.dart)只用本人输入提供事项线索，保留整句和上下文判断条件、结果与对象的空间。[关系摘要](../../lib/core/relationship/relationship_context.dart)按用户原话时间区分同一约定的更正和另一场活动，原话时间不能当履约时间。提取与撤回对照见 [关系测试](../../test/r13_relationship_test.dart)。
+
 ## R29.7.14 对话失效后的派生输入
 
 [正文](../../lib/core/ai/prompt_builder.dart)与[同批判断](../../lib/core/ai/nsfw_context_router.dart)共用本轮拒读旧聊天的限定，不再从心情原因单独补查旧话，仍保留当前心情和近期对话。重置后立绘只用可核实的本轮配对。重答撤回旧观察与退役原回复同事务。回归见[拒读原文](../../test/original_recall_test.dart)、[立绘](LIVE2D.md)和[人格与心情](PERSONALITY.md)。

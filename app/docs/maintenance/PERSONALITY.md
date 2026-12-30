@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.15 区分事物喜好和相处反馈
+
+[偏好边界](../../lib/core/models/personality_learning.dart)与[记忆准入](../../lib/core/memory/memory_admission_policy.dart)共用对象判断。节奏、幽默、主动单独出现时不决定对象。整理模型标出的本人内容引文不能再以相同或更短片段学习说话风格。另句明确反馈仍可独立记录，保留观察期和原有适用范围。回归见 [归属测试](../../test/r11_attribution_test.dart)。
+
 ## R29.7.14 重答、澄清与手动互动
 
 [萌心观察](../../lib/core/integration/moe_reply_ownership.dart)为最新助手回复保留一份不含正文的撤回快照。撤回按消息、修订和当前状态同事务核对，其他有效观察晚到时也更新不含该回复的状态。保留显示偏好。旧档只有单事件且能一致复算时才逆转，缺少前态的多事件不猜、不叠加。核对[重答与恢复](../../test/moe_observation_source_v042104_test.dart)。

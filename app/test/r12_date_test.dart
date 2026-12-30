@@ -88,6 +88,71 @@ void main() {
     }
   });
 
+  test('R29.7.15 same-message corrections stay with their subject, including an old number at the end', () async {
+    const q = '船票编号是多少？';
+    final filler = '我还得整理行李，看看天气，顺便买些水果。' * 11;
+    final tail = '船票编号是G470。${filler}更正，船票编号是G490。';
+    final middle = '船票编号是G470。${filler}更正，船票编号是G490。${filler}以前的错误编号是G470。';
+    for (final raw in [tail, middle, '🐳$middle']) {
+      for (final width in [54, 210]) {
+        final excerpt = OriginalTerms.clip(raw, width, query: q);
+        expect(excerpt.runes.length, lessThanOrEqualTo(width));
+        expect(excerpt, contains('G470'));
+        expect(excerpt, contains('更正，船票编号是G490'));
+        expect(excerpt.indexOf('G470'), lessThan(excerpt.indexOf('G490')));
+        expect(excerpt, isNot(contains('�')));
+      }
+    }
+    expect(OriginalTerms.clip('🐳$middle', 0, query: q), isEmpty);
+    expect(OriginalTerms.clip('🐳$middle', 1, query: q), '🐳');
+    await say('ticket', tail, morning);
+    expect(await recall(q), contains(tail));
+    await say('renamed', middle, evening);
+    final dated = await byDay('昨天晚上说的船票编号是多少？');
+    expect(dated, contains('更正，船票编号是G490'));
+    expect(dated, contains('REAL_USER_HISTORY'));
+  });
+
+  for (final update in [
+    '小夜灯快递已经取了，今晚吃什么？', '小夜灯快递还没取，不用提醒我了',
+    '小夜灯已经拿到了', '小夜灯还没取，你别再催我了',
+  ]) {
+    test('R29.7.15 suppress only the named candidate and retain its actual history: $update', () async {
+      await say('lamp', '小夜灯快递明天到驿站', morning);
+      await say('buds', '蓝牙耳机快递明天到驿站', evening);
+      expect(await recall('下班了'), contains('小夜灯'));
+      await say('update', update, DateTime(2026, 1, 1, 10));
+      final result = await recall('下班了');
+      expect(result, isNot(contains('小夜灯')));
+      expect(result, contains('蓝牙耳机'));
+      expect(await byDay('昨天说过的小夜灯快递是什么？'), contains('小夜灯快递明天到驿站'));
+      expect((await db.messageById('update'))!.content, update);
+      expect(await recall('下班了', exclude: {'update'}), contains('小夜灯'));
+    });
+  }
+
+  test('R29.7.15 unconfirmed, unclear and time-scoped changes do not settle other plans', () {
+    final now = DateTime(2026, 1, 1, 12);
+    List<int> open(String change) => MentionDate.openToday([
+      (text:'红色水杯快递明天到驿站', at:morning),
+      (text:'蓝色水杯快递明天到驿站', at:evening),
+      (text:change, at:now),
+    ], today);
+    for (final text in ['水杯已经拿到了', '快递取了', '红色水杯快递已经取了？',
+        '她说红色水杯已经拿到了', '红色水杯快递还没取', '如果红色水杯快递已经取了',
+        '红色水杯快递不用提醒了吗？', '明天才去取红色水杯快递', '红色水杯快递不取消了']) {
+      expect(open(text), [0, 1], reason:text);
+    }
+    expect(open('红色水杯快递取消了'), [1]);
+    expect(open('蓝色水杯快递改到明天了'), [0]);
+    expect(open('红色水杯快递还没取，蓝色水杯快递不用提醒我了'), [0]);
+    expect(open('红色水杯快递已取，蓝色水杯快递还没取'), [1]);
+    expect(MentionDate.openToday([
+      (text:'水杯快递后天到驿站', at:evening),
+      (text:'水杯快递今天不用提醒我了', at:now),
+    ], DateTime(2026, 1, 2)), [0]);
+  });
+
   test('R12 an old false stop flag is rechecked, but an excluded refusal cannot act', () async {
     await say('due', '小夜灯快递明天到驿站', morning);
     expect(await recall('下班了'), contains('小夜灯'));

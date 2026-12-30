@@ -57,6 +57,7 @@ class _Doc {
   bool hasBge=false, hasQwen=false;
   bool hasVector(bool cloud)=>cloud?hasQwen:hasBge;
   static final _reminderTerm = OriginalTerms.hash('提醒');
+  static final _nudgeTerm = OriginalTerms.hash('催');
   bool reminderCue = false;
   double lexical=0,semantic=-1,score=0;
   double? rerank;
@@ -114,7 +115,8 @@ class _Doc {
       final term=bytes.getUint32(i,Endian.host);
       // Earlier caches omitted some global opt-outs. A posting can only
       // nominate a turn for re-reading, never establish that the user opted out.
-      if(term == _reminderTerm && rows.first['role']=='user') reminderCue=true;
+      if((term == _reminderTerm || term == _nudgeTerm) &&
+          rows.first['role']=='user') reminderCue=true;
       final n=bytes.getUint32(i+4,Endian.host);
       length+=n;
       if(query.contains(term)) matches[term]=n;
@@ -1000,7 +1002,7 @@ class OriginalRecall {
       final lines=<String>[];
       final sources=<Map<String,Object?>>[];
       var truncated=false;
-      if(d.dueNow) lines.add('当时预计今天，未确认是否完成，不主动催促。');
+      if(d.dueNow) lines.add('当时预计今天，未确认是否完成，不主动催促。是否已办和是否愿意被提醒要分别看上下文。');
       var left=remaining-lines.join().length;
       for(final doc in group){
         final reserve=group.length==2 && doc==group.first ? left~/2 : 0;
@@ -1010,8 +1012,14 @@ class OriginalRecall {
           if(room<80) break;
           final role=m.isUser?'REAL_USER_HISTORY':'ASSISTANT_HISTORY';
           final label=m.createdAt.toLocal().toIso8601String().substring(0,16).replaceAll('T',' ');
-          final text=OriginalTerms.clip(m.content,math.min(room-52,m.isUser?210:105),query:subject);
-          final line='[$role $label] ${jsonEncode(text)}';
+          final game = ValleyMemoryOrigin.original(m.content, m.worldBookContextJson)
+              ? ' | ${ValleyMemoryOrigin.historyLabel}' : '';
+          if (room < 80 + game.length) break;
+          // Preserve a complete correction if it fits, without increasing
+          // the combined prompt budget or borrowing an adjacent user's slot.
+          final limit = !m.isUser ? 105 : OriginalTerms.isCorrection(m.content) ? 420 : 210;
+          final text=OriginalTerms.clip(m.content,math.min(room-52-game.length,limit),query:subject);
+          final line='[$role $label$game] ${jsonEncode(text)}';
           if(line.length+1>room) break;
           left-=line.length+1;
           lines.add(line);
@@ -1050,6 +1058,6 @@ class OriginalRecall {
     _stats['shortlist_count']=live.length;
     if(excerpts.isEmpty) return '';
     return '【${dated?"按发言时间查到的普通聊天摘录":"相关普通聊天原话"}】${ConversationHistoryReader.contract}\n'
-       '注意当时与现在的区别，同一件事以最新明确更正为准。无关内容不用提。\n${excerpts.join("\n\n")}';
+       '注意当时与现在的区别，同一件事以最新明确更正为准。省略处可能还有上下文，必要时追读。无关内容不用提。\n${excerpts.join("\n\n")}';
   }
 }

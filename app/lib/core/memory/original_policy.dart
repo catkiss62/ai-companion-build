@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'conversation_recall_policy.dart';
+import 'memory_lifecycle_policy.dart';
 
 /// Stateless rules. Calendar days are local civil dates, not 24-hour offsets.
 class SpokenWindow {
@@ -127,10 +128,43 @@ class MentionDate {
   static final _allReminders = RegExp(
     r'^(?:(?:以后|接下来|今天)?(?:所有|任何|全部|什么)(?:事|事项)?(?:都)?|今天都)'
     r'(?:不用|不要|别)(?:再)?提醒(?:我)?[啦了。！! ]*$');
+  static final _quiet = RegExp(r'(?:别|不用|不要)(?:再)?(?:提醒|催|提起)|别提|不提了');
+  static final _change = RegExp(r'取消|不用去|不去了|改期|改到|改成|推迟|延期');
+  static final _result = RegExp(r'搞定了|已经取|已经拿|已经办|已取|收到了|取完|取了|拿到了|拿完了|办完了|退货|已退');
+
+  // Only determines whether an earlier reminder candidate may still surface.
+  // A request for quiet is independent of the outcome, even in a negative
+  // statement. Neither signal writes back a completion or removes history.
+  static Iterable<({String subject, bool todayOnly})> _updates(String text) sync* {
+    if (!_quiet.hasMatch(text) && !_change.hasMatch(text) && !_result.hasMatch(text)) return;
+    for (final sentence in text.split(RegExp(r'[。！!；;\n]'))) {
+      final parts = sentence.split(RegExp('[，,]'));
+      for (var i = 0; i < parts.length; i++) {
+        final part = parts[i].trim();
+        if (part.isEmpty || MemoryLifecyclePolicy.nonAssertion(part)) continue;
+        final quiet = _quiet.hasMatch(part);
+        if (!quiet) {
+          if (RegExp('没(?:有)?(?:收到|取|拿|办完|取消)|还没|没有改期|没有延期').hasMatch(part)) continue;
+          if (_change.hasMatch(part)) {
+            if (MemoryLifecyclePolicy.signal(part) == LifecycleSignal.uncertain) continue;
+          } else if (!_result.hasMatch(part) || MemoryLifecyclePolicy.blocksInferredClosure(part)) {
+            continue;
+          }
+        }
+        // An elliptical reply in the same sentence may refer to the subject
+        // just named. Never borrow a subject from a different message.
+        var subject = part;
+        if (i > 0 && kind(part).isEmpty && _subject(part).isEmpty) {
+          subject = parts[i-1].trim();
+          if (MemoryLifecyclePolicy.nonAssertion(subject)) continue;
+        }
+        yield (subject: subject, todayOnly: quiet && part.contains('今天'));
+      }
+    }
+  }
+
   static bool closesPrior(String text) =>
-      _allReminders.hasMatch(text.trim()) ||
-      !RegExp('没(?:有)?(?:收到|取|拿|办完|取消)|还没|没有改期|没有延期|[?？]').hasMatch(text) &&
-      RegExp('取消|别催|(?:别|不用|不要)(?:再)?提醒|别提|不用再|不用去|不去了|改期|改到|改成|推迟|延期|搞定了|已经取|已经拿|已经办|已取|收到了|取完|取了|不提了|拿到了|拿完了|办完了|退货|已退').hasMatch(text);
+      _allReminders.hasMatch(text.trim()) || _updates(text).isNotEmpty;
   static bool eligible(String query) =>
       !RegExp('别(?:再)?(?:催|提醒|提起)|不(?:用|要)(?:再)?(?:提醒|催|提)|不想听').hasMatch(query) &&
       RegExp('下班|到家|回家|忙完|今天.{0,5}(有事|什么事|安排|要做)|还有什么|忘了什么|还有啥').hasMatch(query);
@@ -138,7 +172,7 @@ class MentionDate {
   // Remove generic timing, delivery and status words before comparing subjects.
   // The remaining tokens are ephemeral: no new text is added to the cache.
   static Set<String> _subject(String s) {
-    final words=s.toLowerCase().replaceAll(_date,' ').replaceAll(RegExp(
+    final words=s.toLowerCase().replaceAll(_date,' ').replaceAll(_quiet,' ').replaceAll(RegExp(
       r'我的|这个|那个|这件|那件|这份|那份|这次|那次|刚刚|已经|刚才|上午|下午|早上|晚上|之前|以后|后面|'
       r'快递|包裹|驿站|取件|物流|送达|到货|下单|寄出|送到|取到|取回|到了|'
       r'取消|改期|改到|改成|延期|推迟|别提|不要|不用|提醒|不用再|不去了|已取|取完|取了|拿了|拿到|收到|办完|搞定|'
@@ -169,27 +203,30 @@ class MentionDate {
         }
         continue;
       }
-      final category=kind(r.text);
-      final change=closesPrior(r.text);
-      final planned=due(r.text,r.at);
-      if(category.isEmpty || (!change && planned==null)) continue;
-      final tag=_subject(r.text);
-      final earlier=dueByIndex.keys.where((j)=>kinds[j]==category).toList();
-      final matched=earlier.where((j)=>tags[j]!.intersection(tag).isNotEmpty).toList();
-      // "红色水杯" and "蓝色水杯" both match 水杯. Only act on a
-      // distinguishing token. A generic update cannot choose between them.
-      if (matched.length>1 && change) {
-        final specific=matched.where((j)=>tag.any((token)=>tags[j]!.contains(token) &&
-            !matched.any((k)=>k!=j && tags[k]!.contains(token)))).toList();
-        if (specific.length==1) dueByIndex.remove(specific.single);
-      }else if(matched.length==1 && change){
-        dueByIndex.remove(matched.single);
-      }else if(change && earlier.length==1 && (tag.isEmpty || tags[earlier.single]!.isEmpty)){
-        dueByIndex.remove(earlier.single);
+      for (final update in _updates(r.text)) {
+        final category = kind(update.subject);
+        final tag = _subject(update.subject);
+        if (category.isEmpty && tag.isEmpty) continue;
+        final earlier = dueByIndex.keys.where((j) =>
+            (!update.todayOnly || dueByIndex[j] == key(r.at.toLocal())) &&
+            (category.isEmpty || kinds[j] == category)).toList();
+        final matched = earlier.where((j) => tags[j]!.intersection(tag).isNotEmpty).toList();
+        // "红色水杯" and "蓝色水杯" both match 水杯. Keep both unless
+        // the update identifies just one. A missing category needs a name.
+        if (matched.length > 1) {
+          final specific = matched.where((j) => tag.any((token) => tags[j]!.contains(token) &&
+              !matched.any((k) => k != j && tags[k]!.contains(token)))).toList();
+          if (specific.length == 1) dueByIndex.remove(specific.single);
+        } else if (matched.length == 1) {
+          dueByIndex.remove(matched.single);
+        } else if (category.isNotEmpty && earlier.length == 1 && tag.isEmpty) {
+          dueByIndex.remove(earlier.single);
+        }
       }
+      final planned=due(r.text,r.at);
       if(planned!=null){
-        kinds[i]=category;
-        tags[i]=tag;
+        kinds[i]=kind(r.text);
+        tags[i]=_subject(r.text);
         dueByIndex[i]=key(planned);
       }
     }
@@ -274,8 +311,9 @@ class OriginalTerms {
     });
   }
 
-  static bool isCorrection(String text)=>RegExp(
-    '说错了|写错了|记错了|纠正一下|更正|改成|改为|不是.{1,18}[，, ]+是').hasMatch(text);
+  static final _correction = RegExp(
+    '说错了|写错了|记错了|纠正一下|更正|改成|改为|不是.{1,18}[，, ]+是');
+  static bool isCorrection(String text) => _correction.hasMatch(text);
 
   static int actionAlignment(String query,String text){
     final repayment=RegExp('还钱|还款|借款|借.{0,6}[钱元块百千]|垫付|还我|还他|还她|欠款|[日前底]还|前还').hasMatch(text);
@@ -308,16 +346,39 @@ class OriginalTerms {
   }
 
   static String clip(String text,int size, {String query=''}) {
+    if (size <= 0) return '';
     if(text.length<=size) return text;
     final chars=text.runes.toList();
     if(chars.length<=size) return text;
+    if (size == 1) return String.fromCharCode(chars.first);
     var start=0, best=0;
     final terms=of(query);
     if(terms.isNotEmpty){
-      for(var i=0;i<chars.length;i+=size~/2){
-        final section=String.fromCharCodes(chars.skip(i).take(size));
+      final change = size >= 24 ? _correction.allMatches(text).lastOrNull : null;
+      // Only use a correction as an excerpt anchor. It does not say which
+      // value is valid. Keep its context and the topic in source order.
+      final width = change == null ? size : (size - 3) ~/ 3;
+      for(var i=0;i<chars.length;i+=width~/2){
+        final section=String.fromCharCodes(chars,i,math.min(i+width,chars.length));
         final score=of(section).keys.where(terms.containsKey).length;
         if(score>best){best=score;start=i;}
+      }
+      if (change != null && best > 0) {
+        final at = text.substring(0,change.start).runes.length;
+        final length = size - width - 3;
+        final from = (at - length ~/ 3).clamp(0,chars.length-length).toInt();
+        final end = math.min(start+width,chars.length);
+        final first = math.min(start,from), last = math.max(end,from+length);
+        if (last-first <= size-2) {
+          final offset = math.min(first, chars.length - (size-2));
+          return (offset == 0 ? '' : '…') +
+              String.fromCharCodes(chars,offset,offset+size-2) +
+              (offset+size-2 == chars.length ? '' : '…');
+        }
+        return (first == 0 ? '' : '…') +
+            String.fromCharCodes(chars,first,math.min(from+length,end)) + '…' +
+            String.fromCharCodes(chars,math.max(start,from),last) +
+            (last == chars.length ? '' : '…');
       }
     }
     return '${start>0?"…":""}${String.fromCharCodes(chars.skip(start).take(size))}${start+size<chars.length?"…":""}';

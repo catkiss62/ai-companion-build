@@ -18,6 +18,13 @@ void main() {
   late Database sql;
   const topic = 'project.review';
 
+  Future<void> prepare(String title, String detail) async {
+    await db.upsertUnfinishedThread(id:'ticket', title:title,
+      detail:detail, importance:.8, topicKey:topic);
+    await db.scheduleUnfinishedThreadFollowup('ticket',
+      dueAt:DateTime.now().add(const Duration(days:1)));
+  }
+
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({'deepseek_api_key':'test-only'});
     db = await AppDatabase.createForTesting(databaseFactoryFfi);
@@ -27,16 +34,13 @@ void main() {
         'personality_learning_enabled','post_turn_queue_enabled']) {
       await db.setSetting(name, '0');
     }
-    await db.upsertUnfinishedThread(id:'ticket', title:'买车票',
-      detail:'等主人反馈车票情况', importance:.8, topicKey:topic);
-    await db.scheduleUnfinishedThreadFollowup('ticket',
-      dueAt:DateTime.now().add(const Duration(days:1)));
+    await prepare('买车票', '等主人反馈车票情况');
   });
   tearDown(() => db.closeForTesting());
 
   Future<void> respond(String text, String reported, {bool withFeedback=true,
       String question='车票买好了吗？', bool interrupted=false, String? quote,
-      DateTime? postponeTo}) async {
+      DateTime? postponeTo, String subject = '车票'}) async {
     final then = DateTime.now().subtract(const Duration(minutes:1));
     final outgoing = ChatMessage(id:'ask',role:'assistant',content:question,
       isProactive:withFeedback,createdAt:then);
@@ -61,7 +65,7 @@ void main() {
       'threads':[{'action':reported=='resolved'?'resolve':'dismiss','thread_id':'ticket'}],
       'thoughts':[], 'relationship_events':[], 'desire_pulses':{},
       'memories':[{'kind':'user_profile','semantic':'current_fact','temporal_scope':'scheduled',
-        'content':reported=='resolved'?'车票已经搞定了':'车票已经取消了','fact_state':proposed,
+        'content':reported=='resolved'?'${subject}已经搞定了':'${subject}已经取消了','fact_state':proposed,
         'user_evidence_quote':text, 'subject_key':'project.review.ticket','topic_key':topic,'importance':.8}],
       'proactive_followup':{'outcome':reported,'resolution':1.0, if (quote != null) 'user_evidence_quote': quote},
     };
@@ -85,6 +89,60 @@ void main() {
     expect(ticket.followupDueAt, isNotNull);
     expect(await sql.query('memory_items',where:"fact_state IN ('completed','cancelled')"), isEmpty);
   }
+
+  for (final proactive in [false, true]) {
+    test('R29.7.15 a condition resists a proposed fact and thread closure, proactive=$proactive', () async {
+      await prepare('写报告', '等报告的结果');
+      const text = '等报告做完了，咱们再去吃火锅。';
+      await respond(text, 'resolved', withFeedback: proactive, question:'报告做完了吗？',
+        quote:'报告做完了', subject:'报告');
+      await unchanged();
+    });
+  }
+
+  const cake = '草莓蛋糕';
+  const ask = '你欠我的草莓蛋糕还清了吗？';
+  for (final answer in ['草莓蛋糕还清了。', '草莓蛋糕还清了哈哈。', '还清了哈哈', '还清了嘻嘻！',
+      '草莓蛋糕还清了哈哈，作业还没写']) {
+    test('R29.7.15 a playful but verified settlement keeps the actual words: $answer', () async {
+      await prepare('欠一份草莓蛋糕', '那份草莓蛋糕的玩笑约定');
+      await respond(answer, 'resolved', question:ask, subject:cake, quote:answer.split('，').first);
+      final settled = (await db.unfinishedThreadById('ticket'))!;
+      expect(settled.status, 'resolved');
+      expect(settled.followupDueAt, isNull);
+      expect((await db.messageById('u'))?.content, answer);
+      expect((await db.messageById('ask'))?.content, ask);
+    });
+  }
+
+  for (final row in [
+    ('草莓蛋糕还清了哈哈。', 'acknowledged', '草莓蛋糕还清了哈哈。'),
+    ('草莓蛋糕还清了哈哈。', 'resolved', '草莓蛋糕'),
+    ('草莓蛋糕还清了哈哈。', 'resolved', ''),
+    ('草莓蛋糕还清了不不。', 'resolved', '草莓蛋糕还清了不不。'),
+    ('草莓蛋糕没还清。', 'resolved', '草莓蛋糕没还清。'),
+    ('草莓蛋糕还清了？', 'resolved', '草莓蛋糕还清了'),
+    ('朋友的草莓蛋糕还清了哈哈。', 'resolved', '草莓蛋糕还清了'),
+    ('等草莓蛋糕还清了，再出去。', 'resolved', '草莓蛋糕还清了'),
+    ('草莓蛋糕还清了哈哈，骗你的，其实还没还呢。', 'resolved', '草莓蛋糕还清了哈哈'),
+    ('草莓蛋糕还清了哈哈，不过草莓蛋糕其实还没还。', 'resolved', '草莓蛋糕还清了哈哈'),
+  ]) {
+    test('R29.7.15 no confirmed ending: ${row.$1}, ${row.$2}, ${row.$3}', () async {
+      await prepare('欠一份草莓蛋糕', '那份草莓蛋糕的玩笑约定');
+      await respond(row.$1, row.$2, question:ask, subject:cake, quote:row.$3);
+      await unchanged();
+    });
+  }
+
+  test('R29.7.15 a joke cannot settle two debts with one bare answer', () async {
+    await prepare('欠一份草莓蛋糕', '那份草莓蛋糕的玩笑约定');
+    await db.upsertUnfinishedThread(id:'milk', title:'欠一份牛奶布丁',
+        detail:'牛奶布丁', importance:.7, topicKey:topic);
+    await respond('还清了哈哈', 'resolved', question:'你欠的草莓蛋糕和牛奶布丁还清了吗？',
+        subject:cake, quote:'还清了哈哈');
+    await unchanged();
+    expect((await db.unfinishedThreadById('milk'))!.isActive, isTrue);
+  });
 
   for (final row in [
     ('车票还没买，作业已经做完了', 'acknowledged'),

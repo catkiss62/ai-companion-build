@@ -67,6 +67,10 @@ class MemoryGroundingPolicy {
 
   static String effectiveTemporalScope(MemoryItem item) {
     final stored = normalizeTemporalScope(item.temporalScope);
+    // A date can locate evidence for an inference, never confirm it.
+    if (item.semanticType == 'inference' && (stored == 'stable' || stored == 'unknown')) {
+      return 'unknown';
+    }
     if (stored != 'unknown') return stored;
     if (item.isSharedExperience) return 'event';
     if (_ongoingLanguage.hasMatch(item.content)) return 'ongoing';
@@ -117,7 +121,7 @@ class MemoryGroundingPolicy {
             'confirmation' => 'superseded=confirmation; 这是后来得到确认或澄清的旧推断，不证明旧推断过去已成立',
             _ => 'superseded=unknown; 旧版本已失效，替代原因未知，不能推断过去成立或作为当前事实',
           }
-        : item.revisionOf.isNotEmpty
+        : item.revisionOf.isNotEmpty && item.semanticType != 'inference'
             ? 'revision_of=${item.revisionOf}; 当前有效修订优先于来源原话和旧摘要中的冲突说法'
             : '';
     final observation = SelfUnderstandingPolicy.isExpressionObservation(item);
@@ -133,7 +137,12 @@ class MemoryGroundingPolicy {
       if (owner != 'unknown') 'owner=$owner',
     ].join('; ');
 
+    final tentative = item.semanticType == 'inference';
     final lifecycle = switch (item.factState) {
+      _ when tentative && observation =>
+        'fact_state=unconfirmed; 只描述过去情境中的表达，可修订，不要求本轮重演',
+      _ when tentative => 'fact_state=unconfirmed',
+      _ when item.isHistorical => 'fact_state=superseded',
       'completed' =>
         'fact_state=completed; 已完成，只能作为历史或共同经历，不得继续当作待办',
       'cancelled' =>
@@ -146,6 +155,9 @@ class MemoryGroundingPolicy {
         ? _evidenceAge(item.lastEvidenceAt, instant)
         : 'source_time_unknown; 旧记录未保存可证来源事件时间，不以存储时间推断“最近/刚才”';
     final temporal = switch ((item.factState, scope)) {
+      _ when tentative =>
+        'inference; $evidenceAge; current_status=unknown; 仅为推断，证据时间不代表用户已确认',
+      _ when item.isHistorical => 'superseded; $evidenceAge; 不是当前依据',
       ('completed', _) =>
         'historical_completed; $evidenceAge',
       ('cancelled', _) =>
@@ -182,7 +194,12 @@ class MemoryGroundingPolicy {
   static String recalledThoughtText(MemoryItem item, {DateTime? now}) {
     final instant = now ?? DateTime.now();
     if (SelfUnderstandingPolicy.isExpressionObservation(item)) {
-      return '想起过去特定情境里的表达观察：${item.content}。这是可修订的旧理解，不要求本轮采用同一句式或态度，也不证明永久性格。';
+      final qualifier = item.semanticType == 'inference' ? '未证实的推断，' : '';
+      return '想起过去特定情境里的表达观察：${item.content}。这是${qualifier}可修订的旧理解，不要求本轮采用同一句式或态度，也不证明永久性格。';
+    }
+    if (item.semanticType == 'inference') {
+      final when = item.evidenceTimeKnown ? _date(item.lastEvidenceAt) : '未知';
+      return '想起一条未证实的推断（依据时间：$when，当前情况未知）：${item.content}';
     }
     final scope = effectiveTemporalScope(item);
     final stateBoundary = scope == 'ongoing' || scope == 'scheduled'

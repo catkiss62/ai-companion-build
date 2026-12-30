@@ -755,7 +755,7 @@ ANSWERED_HISTORY_ONLY = true
       if (history.isNotEmpty) messages.add({'role': 'system',
         'content': PromptHistoryPolicy.utteranceTimes(promptRecent)});
       final lifecycleTurnContract =
-          _memoryLifecycleTurnContract(latestUserText);
+          _memoryLifecycleTurnContract(ownerText);
       final islandFollowUp = RegExp(
         '出门|到哪|走到|没动|到了吗|你在哪|还在家|哪家店|在路上|刚才那家|那是你|是你自己|你自己吗|你叫什么|你叫啥|'
         '你.{0,4}(?:网名|昵称)|那条鱼|谁约的|谁跟谁|哪个是你|不是你|不就是你|是你吗|那是(?:谁|哪位)|你.{0,4}自己打招呼',
@@ -930,31 +930,20 @@ ANSWERED_HISTORY_ONLY = true
       ))
           .messages;
 
-  static String _memoryLifecycleTurnContract(String text) {
-    final state = MemoryLifecyclePolicy.signal(text);
-    if (state == LifecycleSignal.completed) {
-      return '''
-【本轮事项状态】
-用户明确报告了某件事已经完成。只适用于本句所指的事项，不要默认指向上一条追问。把它作为“用户当前提供的完成信息”来回应，不要继续称为正在做、尚未完成或需要催促。若内容涉及 App、模型或工具能力，这仍不是系统侧独立核验，不能扩大成你已验证该能力可用。
-'''.trim();
-    }
-    if (state == LifecycleSignal.cancelled) {
-      return '''
-【本轮事项状态】
-用户明确取消了一件事。只适用于本句所指的事项，不要扩展到其他计划。不要继续把它当作待办追问，也不要擅自改写成已经完成。
-'''.trim();
-    }
-    if (state == LifecycleSignal.unfinished) {
-      return '【本轮事项状态】用户提到的事项尚未完成。不要据此认定改期或取消，也不要催促。';
-    }
-    if (state == LifecycleSignal.deferred) {
-      return '''
-【本轮事项状态】
-用户提到推迟某件事。只按本句明确的对象理解。承认暂时搁置，不要立即再次催问，也不要擅自宣布已经完成或取消。
-'''.trim();
-    }
-    return '';
-  }
+  // A local cue can suggest a distinction, but only the full turn can tell
+  // the writer whether this was an actual change and which task it concerns.
+  static String _memoryLifecycleTurnContract(String text) =>
+      switch (MemoryLifecyclePolicy.signal(text)) {
+        LifecycleSignal.completed =>
+          '【本轮事项状态】结合整句和前文判断是否真的已经完成、指的是哪件事。条件或设想不等于结果。确已办妥就不再催，用户所述也不等于系统已核验。',
+        LifecycleSignal.cancelled =>
+          '【本轮事项状态】结合原话判断取消了什么。只是不想再被提醒时，计划本身仍可能有效。',
+        LifecycleSignal.unfinished =>
+          '【本轮事项状态】若事情尚未完成，别据此推断改期或取消，也不用催促。',
+        LifecycleSignal.deferred =>
+          '【本轮事项状态】若只想推迟一件事或晚些再聊，就给它留点时间。不要据此推断完成或取消。',
+        _ => '',
+      };
 
   static String visibleChineseGenerationReminder({
     bool proactive = false,

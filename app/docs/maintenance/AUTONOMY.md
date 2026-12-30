@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.15 停催与完成
+
+[今日原话候选](../../lib/core/memory/original_policy.dart)按明确对象和日期处理停催，未取也能停催。候选变化不结清事项、不删除历史、不改系统日程。[追问核验](../../lib/core/ai/memory_extractor.dart)复用既有提案，口语短答仍需真实前问、唯一对象与结果依据。反悔、转述、问句或不可靠引文不结清。对照 [日期](../../test/r12_date_test.dart)和[追问](../../test/r14_feedback_test.dart)。
+
 ## R29.7.14 环境感知与送达
 
 [感知采样](../../lib/core/perception/perception_engine.dart)和[当前观察](../../lib/core/perception/current_device_context_refresher.dart)共用同一段开启期。[设置写入](../../lib/core/database/app_database.dart)在真正切换时换期，结束旧 Android 观察的时效，清掉上期摘要去重值。保留采样间隔、历史快照与独立来源。开关关闭或没有本期有效采样时，心跳用原中性值，不向正文断言用户空闲。开启但未到再采样时间时，15 分钟内的本期快照仍可用。请求和提交沿用同一开启期，关后立刻重开也会使旧任务失效。

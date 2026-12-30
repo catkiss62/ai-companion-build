@@ -218,6 +218,47 @@ void main() {
     expect(DreamContract.records(following['current']).single['understanding'], newer);
   });
 
+  test('R29.7.15 persisted counter softens the next prompt and remains source-bound', () async {
+    const contrary = '可这次我更喜欢一起飞快冲到终点。';
+    const reason = '反例令我重新考虑这个看法715';
+    final store = DreamStore(db);
+    await seed(id: 'old', at: night.subtract(const Duration(hours: 1)));
+    final initial = _change(source: 'chat:old', stance: 'considered');
+    expect(await DreamEngine(db, reviewer: (_) async => _payload(initial))
+        .maybeDream(now: night, manual: true), isTrue);
+    expect(await store.prompt(), contains('"stance":"considered"'));
+
+    await db.insertMessage(ChatMessage(id: 'counter', role: 'user',
+        createdAt: night.add(const Duration(hours: 1)), content: contrary));
+    final revision = _change(source: 'chat:old')..['reason'] = reason;
+    (revision['evidence'] as List).add({
+      'id': 'chat:counter', 'role': 'counter', 'quote': contrary,
+    });
+    late Map<String, Object?> seen;
+    expect(await DreamEngine(db, reviewer: (input) async {
+      seen = input;
+      return _payload(revision);
+    }).maybeDream(now: night.add(const Duration(days: 1)), manual: true), isTrue);
+    final sources = DreamContract.records(seen['sources']);
+    expect(sources.singleWhere((s) => s['id'] == 'chat:counter')['fresh'], isTrue);
+    expect(sources.singleWhere((s) => s['id'] == 'chat:old')['fresh'], isFalse);
+    final saved = await store.load();
+    expect(saved['history'].single['revision_kind'], 'new_counter');
+    expect(saved['insights'].single['evidence'], hasLength(2));
+    expect(await store.prompt(), contains('"stance":"tentative"'));
+
+    await (await db.database).delete('messages', where: 'id = ?', whereArgs: ['counter']);
+    expect(await store.prompt(), isEmpty);
+    await seed(id: 'trigger', at: night.add(const Duration(hours: 25)));
+    expect(await DreamEngine(db, reviewer: (input) async {
+      seen = input;
+      return {'changes': []};
+    }).maybeDream(now: night.add(const Duration(days: 2)), manual: true), isTrue);
+    expect(jsonEncode(seen), isNot(contains(contrary)));
+    expect(jsonEncode(seen), isNot(contains(reason)));
+    expect(DreamContract.records(seen['current']).single['originals_available'], isFalse);
+  });
+
   test('regenerating an identical source at a different revision during review refuses the entire write',() async {
     await seed(id:'fresh',at:night.subtract(const Duration(hours:1)));
     final sql=await db.database;

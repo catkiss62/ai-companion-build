@@ -1055,7 +1055,9 @@ class PersonalityLearningBoundaryPolicy {
     return false;
   }
 
-  static bool looksLikeBehavioralPreference(String text) {
+  // Existing summaries may lack a target. Ambiguous attributes alone
+  // (a song's rhythm, a film's humor) do not identify an interaction.
+  static bool looksLikeBehavioralPreference(String text, {bool contentPreference = false}) {
     final value = text.trim().toLowerCase();
     if (value.isEmpty) return false;
     final hasPreference = _containsAny(value, const <String>[
@@ -1080,17 +1082,17 @@ class PersonalityLearningBoundaryPolicy {
       '用词',
       '措辞',
       '称呼',
-      '节奏',
-      '幽默',
       '斗嘴',
       '客套',
       '脏话',
       '粗话',
-      '主动',
       '任性',
       '顶嘴',
     ]);
-    return hasPreference && hasInteraction;
+    if (!hasPreference || hasInteraction) return hasPreference && hasInteraction;
+    return !contentPreference &&
+        _containsAny(value, const ['节奏', '幽默', '主动']) &&
+        _containsAny(value, const ['你', '她', '小鲸鱼', 'ai', '聊天', '对话']);
   }
 
   static bool isProtectedContractClaim({

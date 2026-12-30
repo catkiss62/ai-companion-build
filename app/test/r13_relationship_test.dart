@@ -11,6 +11,7 @@ import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/desire_state.dart';
 import 'package:ai_companion_localfirst/core/models/personality_learning.dart';
 import 'package:ai_companion_localfirst/core/relationship/relationship_assimilator.dart';
+import 'package:ai_companion_localfirst/core/relationship/relationship_brain.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -89,6 +90,95 @@ void main() {
       final after = await db.personalityLearningCandidatesForExtraction(contextKey: 'ordinary', limit: 100);
       expect(after.singleWhere((c) => c.id == target).blockedByConflict, isTrue);
       expect(await selected(), isFalse);
+    });
+  }
+
+  for (final change in ['revision', 'late', 'separate', 'no_proof', 'no_decision']) {
+    test('R29.7.15 relationship promise projection after late extraction: $change', () async {
+      FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'test-only'});
+      addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+      final db = await AppDatabase.simulation(databaseFactoryFfi, LocalSemanticIndex(enabled: false));
+      addTearDown(db.close);
+      await db.setSettingsAtomically({
+        'auto_memory': '1', 'relationship_continuity_enabled': '1',
+        'memory_fading_enabled': '0', 'memory_consolidation_enabled': '0',
+        'daily_continuity_enabled': '0',
+      });
+      const topic = 'user.agreement.movie';
+      const old = '我们约好周六一起看电影';
+      const updated = '我们约好周日一起看电影';
+      final wording = change == 'separate' || change == 'no_decision' ? '周日再约一场电影' : '我们把看电影的时间改到了周日';
+      final user = ChatMessage(id: 'sat', role: 'user', content: old, createdAt: at);
+      final owner = ChatMessage(id: 'sun', role: 'user', content: wording,
+          createdAt: at.add(const Duration(minutes: 1)));
+      final assistant = ChatMessage(id: 'reply', role: 'assistant', content: '好呀。',
+          createdAt: owner.createdAt.add(const Duration(seconds: 1)));
+      for (final message in [user, owner, assistant]) {
+        await db.insertMessage(message);
+      }
+      final earlier = TurnContextSource((await db.messageById('sat'))!, null);
+      Future<void> addOld() => db.addRelationshipEvent(kind: 'promise', summary: old,
+          evidenceSource: earlier, metadata: const {'topic_key': topic});
+      if (change != 'late') await addOld();
+      final prompts = <String>[];
+      Future<http.Response> handler(http.Request request) async {
+        prompts.add(utf8.decode(request.bodyBytes));
+        final result = {'memories': [], 'relationship_events': [
+          {'kind': 'promise', 'topic_key': change == 'separate' ? 'user.agreement.second' : topic,
+            'summary': updated, 'promise_revision': change != 'separate' && change != 'no_decision',
+            'user_evidence_quote': change == 'no_proof' ? '没有说过的更正' : wording},
+        ]};
+        return http.Response.bytes(utf8.encode(jsonEncode({
+          'choices': [{'message': {'content': jsonEncode(result)}, 'finish_reason': 'stop'}],
+        })), 200, headers: {'content-type': 'application/json; charset=utf-8'});
+      }
+      final client = DeepSeekClient(client: MockClient(handler),
+          jsonClientFactory: () => MockClient(handler), streamClientFactory: () => MockClient(handler),
+          runCostRecorder: (e) async {});
+      addTearDown(client.close);
+      await MemoryExtractor(db: db, client: client, desireEngine: DesireEngine(db))
+          .extractSimulationTurn((await db.messageById('sun'))!, (await db.messageById('reply'))!);
+      expect(prompts.single, contains('promise_revision'));
+      // Older source, later extraction. The current summary need not say "changed".
+      if (change == 'late') {
+        await addOld();
+      } else {
+        expect(prompts.single, contains(topic));
+        expect(prompts.single, contains(old));
+        expect(prompts.single, contains(at.toLocal().toString().substring(0, 16)));
+      }
+      expect(await RelationshipBrain(db).priorPromises(at), isEmpty);
+      Future<String> prompt() async => (await RelationshipBrain(db).buildContext()).formatForPrompt();
+      final now = await prompt();
+      expect(now, contains(updated));
+      expect(now, contains(owner.createdAt.toLocal().toString().substring(0, 16)));
+      expect(now, change == 'revision' || change == 'late' ? isNot(contains(old)) : contains(old));
+      expect(await db.recentRelationshipEvents(), hasLength(2));
+      if (change == 'revision' || change == 'late' || change == 'separate') {
+        await RelationshipAssimilator(db: db).assimilatePending();
+        final first = (await db.thoughtsByTopic(topic)).single;
+        expect(first.text, contains(change == 'separate' ? '周六' : '周日'));
+        if (change == 'separate') {
+          expect((await db.thoughtsByTopic('user.agreement.second')).single.text, contains('周日'));
+        }
+      }
+      if (change == 'revision') {
+        final again = ChatMessage(id: 'again', role: 'user', content: updated,
+            createdAt: owner.createdAt.add(const Duration(seconds: 10)));
+        await db.insertMessage(again);
+        await db.addRelationshipEvent(kind: 'promise', summary: updated,
+            evidenceSource: TurnContextSource((await db.messageById(again.id))!, null),
+            metadata: const {'topic_key': topic});
+        expect(await prompt(), isNot(contains(old)));
+        await (await db.database).update('derived_source_links', {'valid': 0},
+            where: "owner_kind = 'relationship_event' AND source_id = ?", whereArgs: ['again']);
+        expect(await prompt(), isNot(contains(old)));
+        await (await db.database).update('derived_source_links', {'valid': 0},
+            where: "owner_kind = 'relationship_event' AND source_id = ?", whereArgs: ['sun']);
+        final after = await prompt();
+        expect(after, contains(old));
+        expect(after, isNot(contains(updated)));
+      }
     });
   }
 

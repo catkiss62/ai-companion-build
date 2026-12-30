@@ -2,6 +2,7 @@ import '../database/qq_context_evidence.dart';
 import '../memory/experience_source_policy.dart';
 import '../memory/original_policy.dart';
 import '../memory/spoken_scope.dart';
+import '../memory/valley_memory_origin.dart';
 import 'dart:convert';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
@@ -45,6 +46,8 @@ String _historyLine(ChatMessage message, {String? excerpt, bool qqReference = fa
       : (message.isUser ? 'REAL_USER_HISTORY' : 'ASSISTANT_HISTORY');
   final at = ModelDialogueTime.format(message.createdAt.millisecondsSinceEpoch);
   return '[消息 ' + message.id + ' | $role | $at | ' + message.historicalFormLabel +
+      (ValleyMemoryOrigin.original(message.content, message.worldBookContextJson)
+          ? ' | ' + ValleyMemoryOrigin.historyLabel : '') +
       (qqReference ? ' | 曾参考QQ，仅核对她当时的措辞，不据此确认群内事实或用户经历' : '') +
       (message.isProactive ? ' | 主动发言' : '') + ']\n' +
       (excerpt ?? message.promptContent);
@@ -147,27 +150,37 @@ class ConversationHistoryReader {
       final quotes = await QqContextEvidence.externalQuotes(tx, candidates);
       final topic=window?.topic??'';
       final focused=OriginalTerms.of(topic).isNotEmpty;
+      final valley=ValleyMemoryOrigin.admits(query, query, 'userTurn');
+      // A short verified result can omit the game's name in the spoken text.
+      String searchable(ChatMessage m) => valley &&
+          ValleyMemoryOrigin.original(m.content, m.worldBookContextJson)
+          ? ValleyMemoryOrigin.historyLabel + ' ' + m.promptContent : m.promptContent;
       final eligible=candidates.map(QqContextEvidence.projected).where((m)=>m.source.mayGrow &&
           !excludedMessageIds.contains(m.source.assistantMessageId) &&
           !excludedMessageIds.contains(m.source.userMessageId) &&
           !m.message.id.startsWith('fishbowl:') && !ExperienceSourcePolicy.report(m.message.id) &&
-          !quotes.contains(m.message.id) &&
-          m.message.promptContent.trim().isNotEmpty &&
-          (!focused || OriginalTerms.specificOverlap(topic,m.message.promptContent) ||
-            (topic.runes.length==1 && m.message.promptContent.contains(topic)))).toList();
+          !quotes.contains(m.message.id)).map((row) {
+        final m = row.message;
+        final text = valley ? m.content : ValleyMemoryOrigin.ordinaryExcerpt(m.content, m.worldBookContextJson,
+            matchesTopic: (part) => focused && OriginalTerms.specificOverlap(topic, part));
+        // Score the visible excerpt, but keep provenance on the original.
+        return (source: m, view: text == m.content ? m : m.copyWith(content: text));
+      }).where((row) => row.view.promptContent.trim().isNotEmpty &&
+          (!focused || OriginalTerms.specificOverlap(topic,searchable(row.view)) ||
+            (topic.runes.length==1 && row.view.promptContent.contains(topic)))).toList();
       final indexes=List.generate(eligible.length,(i)=>i);
       var selected=indexes;
       if(indexes.length>6){
         if(!focused){
           selected=[for(int i=0;i<6;i++) (i*(indexes.length-1)/5).round()];
         }else{
-          final scores=OriginalTerms.bm25([for(final m in eligible) OriginalTerms.of(m.message.promptContent)],topic);
+          final scores=OriginalTerms.bm25([for(final row in eligible) OriginalTerms.of(searchable(row.view))],topic);
           indexes.sort((a,b)=>scores[b].compareTo(scores[a]));
           selected=indexes.take(6).toList()..sort();
         }
       }
-      return [for(final i in selected) _historyLine(eligible[i].message,
-        excerpt:_dayExcerpt(eligible[i].message, topic))];
+      return [for(final i in selected) _historyLine(eligible[i].source,
+        excerpt:_dayExcerpt(eligible[i].view, topic))];
     });
     if (lines == null) return '';
     final date = start.toIso8601String().split('T').first;

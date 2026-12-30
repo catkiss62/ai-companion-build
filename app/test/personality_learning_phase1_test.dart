@@ -2,6 +2,15 @@ import 'package:ai_companion_localfirst/core/models/personality_learning.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('R29.7.15 legacy content adjectives are not instructions to the companion', () {
+    for (final value in ['用户喜欢节奏轻快的歌', '用户喜欢黑色幽默电影', '用户不喜欢主动降噪耳机']) {
+      expect(PersonalityLearningBoundaryPolicy.looksLikeBehavioralPreference(value), isFalse);
+    }
+    for (final value in ['希望你说话节奏慢一点', '用户希望小鲸鱼更主动', '用户希望你更幽默']) {
+      expect(PersonalityLearningBoundaryPolicy.looksLikeBehavioralPreference(value), isTrue);
+    }
+  });
+
   const ordinary = PersonalityLearningContext.ordinary();
   const trial = PersonalityLearningContext(
     kind: 'personality_trial',

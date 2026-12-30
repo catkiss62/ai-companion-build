@@ -46,6 +46,7 @@ import '../models/world_book_turn_context.dart';
 import '../personality/personality_catalog.dart';
 import '../storage/secure_config.dart';
 import '../relationship/relationship_assimilator.dart';
+import '../relationship/relationship_brain.dart';
 import '../memory/memory_maintenance_engine.dart';
 import '../memory/memory_grounding_policy.dart';
 import '../memory/memory_lifecycle_policy.dart';
@@ -375,6 +376,9 @@ class MemoryExtractor {
       final reviewThoughts = usedQqReference ? activeThoughts :
           await db.reviewConversationThoughts(active: activeThoughts,
               userText: _objectText(personalText), at: user.createdAt);
+      final priorPromises = memoryEnabled && !usedQqReference &&
+              await db.getSetting('relationship_continuity_enabled') != '0'
+          ? await RelationshipBrain(db).priorPromises(user.createdAt) : '';
       final thoughtContext = jsonEncode(reviewThoughts
           .map((t) => {'drive': t.driveKey, 'topic_key': t.topicKey,
             if (t.isDormant) 'prior_only': true,
@@ -458,7 +462,7 @@ ${previousAssistant.content}
           : memoryCandidates.map((m) {
               final flags = <String>[
                 m.semanticType,
-                'fact=${m.factState}',
+                if (!m.isInference) 'fact=${m.factState}',
                 'attention=${m.attentionState}',
                 'recall=${m.recallPolicy}',
                 if (m.isActive && !m.isInference && m.tags.contains('鱼缸岛')) '标签=鱼缸岛',
@@ -573,6 +577,8 @@ ${CedarGameArrangementStore.instruction}
 6. thoughts 也尽量给稳定 topic_key。使用具体问题或经历的主题，不用presence:phone_activity等感知来源作对话问题的主题。已解决主题只有相关新信息形成新疑问时才用revised明确说明变化；continued不重开已回答问题。若它来自某个未完成话题，复用该话题的 topic_key。念头正文必须反映本轮后的最新理解：用户已回答的问题不能继续写成尚未讨论或没有答案。喜欢回味一个共同经历不等于还有待解问题。游戏中不同问题使用各自稳定子主题，不把同一游戏的所有新进展反复强化为最早那个谜题。已有问题被回答时关闭对应 thread；若出现新问题，写清新问题及已知结论。每个thought附continuity：continued表示同一个具体未解意图得到新证据；revised表示有新事实改变了理解或目标，单纯回味不重开；resolved表示原疑问已经得到回答。不能因同属一个游戏就使用continued。
 7. desire_pulses 只是这一轮尚未被其他结构表达的轻微、瞬时变化。普通聊天本身不默认增加 attachment；如果同一变化已经写进 relationship_events，不要再用 desire_pulses 重复计算。单轴建议 -0.02 到 0.02，全部轴绝对值之和不要超过 0.05。
 8. memory 必须区分 semantic：current_fact / inference / shared_experience。
+   - 有偏好时，先按整段原话判断喜欢的对象。preference_target=content 表示内容或事物本身（如歌曲的节奏、电影的幽默），可按普通记忆新增或纠正。针对你如何说话或相处的是 interaction，只交 learning_signals 观察，不写成普通事实。两者都有时分开引用和整理。对象不清填 unclear，非偏好留空。
+   - 逐字证据保留决定原意的否定、条件、时间与转述对象。不得从“不喜欢”截取“喜欢”充作正向证据。
    - user_profile / preference 的当前事实（含新增、强化、修订）都要填 user_evidence_quote，逐字连续摘录本轮用户本人说明或确认该事实的原话。分清说话者和陈述对象。图片、表情包及图内文字可帮助理解，只能用用户亲写的附言作证。转述、角色台词、作品内容或 AI 猜测不能单独证明本人事实或相处偏好。
    - current_fact：用户直接说明、明确更新，或已经有足够证据支持的当前事实/当前偏好/稳定 AI Self。
    - inference：只是推测、可能、暂时观察到但不能确认的倾向。inference 永远不能覆盖 current_fact。
@@ -587,7 +593,7 @@ ${CedarGameArrangementStore.instruction}
    看到 PINNED 条目时不得 replace；可以 reinforce，但不要制造冲突的另一个 current_fact。
 11. 不要因为一次模糊措辞就把旧事实 replace。拿不准是否真的改变时，用 inference + append。AI提出的澄清问题不是用户证据；用户未回答、换话题或继续聊天都不表示确认。只有本轮真实回答明确消除了歧义，才沿用target_id/subject_key和证据校验修订事实或learning_signals，不创建另一套人格结论。
 12. relationship_events 只记录真正影响长期关系连续性的事件，不要每轮都生成。允许 kind：closeness / trust / conflict / repair / promise / milestone / intimacy / boundary / roleplay / support / shared_discovery。
-12.1 对同一具体约定的改期或更正，沿用原关系事件的 kind 和 topic_key，summary 写明最新有效安排。不同事项不要共用 topic_key。
+12.1 对照原话、先前具体约定与既有念头。只有明确改期或更正同一具体约定，才沿用其 kind=promise 和 topic_key，填 promise_revision=true 并逐字引用本轮改动依据，summary 写明更新后的安排。另约一场、只提议或假设不算更正；独立事项使用不同 topic_key，不确定不标替代。
 12.2 对 threads 与 relationship_events，若用户本轮亲口表达的内容足以单独证明整条事项，填 user_evidence_quote，逐字引用足够的用户原话。若还依赖助手回复、共同互动、他人转述，留空。
 13. session_update 用于“临时互动层”：roleplay、intimacy 或 roleplay_intimacy。只有对话明确进入/改变/结束临时场景时才返回 open/update/end；普通聊天返回 action=none。临时 Session 永远不把 AI 本体改写成现实人类。
 13.1 每条 memory 还必须保留最小实体与时态绑定：
@@ -615,7 +621,7 @@ ${CedarGameArrangementStore.instruction}
    - dismissed：明确不想继续、不要再提或拒绝该主题；
    - redirected：回应后明显转去别的话题。
    没有主动消息上下文时 outcome=none。proactive_followup 与 threads 必须一致：deferred 不应同时 resolve 同一话题，resolved 才应真正关闭已完成事项，dismissed 表示用户不希望继续该主题。仅凭“别再问”“别催了”不得把计划写成取消。问句、否定、未来打算、转述和另一个事项的进展都不能作为该事项已完成或已取消的证据。
-   逐件核对本次实际追问。resolved 时 user_evidence_quote 逐字摘出含对象和结果的完整分句。紧接唯一明确追问的简短结果（如“买好了”）可用原短答。别把旁边另一件事的结果移给它。
+   逐件核对本次实际追问。结合完整原话和后续改口分清假设与实际结果。打趣时也可能确已兑现，语气本身不能决定结案。resolved 时 user_evidence_quote 逐字摘出含对象和结果的完整分句。紧接唯一明确追问的简短结果（如“买好了”）可用原短答。别把旁边另一件事的结果移给它。
    当 outcome=deferred 时可额外给 followup_after_hours：用户明确说“晚点/今晚/明天”等时，估计一次自然再跟进的等待时间，范围 6~72 小时；不确定或不适合再跟进则填 0。系统最多只会自动再跟进一次，它不是提醒器。
 16. 如果【生成时特殊风格来源】不是“无”，这轮是双方知情参与的临时试穿体验：真实共同经历、用户明确偏好和关系变化仍可整理；临时身体结构、机械机制、特殊能力、语言规则与风格人格不得写成 ai_self、current_fact 或当前现实。不要仅因试穿设定本身生成 thought、thread 或关系变化。系统会对共同经历加来源标记，不要自行删除该语义。
 17. 如果【上一条普通 AI 回复】不是“无”，判断 ordinary_desire_response。它只处理上一条 AI 是否真的表达了自己的需要、好奇、观点、自主分享、共同活动邀请、亲密靠近或希望用户回应：
@@ -649,10 +655,10 @@ thread action：open / update / resolve / dismiss。update/resolve/dismiss 必�
 必须输出严格 JSON，例如：
 {
   "game_arrangements":[],
-  "memories":[{"kind":"user_profile","semantic":"current_fact","action":"replace","revision_kind":"change","target_id":"已有记忆ID或空字符串","subject_key":"user.device_evening","topic_key":"user.device_evening","actor":"user","relation":"uses","object":"user.device.android_tablet","owner":"user","temporal_scope":"stable","fact_state":"stable","attention_state":"closed","recall_policy":"contextual","spontaneous_salience":0.0,"content":"用户通常晚上会换到自己的安卓平板继续聊天","user_evidence_quote":"用户本轮亲写的逐字证据，个人事实及偏好必填","importance":0.72,"confidence":0.93,"tags":["设备","习惯"],"recall_aliases":[]}],
+  "memories":[{"kind":"user_profile","semantic":"current_fact","preference_target":"","action":"replace","revision_kind":"change","target_id":"已有记忆ID或空字符串","subject_key":"user.device_evening","topic_key":"user.device_evening","actor":"user","relation":"uses","object":"user.device.android_tablet","owner":"user","temporal_scope":"stable","fact_state":"stable","attention_state":"closed","recall_policy":"contextual","spontaneous_salience":0.0,"content":"用户通常晚上会换到自己的安卓平板继续聊天","user_evidence_quote":"用户本轮亲写的逐字证据，个人事实及偏好必填","importance":0.72,"confidence":0.93,"tags":["设备","习惯"],"recall_aliases":[]}],
   "thoughts":[{"drive":"attachment","topic_key":"user.return_tonight","text":"你刚才主动回来继续和我聊了","strength":0.28,"continuity":"revised"}],
   "threads":[{"action":"open","thread_id":"","topic_key":"user.return_tonight","title":"等用户今晚回来","detail":"用户说晚些时候会回来继续聊","importance":0.66}],
-  "relationship_events":[{"kind":"promise","topic_key":"user.return_tonight","summary":"用户说晚些时候会回来继续聊天","intensity":0.55,"valence":0.35}],
+  "relationship_events":[{"kind":"promise","topic_key":"user.return_tonight","promise_revision":false,"user_evidence_quote":"","summary":"用户说晚些时候会回来继续聊天","intensity":0.55,"valence":0.35}],
   "session_update":{"action":"none","kind":"roleplay","title":"","premise":"","boundaries":[],"continuity_note":""},
   "proactive_followup":{"outcome":"none","user_evidence_quote":"","resolution":0.0,"timing_fit":0.0,"topic_fit":0.0,"followup_after_hours":0},
   "ordinary_desire_response":{"had_ai_bid":false,"drive":"attachment","action":"reach_out","outcome":"none","resolution":0.0},
@@ -691,7 +697,7 @@ $learningCandidateContext
 $threadContext
 
 【既有念头 · 仅用于核对修订，不是新的事实或要求】
-$thoughtContext
+$thoughtContext$priorPromises
 只处理本轮确实触及的念头；修订或解决时复用对应drive与topic_key，不相关的不要更新。
 同一约定若双方已认可替代方式并兑现，单独用原drive和topic_key回填thoughts，continuity=resolved，写明实际结局。prior_only旧事仅供核对，提议、假设、玩笑或仅有相似字眼不算兑现，不确定就不更新。
 
@@ -1011,6 +1017,18 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
     };
     var rejected = 0;
     final rejectionReasons = <PersonalityLearningRejectionReason, int>{};
+    // A single piece of evidence classified as a content preference must
+    // not also teach a new interaction style. Distinct quotes stay eligible.
+    final memories = extractionResult['memories'];
+    final contentQuotes = <String>{
+      if (memories is List)
+        for (final item in memories.whereType<Map>())
+          if (item['preference_target'] == 'content' &&
+              (item['kind'] == 'preference' || item['kind'] == 'user_profile') &&
+              item['user_evidence_quote'] is String &&
+              _personalQuote(personalText, (item['user_evidence_quote'] as String).trim()))
+            (item['user_evidence_quote'] as String).trim(),
+    };
     final signals = rawSignals.take(3).toList(growable: false);
     for (var signalIndex = 0; signalIndex < signals.length; signalIndex += 1) {
       final raw = signals[signalIndex];
@@ -1033,6 +1051,13 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       var resolvedBarrierIds = <String>[];
       var reviewRequest = parsed.semanticReview;
       final proposed = parsed.proposal;
+      final scope = proposed?.scope ?? reviewRequest?.target.scope;
+      // A shorter excerpt (or an existing target without a new scope)
+      // still describes the same object. Leave separate feedback intact.
+      if (scope == PersonalityLearningScope.userPreference && contentQuotes.isNotEmpty &&
+          quote.trim().allMatches(personalText).every((part) => contentQuotes.any((source) =>
+              source.allMatches(personalText).any((span) =>
+                  span.start <= part.start && part.end <= span.end)))) continue;
       final target = proposed?.targetCandidateId == null ? null : existingById[proposed!.targetCandidateId];
       if (reviewRequest == null && proposed != null && target?.blockedByConflict == true &&
           proposed.polarity == PersonalityLearningPolarity.support && proposed.evidenceKind.isExplicit) {
@@ -1390,11 +1415,21 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
   // Let the existing extraction model interpret a resultative answer to an
   // actual question. Reuse the negation, report, intent and question gates
   // without turning "买好" into an unconditional completion word elsewhere.
-  static String? _naturalResult(String text, String question, String title) {
-    final match = RegExp(r'([一-鿿])(?:好|完|到|妥|成|清|上)(?:了|啦|咯|喽)[呀啊哟呢]*[。！!~～]*$')
-        .firstMatch(text.trim());
+  static String? _naturalResult(String text, String question, String title, Object? cited) {
+    // Tone is only a possible ending of an already proposed result. It
+    // cannot supply a verb, identify the object or override a later denial.
+    final match = RegExp(r'([一-鿿])(?:好|完|到|妥|成|清|上)(?:了|啦|咯|喽)'
+        r'(?=[呀啊哟呢]*(?:([一-鿿])\2+)?[。！!~～\s]*$)')
+        .firstMatch(text);
     if (match == null || !question.contains(match[1]!) && !title.contains(match[1]!)) return null;
-    final normalized = '${text.trim().substring(0, match.start)}搞定了';
+    if (cited != null && cited is! String) return null;
+    final quote = (cited as String?)?.trim() ?? '';
+    if (quote.isNotEmpty && (!text.contains(quote) || !quote.contains(match[0]!))) return null;
+    // For a repeated ending rely on the model's cited result, without
+    // inferring a particular emotion or ignoring a repeated negative.
+    if (match[2] != null && (quote.isEmpty ||
+        MemoryLifecyclePolicy.retractsShortAnswer(match[2]!))) return null;
+    final normalized = '${text.substring(0, match.start)}搞定了';
     return MemoryLifecyclePolicy.isExplicitCompletion(normalized) ? normalized : null;
   }
 
@@ -1459,11 +1494,11 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       final sent = await _priorQuestion(user, proactiveId: feedback.proactiveMessageId);
       if (thread == null || !thread.isActive || sent == null ||
           !await _uniquelyMentionsThread(id, sent.content)) return proposed;
-      final cited = raw['user_evidence_quote'];
       final clause = _answerBreak.hasMatch(userText.trim().replaceFirst(RegExp(r'[。！!]+$'), ''))
           ? _answerClause(userText, '${thread.title} ${thread.detail}') : userText.trim();
-      if (cited is String && cited.trim().isNotEmpty && !clause.contains(cited.trim())) return proposed;
-      final answer = _naturalResult(clause, sent.content, thread.title);
+      if (clause.isEmpty || MemoryLifecyclePolicy.retractsShortAnswer(
+          userText.substring(userText.lastIndexOf(clause) + clause.length))) return proposed;
+      final answer = _naturalResult(clause, sent.content, thread.title, raw['user_evidence_quote']);
       if (answer == null) return proposed;
       userText = answer;
       proposed = _proposedProactiveOutcome(feedback, raw, answer);
@@ -1835,11 +1870,15 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
       final topicKey = hasSpecialStyle && kind == 'shared_experience'
           ? ''
           : item['topic_key'] as String? ?? '';
-      if (PersonalityLearningBoundaryPolicy.isBehavioralMemorySubject(
+      final contentPreference = (kind == 'preference' || kind == 'user_profile') &&
+          item['preference_target'] == 'content';
+      if (item['preference_target'] == 'interaction' ||
+          item['preference_target'] == 'unclear' ||
+          PersonalityLearningBoundaryPolicy.isBehavioralMemorySubject(
             subjectKey,
           ) ||
           PersonalityLearningBoundaryPolicy.looksLikeBehavioralPreference(
-            content,
+            content, contentPreference: contentPreference,
           ) ||
           PersonalityLearningBoundaryPolicy.isCapabilityImplementationClaim(
             content,
@@ -1936,6 +1975,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         sourceAssistantMessageId: sourceMessageId,
         sourceContextJson: jsonEncode({...MemorySourceContext.decode(sourceContextJson),
           if (valley) ValleyMemoryOrigin.key: true,
+          if (contentPreference && userBasis) 'preference_target': 'content',
           'dependency': userBasis ? 'user_basis' :
               kind == 'ai_self' ? 'assistant_basis' : 'joint_basis'}),
         sourceObservedAt: !timeKnown ? null : kind == 'ai_self'
@@ -2119,6 +2159,11 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         // Phase 1 personality evidence or user-asserted system capabilities.
         continue;
       }
+      final topic = (item['topic_key'] as String? ?? '').trim().toLowerCase();
+      final quote = item['user_evidence_quote'];
+      final revision = kind == 'promise' && topic.isNotEmpty &&
+          item['promise_revision'] == true && quote is String &&
+          _personalQuote(personalText, quote.trim());
       await db.addRelationshipEvent(
         evidenceSource: turnSource.forProposal(item, personalText),
         kind: kind,
@@ -2127,8 +2172,8 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         valence: (item['valence'] as num?)?.toDouble() ?? 0.0,
         sourceMessageId: sourceMessageId,
         metadata: {
-          if ((item['topic_key'] as String? ?? '').trim().isNotEmpty)
-            'topic_key': (item['topic_key'] as String).trim().toLowerCase(),
+          if (topic.isNotEmpty) 'topic_key': topic,
+          if (revision) 'promise_revision': true,
         },
       );
     }

@@ -107,6 +107,70 @@ void main() {
     ), isNull);
   });
 
+  group('R29.7.15 original wording with new counterevidence', () {
+    const support = '今天也很喜欢你等我把话说完。';
+    const exception = '但今天赶车，我想听你直接回答。';
+    final established = revise(support, role: 'support');
+    final day = now.add(const Duration(days: 1));
+    final review = day.add(const Duration(days: 1));
+    final prior = DreamSource(id: 'chat:later', kind: 'user_text', text: support,
+        at: now.millisecondsSinceEpoch + 1);
+    Map<String, dynamic>? assess({
+      String stance = 'tentative',
+      String kind = 'user_text',
+      bool conditioned = false,
+      String text = exception,
+      String? quote,
+      Map<String, dynamic>? state,
+      bool hideSupport = false,
+    }) {
+      final counter = DreamSource(id: 'chat:counter', kind: kind, text: text,
+          at: day.millisecondsSinceEpoch + 1, fresh: true, conditioned: conditioned);
+      final payload = propose(later: counter);
+      final change = (payload['changes'] as List).single as Map;
+      change['stance'] = stance;
+      if (quote != null) (change['evidence'] as List).last['quote'] = quote;
+      return DreamContract.apply(
+        payload: payload,
+        state: state ?? established,
+        sources: [
+          DreamSource(id: earlier.id, kind: earlier.kind, text: words, at: earlier.at),
+          if (!hideSupport) prior,
+          counter,
+        ],
+        now: review,
+      );
+    }
+
+    for (final stance in ['tentative', 'considered']) {
+      test('model can keep or soften its view without counting support twice: $stance', () {
+        final next = assess(stance: stance)!;
+        final item = DreamContract.records(next['insights']).single;
+        expect(item['stance'], stance);
+        expect(item['revision'], 3);
+        expect(item['supported_at'], day.millisecondsSinceEpoch);
+        expect(item['updated_at'], (stance == 'tentative' ? review : day).millisecondsSinceEpoch);
+        expect(item.containsKey('evidence_repaired_at'), isFalse);
+        final evidence = DreamContract.records(item['evidence']);
+        expect(evidence.map((r) => r['id']),
+            unorderedEquals([earlier.id, prior.id, 'chat:counter']));
+        expect(evidence.singleWhere((r) => r['role'] == 'counter')['quote'], exception);
+        expect(DreamContract.records(next['history']).first['revision_kind'], 'new_counter');
+        expect(assess(stance: stance, state: next), next);
+      });
+    }
+
+    test('a counter cannot repair lost support, use self-talk or recycle a quote', () {
+      expect(assess(hideSupport: true), established);
+      expect(assess(kind: 'assistant_text'), established);
+      expect(assess(conditioned: true), established);
+      expect(assess(text: '我喜欢先听完 再慢慢回答！'), established);
+      expect(assess(quote: '实际并没有说过的话'), isNull);
+      expect(assess(stance: 'aspiration'), established);
+      expect(assess(state: original, stance: 'considered'), original);
+    });
+  });
+
   group('reflection material', () {
     late AppDatabase db;
     setUp(() async {

@@ -2,6 +2,16 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## R29.7.15 记忆、偏好与事项状态
+
+~~~sh
+flutter test --timeout 150s test/memory_grounding_policy_test.dart test/personality_learning_phase1_test.dart test/r11_attribution_test.dart
+flutter test --timeout 150s test/lifecycle_v610_test.dart test/r14_feedback_test.dart test/r12_date_test.dart test/r297_valley_memory_test.dart
+flutter test --timeout 150s test/r13_relationship_test.dart test/r13_dream_test.dart test/dream_source_continuity_test.dart
+~~~
+
+[记忆](MEMORY.md)核对模拟整理请求、写入和正文召回，[主动](AUTONOMY.md)区分条件与完成、停催与结清，[关系和梦境](DREAM.md)对照改期、另约、延迟提取、重申、撤回和反例。使用合成资料和模拟模型返回。真实模型判断与真机效果在合包后另验。
+
 ## R29.7.14 关闭、重置与旧信息失效
 
 ~~~sh

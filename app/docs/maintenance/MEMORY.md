@@ -2,6 +2,12 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.15 偏好、时间和原文来源
+
+[整理入口](../../lib/core/ai/memory_extractor.dart)按本人原话区分内容喜好与互动反馈。新标签随来源保存，旧记录仍检查行为主题和表达对象。给正文的个人偏好保留原对象，推断在正文、念头和下轮整理都只给证据时间，已替换事实保留历史原因。自我表达观察仍只描述当时情境。
+
+[原文裁剪](../../lib/core/memory/original_policy.dart)在同一预算内保留相关片段和更正附近的原话，多个编号仍要结合上下文核对。按日期补读时，[历史读取](../../lib/core/history/conversation_history_reader.dart)把山谷标记放在引文外，独立日常分句仍可返回，游戏原话只在相关场景读。原消息不改写。见 [验证导航](VERIFICATION.md)。
+
 ## R29.7.13 普通聊天记录的读取意愿
 
 明确拒绝翻旧聊天时，[历史范围](../../lib/core/memory/spoken_scope.dart)将拒绝和无日期限制分开。[原文检索](../../lib/core/memory/original_recall.dart)在打开索引、连接检索服务前退出。[记忆上下文](../../lib/core/memory/memory_brain.dart)不补查原话和对话摘要，[正文组装](../../lib/core/ai/prompt_builder.dart)也跳过日期补取及额外背景召回。不要把“原文结果为空”当成可以换入口补读的许可。

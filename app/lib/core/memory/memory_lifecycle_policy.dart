@@ -63,12 +63,17 @@ class MemoryLifecyclePolicy {
   // “你现在信了吧” can resolve a disagreement without asserting task status.
   static final _secondPersonStatus = RegExp(r'^你(?!的|交代的|让我|要求的|提到的)');
   static final _conditional = RegExp(r'如果|假如|假设|要是|一旦|只要|除非');
+  static final _possibility = RegExp(
+    // A wait-for condition may end at a comma, before its consequence.
+    // Keep "等了半天终于做完了" available as a real result.
+    r'^(?:先)?等(?!了)|等我|等到|等你|倘若|比如|举例|要不要|能否|可能|也许',
+  );
   static final _hypothetical = RegExp(
-    r'倘若|比如|举例|要不要|能否|打算|准备|计划要|希望|争取|'
-    r'预计|预定|明天|后天|下周|下星期|下个月|等我|等到|等你|先帮|帮我|麻烦你|请你|请把|'
-    r'想要?|可能|也许|快要|马上就|差点|才会|就会|还要|还得|还差|还在|正在|刚开始|才开始|只做了',
+    r'打算|准备|计划要|希望|争取|预计|预定|明天|后天|下周|下星期|下个月|先帮|帮我|麻烦你|请你|请把|'
+    r'想要?|快要|马上就|差点|才会|就会|还要|还得|还差|还在|正在|刚开始|才开始|只做了',
   );
   static final _negative = RegExp(r'没|未|不|别|无法|并非|无须|禁止|莫');
+  static final _correction = RegExp(r'^(?:不过|但|后来|现在|改口|更正|其实)');
   static final _decline = RegExp(
     r'(?:不想|不用|别|无需|不要|不必).{0,6}(?:说|讨论|问|聊|提|提醒|催|管)|'
     r'又是这个话题|到此为止',
@@ -143,7 +148,7 @@ class MemoryLifecyclePolicy {
               .replaceFirst(RegExp(r'^(?:不过|但是|没想到)'), '');
           final suffix = clause.substring(action.end);
           if (!_negative.hasMatch(prefix) &&
-              !_hypothetical.hasMatch(prefix) &&
+              !_possibility.hasMatch(prefix) && !_hypothetical.hasMatch(prefix) &&
               !_conditionalTail.hasMatch(suffix) &&
               !RegExp(r'(?:等|待|要|将|想|会|能|快|得|再|让|请|去|请帮忙|需要|必须|应该|可以)$').hasMatch(prefix)) {
             next = cancel != null ? LifecycleSignal.cancelled : LifecycleSignal.completed;
@@ -151,7 +156,7 @@ class MemoryLifecyclePolicy {
         }
       }
       if (result != null && result != next &&
-          !RegExp(r'^(?:不过|但|后来|现在|改口|更正|其实)').hasMatch(clause)) {
+          !_correction.hasMatch(clause)) {
         return LifecycleSignal.uncertain;
       }
       result = next;
@@ -160,6 +165,26 @@ class MemoryLifecyclePolicy {
   }
 
   static bool isExplicitCompletion(String text) => signal(text) == LifecycleSignal.completed;
+
+  /// Apply to the candidate clause. A future date can be a definite change
+  /// of plans and a request to stop reminders can be addressed to "you".
+  static bool nonAssertion(String text) {
+    final clause = text.trim();
+    return _question.hasMatch(clause) || _reported.hasMatch(clause) ||
+        _conditional.hasMatch(clause) || _possibility.hasMatch(clause);
+  }
+
+  // An apparent result can be withdrawn without repeating its object.
+  // A different named task in the next clause has its own status.
+  static bool retractsShortAnswer(String tail) {
+    for (final part in tail.split(_clauses)) {
+      final clause = part.trim().replaceFirst(_correction, '')
+          .replaceFirst(RegExp(r'^(?:我)?还?'), '');
+      if (_negative.matchAsPrefix(clause) != null) return true;
+    }
+    return false;
+  }
+
   static bool isExplicitCancellation(String text) => signal(text) == LifecycleSignal.cancelled;
   static bool isExplicitDeferral(String text) => switch (signal(text)) {
     LifecycleSignal.deferred || LifecycleSignal.unfinished => true,
@@ -170,8 +195,8 @@ class MemoryLifecyclePolicy {
   /// discussing a topic or a future intention into a completed task.
   static bool blocksInferredClosure(String text) => switch (signal(text)) {
     LifecycleSignal.completed || LifecycleSignal.cancelled => false,
-    LifecycleSignal.none => _question.hasMatch(text) || _reported.hasMatch(text) ||
-        _conditional.hasMatch(text) || _hypothetical.hasMatch(text) || _decline.hasMatch(text),
+    LifecycleSignal.none => nonAssertion(text) ||
+        _hypothetical.hasMatch(text) || _decline.hasMatch(text),
     _ => true,
   };
 

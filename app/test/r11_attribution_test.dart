@@ -5,7 +5,9 @@ import 'package:ai_companion_localfirst/core/ai/memory_extractor.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
 import 'package:ai_companion_localfirst/core/memory/local_semantic_index.dart';
+import 'package:ai_companion_localfirst/core/memory/memory_brain.dart';
 import 'package:ai_companion_localfirst/core/memory/memory_revision.dart';
+import 'package:ai_companion_localfirst/core/memory/memory_admission_policy.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/message_attachment.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -40,6 +42,8 @@ void main() {
     String? image, bool sticker = false, String reply = '听到了。',
     String? quote = claim, bool roleplay = false, String? correct,
     String content = fact, String kind = 'user_profile',
+    String subject = 'user.desk.material', String target = '', String learningQuote = feedback,
+    String proposition = '用户偏好更少客气、更自然直接的交流', bool checkInference = false,
   }) async {
     final images = <MessageAttachment>[
       if (image != null) MessageAttachment(id: 'pix', messageId: 'u', kind: 'image',
@@ -61,7 +65,8 @@ void main() {
       prompts.add(utf8.decode(request.bodyBytes));
       final response = {
         'memories': [
-          {'kind': kind, 'content': content, 'subject_key': 'user.desk.material',
+          {'kind': kind, 'content': content, 'subject_key': subject,
+            if (target.isNotEmpty) 'preference_target': target,
             'importance': .9, 'confidence': .95, 'semantic': 'current_fact',
             'actor': 'user', 'owner': 'user', 'action': correct == null ? 'append' : 'correct',
             if (correct != null) ...{'target_id': correct, 'revision_kind': 'correction'},
@@ -69,8 +74,8 @@ void main() {
         ],
         'learning_signals': [
           {'scope': 'user_preference', 'subject_key': 'user.preference.communication.less_formal',
-            'proposition': '用户偏好更少客气、更自然直接的交流', 'polarity': 'support',
-            'evidence_kind': 'explicit_preference', 'evidence_quote': feedback, 'confidence': .94},
+            'proposition': proposition, 'polarity': 'support',
+            'evidence_kind': 'explicit_preference', 'evidence_quote': learningQuote, 'confidence': .94},
         ],
       };
       return http.Response.bytes(utf8.encode(jsonEncode({
@@ -85,6 +90,12 @@ void main() {
           .extractSimulationTurn((await db.messageById('u'))!, (await db.messageById('a'))!);
       expect(prompts, hasLength(roleplay ? 0 : 1));
       if (image != null) expect(prompts.single, contains(image));
+      if (checkInference) {
+        expect(prompts.single, contains('用户可能喜欢香菜'));
+        expect(prompts.single, contains('fact_state=unconfirmed'));
+        expect(prompts.single, isNot(contains('inference,fact=stable')));
+      }
+      if (target.isNotEmpty) expect(prompts.single, contains('preference_target'));
     } finally {
       client.close();
     }
@@ -102,6 +113,65 @@ void main() {
     final sql = await db.database;
     expect(await sql.query('personality_learning_evidence'), hasLength(learns ? 1 : 0));
   }
+
+  for (final preference in ['喜欢节奏轻快的歌', '喜欢黑色幽默电影', '不喜欢主动降噪耳机',
+      '喜欢你推荐的黑色幽默电影']) {
+    test('R29.7.15 content preference reaches recall only: $preference', () async {
+      final quote = '我$preference';
+      await extract(quote, quote: quote, kind: 'preference', subject: 'preference.taste',
+          target: 'content', content: '用户$preference', learningQuote: preference,
+          proposition: '用户偏好轻快节奏的聊天');
+      final memory = (await db.listMemories()).single;
+      expect(memory.content, '用户$preference');
+      expect(MemoryAdmissionPolicy.forPrompt(memory), isTrue);
+      final brain = MemoryBrain(db);
+      final context = await brain.buildContext(preference, retrievalMode: 'explicitRecall');
+      expect(context.preferences.map((m) => m.id), contains(memory.id));
+      final prompt = brain.formatForPrompt(context);
+      expect(prompt, contains('相关的个人偏好'));
+      expect(prompt, contains(memory.content));
+      expect(prompt, isNot(contains('互动偏好/边界')));
+      expect(await (await db.database).query('personality_learning_evidence'), isEmpty);
+    });
+  }
+
+  test('R29.7.15 existing inference is still unconfirmed at extraction', () async {
+    await db.insertMemory(kind: 'preference', content: '用户可能喜欢香菜',
+        semanticType: 'inference', factState: 'stable', subjectKey: 'preference.food',
+        importance: .8, confidence: .65, source: 'fixture',
+        sourceObservedAt: at.subtract(const Duration(days: 1)));
+    await extract('我可能喜欢香菜', quote: null, checkInference: true);
+  });
+
+  test('R29.7.15 a separate request about speech remains an observation', () async {
+    const quote = '我喜欢节奏轻快的歌';
+    await extract('$quote。$feedback', quote: quote, kind: 'preference',
+        target: 'content', content: '用户喜欢节奏轻快的歌', subject: 'preference.music');
+    expect((await db.listMemories()).single.content, '用户喜欢节奏轻快的歌');
+    expect(await (await db.database).query('personality_learning_evidence'), hasLength(1));
+  });
+
+  test('R29.7.15 an interaction observation cannot bypass the learning path', () async {
+    await extract(feedback, quote: feedback, kind: 'preference', subject: 'preference.style',
+        target: 'interaction', content: '用户偏好简洁自然');
+    expect(await db.listMemories(), isEmpty);
+    expect(await (await db.database).query('personality_learning_evidence'), hasLength(1));
+  });
+
+  test('R29.7.15 old content remains eligible for correction and expression stays separate', () async {
+    await db.insertMemory(kind: 'preference', content: '用户喜欢节奏轻快的歌',
+        subjectKey: 'preference.music', importance: .9, confidence: .95,
+        source: 'fixture', sourceObservedAt: at.subtract(const Duration(days: 1)));
+    final old = (await db.listMemories()).single;
+    expect(MemoryAdmissionPolicy.forPrompt(old), isTrue);
+    const quote = '我不喜欢节奏轻快的歌';
+    await extract(quote, quote: quote, kind: 'preference', subject: 'preference.music',
+        target: 'content', content: '用户不喜欢节奏轻快的歌', correct: old.id);
+    final current = (await db.listMemories()).single;
+    expect(current.content, '用户不喜欢节奏轻快的歌');
+    expect(current.revisionOf, old.id);
+    expect(MemoryAdmissionPolicy.forPrompt(current), isTrue);
+  });
 
   for (final sticker in [false, true]) {
     test('R11 image is visible to extraction but not personal evidence, sticker=$sticker', () async {

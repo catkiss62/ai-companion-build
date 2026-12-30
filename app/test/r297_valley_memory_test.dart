@@ -2,8 +2,10 @@ import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/memory_extractor.dart';
+import 'package:ai_companion_localfirst/core/ai/prompt_builder.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
+import 'package:ai_companion_localfirst/core/history/conversation_history_reader.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/memory_item.dart';
 import 'package:ai_companion_localfirst/core/memory/background_recall_store.dart';
@@ -129,6 +131,51 @@ void main() {
         requireStoredSeed: true, valleyTopic: true);
     expect(source.map((m) => m.id), orderedEquals(['u', 'a']));
   });
+
+  for (final (mixed, daily) in [
+    ('我钓到了一条鲫鱼，放进背包了。$dinner', dinner),
+    ('我钓到了一条鲫鱼，放进背包了，$dinner', dinner),
+    ('我钓到了鲫鱼，今天晚饭买了包子。', '今天晚饭买了包子。'),
+    ('我钓到了鲫鱼。放进背包了。$dinner', dinner),
+  ]) {
+    test('R29.7.15 日期补取保留日常原话，游戏来源在引文外说明 $mixed', () async {
+      final now = DateTime(2026, 12, 31, 12);
+      final said = DateTime(2026, 12, 30, 18);
+      await db.insertMessage(ChatMessage(id:'personal',role:'user',
+          content:'我在现实里钓到了一条鲢鱼。',createdAt:said));
+      await db.insertMessage(ChatMessage(id:'mixed',role:'assistant',
+          content:mixed,createdAt:said.add(const Duration(seconds:1)),
+          worldBookContextJson:const WorldBookTurnContext(valleyCast:true).encode()));
+      final reader = ConversationHistoryReader(db);
+      Future<String> day(String q) => reader.recallDay(said, query:q, anchor:now);
+      const meal = '昨天聊过的晚饭是什么？';
+      final current = ChatMessage(id:'owner',role:'user',content:meal,createdAt:now);
+      final prompt = await PromptBuilder(db).buildChatPrompt(
+          now:now, latestUserText:meal, recent:[current], desire:await db.loadDesire(),
+          thoughts:const [], skipPublicWeb:true);
+      for (final text in [await day(meal), prompt.messages.map((m) => m['content']).join('\n')]) {
+        expect(text, contains(daily));
+        expect(text, contains(ValleyMemoryOrigin.historyLabel));
+        expect(text, isNot(contains('鲫鱼')));
+        expect(text, isNot(contains('放进背包')));
+      }
+      final real = await day('昨天我说过现实里钓到了什么鱼？');
+      expect(real, contains('鲢鱼'));
+      expect(real, isNot(contains('鲫鱼')));
+      const valley = '昨天说过拉拉米山谷钓鱼的事吗？';
+      final game = await day(valley);
+      expect(game, contains(mixed));
+      expect(game, contains(ValleyMemoryOrigin.historyLabel));
+      expect(game.indexOf(ValleyMemoryOrigin.historyLabel), lessThan(game.indexOf('鲫鱼')));
+      final overview = await day('昨天聊了什么？');
+      expect(overview, contains('鲢鱼'));
+      expect(overview, isNot(contains('鲫鱼')));
+      expect(overview, isNot(contains('放进背包')));
+      expect((await db.messageById('mixed'))!.content, mixed);
+      expect(await reader.recallDay(said, query:meal, anchor:now,
+          excludedMessageIds:{'mixed'}), isNot(contains(daily)));
+    });
+  }
 
   test('普通钓鱼经历仍能补回原话', () async {
     await extract(question, fish, [proposal(fish, ['钓鱼'])], verified: false);

@@ -69,6 +69,47 @@ class ValleyMemoryOrigin {
       experience(content) || (context.contains('valley_cast_v1') &&
           WorldBookTurnContext.decode(context).valleyCast && castDetail(content));
 
+  static const historyLabel = '原消息含拉拉米山谷游戏经历，游戏收获不代表现实经历';
+
+  // Filter before scoring or clipping a dated excerpt: clipping may remove
+  // the game name. Keep complete independent sentences and mark any gap.
+  static String ordinaryExcerpt(String text, String context,
+      {required bool Function(String) matchesTopic}) {
+    if (!original(text, context)) return text;
+    final kept = StringBuffer();
+    var from = 0, omitted = false;
+    void keep(String part) {
+      if (part.trim().isEmpty) return;
+      if (omitted) kept.write('…');
+      kept.write(part);
+      omitted = false;
+    }
+    void append(int end) {
+      final part = text.substring(from, end);
+      from = end;
+      if (original(part, context) || (omitted && _event.hasMatch(part))) {
+        // A follow-up action may belong to the omitted game result. Keep
+        // independently matched topics even if they use a common action verb.
+        for (final clause in part.split(RegExp(r'(?<=[，,])'))) {
+          if (matchesTopic(clause) && !castDetail(clause) &&
+              !_name.hasMatch(clause) && !_game.hasMatch(clause)) {
+            keep(clause);
+          } else {
+            omitted = true;
+          }
+        }
+      } else {
+        keep(part);
+      }
+    }
+    for (final separator in _parts.allMatches(text)) {
+      append(separator.end);
+    }
+    if (from < text.length) append(text.length);
+    if (omitted && kept.isNotEmpty) kept.write('…');
+    return kept.toString();
+  }
+
   static ValleyMemoryOrigin forTurn(String user, String assistant,
       {required bool verifiedCast}) {
     final evidence = <String>[];
