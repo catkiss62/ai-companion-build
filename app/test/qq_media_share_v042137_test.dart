@@ -90,8 +90,10 @@ void main(){
   });
   test('QQ pre-send failure backs off briefly, never transfers this note or masks the other group for six hours',()async{
     now=DateTime(2026,12,31,12);
-    options=QqOptions(namespace:config.namespace,groups:const {'group','other'},ownerShare:true);
-    await options.save(db:db);
+    // setUp already saved revision 1. Extend that snapshot under the write lease.
+    options=await QqOptions.update((fresh)=>fresh.copy(groups:{...fresh.groups,'other'}),
+      namespace:config.namespace,db:db);
+    expect(options.groups,{'group','other'});
     final id=await note(),sql=await db.database,shares=QqShareStore(db);
     await store.append(fence:await store.capture(),scope:QqRuntime.scope(config),kind:'private',target:'owner',
       platformId:'qq-active',sender:'owner',owner:true,text:'在QQ',observedAt:now.millisecondsSinceEpoch,receivedAt:now.millisecondsSinceEpoch);
