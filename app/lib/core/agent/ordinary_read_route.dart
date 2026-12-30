@@ -9,7 +9,7 @@ class OrdinaryReadRoute {
   static SemanticToolRoute? resolve(String raw, SemanticToolRoute hint,
       {bool workspaceContinuation = false}) {
     final limits = ReadInstruction(raw);
-    final text = limits.text;
+    final text = limits.instructionText;
     if (limits.noTools || (limits.discussion || text.isEmpty) &&
         const {'workspace','memory','room'}.contains(hint.kind)) {
       return const SemanticToolRoute(available:true);

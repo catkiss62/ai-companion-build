@@ -1,4 +1,5 @@
 import 'package:ai_companion_localfirst/core/agent/ordinary_read_route.dart';
+import 'package:ai_companion_localfirst/core/agent/read_instruction.dart';
 import 'package:ai_companion_localfirst/core/agent/semantic_tool_route.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -21,6 +22,33 @@ bool _canFinish(SemanticToolRoute route) => route.canFinishAfterSummary(
 
 void main() {
   const original = '读刚结束的模型对谈，给我原话';
+
+  test('R29.7.7 排除原文不能把摘要升级成逐字稿，也不能反向排除用户要的原话', () {
+    final wrong = SemanticToolRoute.decode({..._summary.toJson(), 'view': 'transcript'});
+    for (final text in [
+      '查看模型对谈摘要，不要读取原文',
+      '查看模型对谈摘要，不要给我看原话',
+      '查看模型对谈摘要不要读原文',
+      '不要读取原文，查看模型对谈摘要',
+      '不要读取原文，查看模型对谈',
+      '查看模型对谈摘要，原话别发',
+      '查看模型对谈摘要，原文不用看',
+      '查看模型对谈，别查原话',
+      '查看模型对谈摘要，不需要给我看逐字稿',
+    ]) {
+      final route = _effective(text, wrong);
+      expect(route.directPlan?.calls.single.arguments['view'], 'summary', reason: text);
+      expect(ReadInstruction(text).roomView, 'summary', reason: text);
+    }
+    for (final text in ['查看模型对谈，不要摘要，给我原话', '读模型对谈原文，不要只给摘要']) {
+      expect(_effective(text, _summary).view, 'transcript', reason: text);
+    }
+    expect(_effective('别查模型对谈，改查普通聊天原文', wrong).directPlan, isNull);
+    expect(_effective('不要读取模型对谈原文', wrong).directPlan, isNull);
+    expect(ReadInstruction('不要读取原文').blocks('room_history.read'), isTrue);
+    expect(ReadInstruction('查看模型对谈原话，工作区只读摘要').roomView, 'transcript');
+    expect(ReadInstruction('工作区不要读取原文，查看模型对谈原话').roomView, 'transcript');
+  });
 
   test('R29.7.3 已定位的模型对谈按本轮要求读原话，不能用摘要结束', () {
     final route = _effective(original, _summary);

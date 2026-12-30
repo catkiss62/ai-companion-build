@@ -29,13 +29,20 @@ class GameControlReview {
   static final _scope = RegExp(r'游戏|这局|那局|上局|街机');
   // A-not-A questions are invitations. Do not turn the 不 in 要不要去玩
   // into a veto, nor treat an invitation as a command to accept.
-  static final _invitation = RegExp(r'要不要|想不想|能不能|愿不愿|可(?:以)?不可以');
+  static final _invitation = RegExp(r'要不要|需不需要|用不用|想不想|能不能|愿不愿|可(?:以)?不可以');
   // Bind a short refusal to an existing play expression. “别玩半小时”
   // rejects play but must not veto an independent “只恢复这局”.
-  static final _playVeto = RegExp('(?:别|禁止|不(?:可以|要|许|能)?)(?:${_play.pattern})');
+  static final _playVeto = RegExp('(?:${ReadInstruction.negative}|不(?:可以|许|能|想)?)'
+      '(?:${_play.pattern}|玩(?=[零二两三四五六七八九十百]))');
   static bool _denied(String s, {bool play = false}) {
     final plain = s.replaceAll(_invitation, ' ');
-    return _deny.hasMatch(plain) || play && _playVeto.hasMatch(plain);
+    if (play) return _playVeto.hasMatch(plain) || _play.hasMatch(plain) && _deny.hasMatch(plain);
+    // A separate “不用再玩” rejects advancement only. Never strip a
+    // refusal from the clause containing an actual control or switch.
+    if (!_control.hasMatch(plain) && !_release.hasMatch(plain)) {
+      return _deny.hasMatch(plain.replaceAll(_playVeto, ' '));
+    }
+    return _deny.hasMatch(plain);
   }
   static final _deny = RegExp(r'(?:别|禁止|不(?!可以)).{0,8}(?:恢复|继续|再玩|去玩|开始玩|续玩|(?:解除|取消)暂停|让出|切换|推进)|'
       r'^(?:那|我|先)?(?:算了|撤回|当我没说|不要了|不用了|别执行)');
@@ -71,7 +78,7 @@ class GameControlReview {
       _control.hasMatch(s) && !_otherControl.hasMatch(s)).lastOrNull ?? '';
   static bool _request(String s) => !_mention.hasMatch(s) &&
       (!_question.hasMatch(s) || _delegate.hasMatch(s));
-  late final _playDenied = _clauses.any((s) => _play.hasMatch(s) && _denied(s, play:true));
+  late final _playDenied = _clauses.any((s) => _denied(s, play:true));
   late final _advance = !_playDenied && _clauses.any((s) => _play.hasMatch(s) && _request(s));
   late final _operation = _resume.hasMatch(_clause) ? 'resume' :
       _clauses.any((s) => _release.hasMatch(s) && _request(s)) ? 'pause_and_release' : 'pause';

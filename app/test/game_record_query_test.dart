@@ -45,6 +45,65 @@ void main() {
   List<ChatMessage> pair(String text,int n) => [
     line(text,n),line('收到。',n+1,role:'assistant')];
   const question = '拉拉米山谷里的3D场景看得到吗？去看看刚才钓到了什么？';
+  test('R29.7.7 省略问号和“下”的明确查询，仍只读点名的游戏', () async {
+    for (final (raw, source) in const [
+      ('帮我查山谷最新鱼获', valley),
+      ('查山谷最近一竿', valley),
+      ('请查游戏厅最近一竿', arcade),
+      ('查一下鱼缸岛最新鱼获', island),
+      ('你在山谷去钓鱼了，结果怎么样？', valley),
+    ]) {
+      final turn = _Turn();
+      await turn.ask(raw, recent: ['游戏厅、鱼缸岛、山谷'], active: true);
+      expect(turn.reads, [source], reason: raw);
+      expect(turn.menus, isEmpty, reason: raw);
+    }
+    const past = '刚才你去钓鱼，钓到了什么？';
+    final unknown = _Turn();
+    expect(await unknown.ask(past), contains('问清楚'));
+    expect(unknown.reads, isEmpty);
+    final withContext = _Turn()..proposals.add(arcade.tool);
+    await withContext.ask(past, recent: ['刚才在游戏厅玩']);
+    expect(withContext.reads, [arcade]);
+    expect(withContext.menus.single, [arcade.tool]);
+  });
+
+  test('R29.7.7 两个来源按语义纠正，可先肯定也可先排除', () async {
+    final prior = pair('游戏厅刚才钓到了什么？', 0);
+    for (final raw in ['我说的是山谷，不是鱼缸岛', '查错了，不是鱼缸岛，是山谷',
+        '不是鱼缸岛，是山谷', '查错了，是山谷，不是鱼缸岛']) {
+      final user = line(raw, 2);
+      expect(GameRecordQuery.forTurn(user, [], recordHint: true), isNull);
+      expect(GameRecordQuery.forTurn(user, pair('今天吃什么？', 0)), isNull);
+      final query = GameRecordQuery.forTurn(user, prior)!;
+      expect(query.named, {valley}, reason: raw);
+      expect(query.excluded, {island}, reason: raw);
+      expect(query.sameEvidence(user, prior), isTrue);
+      final turn = _Turn();
+      await turn.ask(raw, resolved: query, active: true);
+      expect(turn.reads, [valley]);
+      expect(turn.menus, isEmpty);
+    }
+    for (final raw in ['我说的是山谷，不是山谷', '查错了，不是游戏厅，不是山谷',
+        '我说的是山谷，不是鱼缸岛，算了', '查错了，去山谷钓鱼，不是鱼缸岛',
+        '她说的是山谷，不是鱼缸岛', '是山谷，是游戏厅', '查错了，不是鱼缸岛']) {
+      expect(GameRecordQuery.forTurn(line(raw, 2), prior, recordHint: true),
+          isNull, reason: raw);
+    }
+  });
+
+  test('R29.7.7 陈述、转述、否定和真实行动不可借“查”或过去式读档', () {
+    for (final raw in ['我查山谷最新鱼获', '已经查山谷最近一竿', '别查山谷最近一竿',
+        '她说“查山谷最近一竿”', '不用工具，查山谷最新鱼获', '查@好友最新鱼获',
+        '去钓鱼，钓到了什么？', '刚才你去钓鱼，钓鱼好玩吗？',
+        '刚才你去钓鱼，结果鱼缸岛晚餐怎么样？',
+        '你在山谷去钓鱼，结果怎么样？', '我刚才去钓鱼，钓到了什么？',
+        '你刚才去钓鱼了，去钓鱼给我看看钓到了什么？',
+        '刚才你去钓鱼，帮我钓一条看看结果怎么样？']) {
+      expect(GameRecordQuery.parse(raw), isNull, reason: raw);
+    }
+  });
+
   test('R29.7.2 本轮原文与来源分开，连续重查不被助手提到的岛或游戏厅劫走', () async {
     final prior = [line(question,0),line('先确定绑定，鱼缸岛和游戏厅也有钓鱼。',1,role:'assistant')];
     for (final text in ['好，再去查查','是查山谷的','是查拉拉米山谷']) {

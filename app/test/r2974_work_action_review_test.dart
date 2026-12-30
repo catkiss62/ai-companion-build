@@ -134,6 +134,25 @@ void main() {
     }
   });
 
+  test('R29.7.7 拒绝追加修改不能授权停止制作，即使截取了原话或已有旧目标', () {
+    for (final raw in ['贺卡《星灯》不用做修改', '贺卡《星灯》不要再做修改',
+      '贺卡《星灯》不用再做任何调整', '贺卡《星灯》别继续做优化',
+      '贺卡《星灯》不用做新的版本', '暂停这局，贺卡《星灯》不用做修改']) {
+      for (final hint in const [_none, _stopHint]) {
+        final review = _review(raw, works: const [_active], hint: hint);
+        expect(review.menu, isEmpty, reason: raw);
+        for (final quote in [raw, raw.substring(0, raw.indexOf('做') + 1)]) {
+          expect(review.proposal('turn-a', _stop, _halt(quote)), isNull, reason: quote);
+          expect(review.permits(_stop, _halt(quote), _stopHint.goals('turn-a')), isFalse, reason: quote);
+        }
+      }
+    }
+    for (final raw in ['贺卡《星灯》不用再做了', '贺卡《星灯》不要再做了']) {
+      final review = _review(raw, works: const [_active], hint: _stopHint);
+      expect(review.proposal('turn-a', _stop, _halt(raw)), isNotNull, reason: raw);
+    }
+  });
+
   test('R29.7.4 明确停止不要求深度思考，但不可停已完成或换请求后的作品', () {
     final review = _review(stop, works: const [_active], hint: _stopHint, deep: false);
     final args = _halt(stop);

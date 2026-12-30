@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
+import 'package:ai_companion_localfirst/core/agent/agent_tool_runner.dart';
 import 'package:ai_companion_localfirst/core/agent/semantic_tool_route.dart';
 import 'package:ai_companion_localfirst/core/agent/turn_task_intent.dart';
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
@@ -11,6 +13,8 @@ import 'package:ai_companion_localfirst/core/ai/playful_self_judge.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/conversation_source_store.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/model_dialogue/model_dialogue_repository.dart';
+import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -32,6 +36,39 @@ class _Paths extends PathProviderPlatform {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+
+  test('R29.7.7 暂离且尚无归档的对谈，摘要不回填末尾发言，明确要原话仍可读取', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    const id = 'view-check';
+    const line = '仅存在于发言中的蓝色玻璃球';
+    await db.setSetting('${ModelDialogueRepository.roomPrefix}$id', jsonEncode({
+      'version': 1, 'id': id, 'status': 'paused', 'title': '阅读范围', 'topic': '收藏',
+    }));
+    await db.setSetting('${ModelDialogueRepository.messagePrefix}$id:1', jsonEncode({
+      'id': 'line', 'room_id': id, 'sequence': 1, 'speaker': 'deepseek',
+      'text': line, 'model': 'fixture', 'created_at': 1700000000000,
+    }));
+    final runner = AgentToolRunner(db: db, android: AndroidBridge.instance);
+    Future<AgentToolResult> read(String text, String view) async {
+      final plan = AgentToolPlan(calls: [
+        AgentToolCall(toolId: 'room_history.read', reasonTag: 'semantic_room_recall',
+            arguments: {'kind': 'model_dialogue', 'room_id': id, 'view': view}),
+      ]);
+      return (await runner.runPlan(plan, latestUserText: text, userMessageId: 'ask',
+          requireExplicitRoomTarget: true)).single;
+    }
+    for (final text in ['查看模型对谈摘要，不要读取原文', '查看模型对谈，只要摘要']) {
+      final result = await read(text, 'transcript');
+      expect(result.status, AgentToolStatus.succeeded);
+      expect(result.promptData, contains('"view":"summary"'));
+      expect(result.promptData, contains('"message_count":1'));
+      expect(result.promptData, isNot(contains(line)));
+    }
+    final original = await read('查看模型对谈，给我原话，不要摘要', 'summary');
+    expect(original.promptData, contains(line));
+    expect((await read('不用查模型对谈', 'transcript')).status, AgentToolStatus.blocked);
+  });
 
   const memory = '请查一下长期记忆里我喜欢的颜色';
   const none = SemanticToolRoute(available: true);

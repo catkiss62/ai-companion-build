@@ -107,10 +107,15 @@ void main() {
     const resume = TurnTaskIntent(available:true, gameAction:'resume',
         gameId:'bar', sessionId:'save-bar', minutes:30, durationText:'半小时');
     for (final text in ['只恢复这局，别玩半小时', '只恢复这局，不要玩半小时',
+      '只恢复这局，不用玩半小时', '只恢复这局，不必玩半小时',
+      '只恢复这局，不需要玩半小时', '只恢复这局，无需玩半小时',
+      '只恢复这局，不用再玩半小时', '只恢复这局，不必继续玩半小时',
       '只恢复这局，不可以再玩一局']) {
       final policy = review(text, phase:paused);
       expect(policy.permits(resume), isTrue, reason:text);
       expect(policy.blocksPlay(resume), isTrue, reason:text);
+      expect(policy.blocksPlay(vote('resume', reviewed:true)), isTrue, reason:text);
+      expect(policy.blocksPlay(vote('play')), isTrue, reason:text);
     }
     expect(review('恢复这局，继续玩半小时', phase:paused).blocksPlay(resume), isFalse);
   });
@@ -140,11 +145,13 @@ void main() {
 
   test('leave invitations to the Agent, veto actual refusals', () {
     for (final text in ['要不要去玩半小时？', '想不想继续玩？', '能不能再玩一局？',
-      '要不要玩半小时？', '可不可以再玩一局？', '不要修改作品，玩一局钓鱼吧']) {
+      '要不要玩半小时？', '可不可以再玩一局？', '不要修改作品，玩一局钓鱼吧',
+      '不用做修改，玩一局钓鱼吧', '需不需要玩半小时？', '用不用玩一局？']) {
       expect(review(text).blocksPlay(vote('play')), isFalse, reason:text);
     }
     for (final text in ['不要去玩半小时', '别继续玩', '不想再玩了', '你不能去玩',
-      '不要玩半小时', '别玩半小时', '不许玩一局', '不可以再玩一局', '不可以去玩半小时']) {
+      '不要玩半小时', '别玩半小时', '不许玩一局', '不可以再玩一局', '不可以去玩半小时',
+      '不用玩半小时', '不必玩一局', '不需要玩十分钟', '无需玩半小时']) {
       expect(review(text).blocksPlay(vote('play')), isTrue, reason:text);
     }
   });

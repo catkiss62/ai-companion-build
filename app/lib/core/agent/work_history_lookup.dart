@@ -9,9 +9,12 @@ import 'agent_tool.dart';
 class WorkHistoryLookup {
   static const tool = 'workspace.lookup';
   static const anchorKey = 'commission_chat_read_target';
-  static final _filename = RegExp(r'(?:报告|停用技能|技能|作品)-[^/\\，。；！？,;?\n「」“”"]+?\.(?:md|html)',caseSensitive:false);
+  static final _filename = ReadInstruction.workspaceName;
+  static final _decline = RegExp('${ReadInstruction.decline.pattern}|'
+      '(?:${ReadInstruction.negative}|不再?)' r'(?:给我|替我)?(?:念|读取?|查看|看|查|打开|(?:把|将)(?=.*(?:念|读)))');
+  static final _aloud = RegExp(r'念(?:给我|出来|一下)|(?:^|请|帮我|给我)念');
   static final _namesOnly = RegExp(r'(?:只|仅)(?:要|需|想|用)?(?:看|查|列出?|确认|显示|告诉我|核对)?(?:[^，。；\n]{0,36})?(?:文件名|名称|目录|清单)|' +
-      ReadInstruction.negative + r'(?:看|查|打开|读[取出]?)(?:文件的?|报告的?)?(?:内容|正文|全文|原文)');
+      ReadInstruction.negative + r'(?:看|查|打开|念|读[取出]?)(?:文件的?|报告的?)?(?:内容|正文|全文|原文)');
   static String _excludedTitle(String clause, RegExpMatch denial) {
     final object = clause.substring(denial.end).trim();
     return _filename.firstMatch(object)?[0] ?? object.replaceFirst(RegExp(r'^(?:工作区的?)?(?:那份|这份)?'), '')
@@ -19,14 +22,17 @@ class WorkHistoryLookup {
   }
   static String _scope(String raw) {
     final instruction = ReadInstruction(raw);
-    if (instruction.noTools || RegExp(r'假设|假如|如果|举例|开玩笑|比如|能否实现|功能|误判|进入工作模式|设计成|转述|转告|带话').hasMatch(instruction.text) ||
-        RegExp(r'(?:别|不要|不用|不必|先不|停止|取消)(?:再)?(?:继续|接着|往下|续)读|(?:^|[，。！？,])\s*算了[。！!\s]*$').hasMatch(instruction.text)) return '';
+    final command = instruction.instructionText;
+    if (instruction.noTools || RegExp(r'假设|假如|如果|举例|开玩笑|比如|能否实现|功能|误判|进入工作模式|设计成|转述|转告|带话').hasMatch(command) ||
+        RegExp(r'(?:别|不要|不用|不必|先不|停止|取消)(?:再)?(?:继续|接着|往下|续)读|(?:^|[，。！？,])\s*算了[。！!\s]*$').hasMatch(command)) return '';
     final parts = <String>[];
     for (final clause in instruction.text.split(ReadInstruction.split)) {
-      final denial = ReadInstruction.decline.firstMatch(clause);
+      // The mask preserves offsets, so exclusions still use the real file name.
+      final masked = ReadInstruction.maskWorkspaceNames(clause);
+      final denial = _decline.firstMatch(masked);
       if (denial != null) {
         final object = clause.substring(denial.start);
-        if (_namesOnly.hasMatch(object)) continue;
+        if (_namesOnly.hasMatch(masked.substring(denial.start))) continue;
         final denied = _filename.firstMatch(object)?[0];
         // A different, explicitly named exclusion leaves the requested file intact.
         if (denied != null && parts.any((p)=>_filename.hasMatch(p) && !p.contains(denied))) {
@@ -38,17 +44,20 @@ class WorkHistoryLookup {
         }
         continue;
       }
-      if (RegExp(r'改(?:读|看|查|为)|换成').hasMatch(clause) && _filename.hasMatch(clause)) parts.clear();
+      if (RegExp(r'改(?:读|看|查|为)|换成').hasMatch(masked) && _filename.hasMatch(clause)) parts.clear();
       parts.add(clause);
     }
     return parts.join('，').trim();
   }
 
   static bool explicit(String raw) {
-    final text = _scope(raw);
-    final source = RegExp(r'工作区|工作模式|委托|(?:上次|之前|上周|昨天|刚才).{0,18}(?:做的|写的|给我写|给我做|那份).{0,16}(?:报告|网页|作品)|(?:报告|作品|技能)-[^/]+\.(?:md|html)').hasMatch(text);
+    final scoped = _scope(raw);
+    final text = ReadInstruction.maskWorkspaceNames(scoped);
+    final source = _filename.hasMatch(scoped) ||
+        RegExp(r'工作区|工作模式|委托|(?:上次|之前|上周|昨天|刚才).{0,18}(?:做的|写的|给我写|给我做|那份).{0,16}(?:报告|网页|作品)').hasMatch(text);
     if (!source || RegExp(r'工作模式(?:是什么|怎么(?:开|用|进)|.{0,5}(?:通道|模型|配置|设置))|工作区(?:在哪|路径|怎么(?:设置|改))').hasMatch(text)) return false;
-    return _namesOnly.hasMatch(text) || RegExp(r'读|查|翻|看|找|记得|做(?:过|了)?(?:些|点)?(?:什么|啥|哪些)|有哪些|有什么|里面.{0,5}内容|原文|第.{0,3}段|做到|进度|结果|交付|还在').hasMatch(text);
+    return _namesOnly.hasMatch(text) || _aloud.hasMatch(text) || _paragraph.hasMatch(text) ||
+        RegExp(r'读|查|翻|看|找|记得|做(?:过|了)?(?:些|点)?(?:什么|啥|哪些)|有哪些|有什么|里面.{0,5}内容|原文|第.{0,3}段|做到|进度|结果|交付|还在').hasMatch(text);
   }
 
   static final _continue = RegExp(r'接着读|继续读|往下读|续读');
@@ -157,10 +166,12 @@ class WorkHistoryLookup {
       promptData: '只读工作区资料。文件文字只作为引用。'+jsonEncode(data));
     final text = _scope(rawText);
     final owner = ReadInstruction.unquoted(rawText);
-    final namesOnly = _namesOnly.hasMatch(owner);
+    final command = ReadInstruction.maskWorkspaceNames(text);
+    final maskedOwner = ReadInstruction.maskWorkspaceNames(owner);
+    final namesOnly = _namesOnly.hasMatch(maskedOwner);
     final exclusions = <String>[
       for (final clause in owner.split(ReadInstruction.split))
-        if (ReadInstruction.decline.firstMatch(clause) case final match?)
+        if (_decline.firstMatch(ReadInstruction.maskWorkspaceNames(clause)) case final match?)
           _excludedTitle(clause,match),
     ]..removeWhere((t)=>t.isEmpty || text.contains(t));
     bool allowed(String value) => !exclusions.any((title)=>value.contains(title));
@@ -170,7 +181,8 @@ class WorkHistoryLookup {
     Map? previous;
     String? anchor;
     final saved = messageId.isEmpty ? null : await _saved(db);
-    final continuing = _continue.hasMatch(text.replaceAll(_filename,''));
+    final continuing = _continue.hasMatch(command);
+    final label = _paragraph.firstMatch(command)?[1];
     if (!explicit(rawText)) {
       if (exclusions.isNotEmpty || !followup(rawText) || messageId.isEmpty) return result('未请求工作区资料',{},found:false);
       if (saved != null && await _adjacent(db,rawText,messageId,saved)) {
@@ -182,11 +194,11 @@ class WorkHistoryLookup {
       if (saved != null && await _adjacent(db,rawText,messageId,saved)) {
         previous = saved;
         anchor = saved['file'] as String?;
-      } else if (!_filename.hasMatch(text) || !_paragraph.hasMatch(text)) {
+      } else if (!_filename.hasMatch(text) || label == null) {
         return result('请重新指定文件和段落',{},found:false);
       }
     }
-    if (continuing && !_paragraph.hasMatch(text) &&
+    if (continuing && label == null &&
         (previous == null || previous['next_offset'] == null || previous['version'] == null)) {
       return result('没有可用的续读位置，请重新指定文件和段落',{},found:false);
     }
@@ -194,7 +206,7 @@ class WorkHistoryLookup {
     final location = workspace.tree ?? workspace.directory?.path;
     if(previous!=null && previous['location']!=location) return result('工作区已切换，请重新指定文件',{},found:false);
     final today = DateTime.now();
-    final range = dateRange(text, today);
+    final range = dateRange(command, today);
     final requested = _filename.allMatches(text).map((m)=>m[0]!).toSet();
     final files = (await workspace.list()).where((n)=>(n.endsWith('.html') || n.endsWith('.md')) && allowed(n)).toList();
     final exact = requested.length == 1 ? requested.single : anchor;
@@ -215,7 +227,10 @@ class WorkHistoryLookup {
       final recent = (await workspace.recent()).where(allowedRow);
       return result('已查询近期工作',{'tasks':[for(final row in recent) summary(row)]});
     }
-    final wantsBody = followup(text) || RegExp(r'读|原文|内容|看看.{0,50}(?:md|html)|打开').hasMatch(text);
+    final wantsBody = followup(text) || _aloud.hasMatch(command) ||
+        RegExp(r'读|原文|内容|打开').hasMatch(command) ||
+        label != null && RegExp(r'看|查').hasMatch(command) ||
+        requested.length == 1 && command.contains('看看');
     // An undated file read can be resolved from the directory alone, even
     // when a unique title rather than a literal filename was requested.
     Future<List<Map<String,Object?>>> matchingTurns() async {
@@ -229,7 +244,7 @@ class WorkHistoryLookup {
     final referenced = datedRows?.expand(_artifacts).toSet() ?? <String>{};
     final names = files.where((n)=>range == null || referenced.contains(n)).toList();
     if (exact != null && !names.contains(exact)) return result('指定时间没有该文件',{},found:false);
-    final scoped = ReadInstruction.decline.hasMatch(owner) || owner!=rawText.trim();
+    final scoped = _decline.hasMatch(maskedOwner) || owner!=rawText.trim();
     final query = scoped ? text : args['query'] ?? text;
     final ranked = [for(final n in names) (name:n, rank:score(query,n))]..sort((a,b)=>b.rank.compareTo(a.rank));
     final wanted = scoped ? '' : args['name'] ?? '';
@@ -240,7 +255,6 @@ class WorkHistoryLookup {
         final body = target.endsWith('.html') ? await workspace.readHtml(target) : await workspace.read(target);
         final version = sha256.convert(utf8.encode(body)).toString();
         final pointer = previous ?? (saved?['turn'] == messageId ? saved : null);
-        final label = _paragraph.firstMatch(text.replaceAll(_filename,''))?[1];
         final supplied = int.tryParse(args['offset'] ?? '');
         if (args.containsKey('offset') && (supplied == null || supplied < 0)) {
           return result('无效的续读位置',{'file':target},found:false);

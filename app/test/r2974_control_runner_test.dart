@@ -39,17 +39,19 @@ void main() {
   const game = 'fishing';
   const session = 'session-fishing';
   const restore = '只恢复这局游戏。';
+  const restoreWithoutPlay = '只恢复这局游戏，不用玩半小时。';
   const omitted = '请暂停这局游戏。';
   for (final (question, operation) in const [
     ('你觉得这局的画面怎么样？只评价一下。', 'pause'),
     ('不要恢复这局游戏，也别再玩十分钟。', 'resume'),
     (restore, 'resume'),
+    (restoreWithoutPlay, 'resume'),
     (omitted, 'pause'),
   ]) {
     test('R29.7.4 回放旧游戏目标 $operation · $question', () async {
       final resume = operation == 'resume';
       final review = question == omitted;
-      final allowed = question == restore || review;
+      final allowed = question == restore || question == restoreWithoutPlay || review;
       final initial = resume ? CedarActivityPhase.paused : CedarActivityPhase.active;
       final root = await Directory.systemTemp.createTemp('control-route-');
       final previousPaths = PathProviderPlatform.instance;
@@ -151,8 +153,8 @@ void main() {
       final identity = {'turn_id': 'u', 'source_key': '${source.contentHash}:${source.revision}'};
       final intent = review ? const TurnTaskIntent(available: true) : TurnTaskIntent(
         available: true, gameAction: operation, sessionId: session, gameId: game,
-        durationText: resume && !allowed ? '十分钟' : '',
-        minutes: resume && !allowed ? 10 : 0,
+        durationText: question == restoreWithoutPlay ? '半小时' : resume && !allowed ? '十分钟' : '',
+        minutes: question == restoreWithoutPlay ? 30 : resume && !allowed ? 10 : 0,
       );
       // Old schema-2 saves could authorize resume, play and a timer in
       // one turn. Seed them directly so the test survives changes to goals().
@@ -168,8 +170,9 @@ void main() {
         if (resume) ...[
           const TurnTaskGoal(turnId: 'u', slot: TurnEffectSlot.cedarForegroundWrite,
             description: '旧推进目标', target: {'game_id': game}),
-          const TurnTaskGoal(turnId: 'u', slot: TurnEffectSlot.cedarTimedRegistration,
-            description: '旧计时目标', durationText: '十分钟', minutes: 10,
+          TurnTaskGoal(turnId: 'u', slot: TurnEffectSlot.cedarTimedRegistration,
+            description: '旧计时目标', durationText: question == restoreWithoutPlay ? '半小时' : '十分钟',
+            minutes: question == restoreWithoutPlay ? 30 : 10,
             target: {'game_id': game, 'user_control_revision': 'before'}),
         ],
       ];

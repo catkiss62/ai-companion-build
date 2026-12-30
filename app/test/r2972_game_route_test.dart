@@ -37,6 +37,9 @@ void main() {
   const island = SemanticToolRoute(kind: 'island', available: true, multiStep: true);
   for (final (question, route) in const [
     ('好，再去查查', island),
+    ('我说的是山谷，不是鱼缸岛', island),
+    ('查错了，不是鱼缸岛，是山谷', island),
+    ('帮我查山谷最新鱼获', island),
     ('是查拉拉米山谷', island),
     ('是查拉拉米山谷', SemanticToolRoute(kind: 'island', available: true, uncertain: true)),
     ('是查山谷的', SemanticToolRoute(available: true)),

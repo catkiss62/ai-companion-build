@@ -63,9 +63,11 @@ class AgentToolPlanner {
       toolId:WorkHistoryLookup.tool, arguments:{'query':text}, reasonTag:'workspace_recall')]);
     if(QqHistoryCatalog.request(text)) return AgentToolPlan(calls:[AgentToolCall(
       toolId:'qq_history.search',arguments:{'query':text},reasonTag:'qq_history_recall')]);
-    final roomHistory=limits.noRoom ? null : RoomHistoryRequest.parse(limits.text);
+    final roomHistory=limits.noRoom ? null : RoomHistoryRequest.parse(limits.instructionText);
     if(roomHistory!=null) return AgentToolPlan(calls:[AgentToolCall(
-      toolId:AgentToolRegistry.roomHistoryRead.id,arguments:roomHistory.arguments,
+      toolId:AgentToolRegistry.roomHistoryRead.id,arguments:{
+        ...roomHistory.arguments, if (limits.roomView != null) 'view':limits.roomView!,
+      },
       reasonTag:'room_history_recall')]);
     final image = ImageRequest.parse(latestUserText);
     final phoneHistory = PhoneHistoryRequest.parse(text);
@@ -303,7 +305,7 @@ class AgentToolPlanner {
     if (local?.calls.any((c)=>AgentToolRegistry.byId(c.toolId)?.risk != AgentToolRisk.readOnly) == true) return local;
     final discovery = semantic.discoveryPlan;
     if (discovery == null) return null;
-    final query = RoomHistoryRequest.parse(ReadInstruction.unquoted(text))?.query ?? '';
+    final query = RoomHistoryRequest.parse(ReadInstruction(text).instructionText)?.query ?? '';
     if (query.isEmpty) return discovery;
     return AgentToolPlan(calls:[for (final call in discovery.calls)
       AgentToolCall(toolId:call.toolId, reasonTag:call.reasonTag,

@@ -66,6 +66,11 @@ class GameRecordQuery {
   static final _question = RegExp(
     r'什么|啥|怎么样|怎样|如何|哪些|哪[一条种只边个]|多[大长少]|几[条次只斤厘米]|吗|能不能|是否|[？?]|'
     r'没[有呀啊呢]?[？?。！! ]*$|有没有|核对|查[查一下看]|查询|看[一下看]|告诉我|说说|对比|比较|分别|结果[啊呀呢吧]?[。！! ]*$');
+  // A bare 查 is an instruction at the start of a request, not in “我查过”.
+  static final _lookup = RegExp(r'^\s*(?:请|麻烦|你|帮我|替我|给我|再|先|只)*查\s*(?:@|最新|最近|鱼获|渔获)');
+  static bool _asked(String text) => _question.hasMatch(text) ||
+      !text.contains('@') && (_outcome.hasMatch(text) || _records.hasMatch(text)) &&
+      _lookup.hasMatch(text.replaceAll(_sourcePattern, '@'));
   static final _outcome = RegExp(
     r'鱼获|渔获|收竿|[这那一上前]竿|咬钩|跑鱼|空军|钓(?:鱼)?(?:到|出|起|回|着|上|了|的|没|获|过|来)|'
     r'钓.{0,12}(?:结果|战绩|收获|怎么样|如何|怎样|有鱼|成功|什么鱼|几条)|(?:刚刚|刚才|上次|最近).{0,8}钓');
@@ -79,6 +84,21 @@ class GameRecordQuery {
   static final _action = RegExp(
     r'去钓(?!鱼?钓(?:到|出|上))|帮我钓|带我去|开始玩|去玩|玩一|再来一|开一局|继续玩|停止玩|暂停游戏|'
     r'帮我买|去买|帮我送|帮我转|给.{0,10}(?:发消息|发一条|发个|带个话)');
+  // Exempt just the past event in “刚才你去钓鱼，钓到了什么？”.
+  // The rest of the utterance must still pass the ordinary action check.
+  static final _pastTrip = RegExp(
+    r'^(?:(?:刚才|刚刚|上次)你?|你(?:刚才|刚刚|上次)|你(?=.+了$))'
+    r'(?:在?@(?:里|上)?)?去钓鱼(?:了|过)?$');
+  static bool _requestsAction(String text) {
+    if (!_action.hasMatch(text)) return false;
+    final parts = text.split(ReadInstruction.split);
+    if (parts.length < 2 || text.contains('@') ||
+        !_pastTrip.hasMatch(parts.first.trim().replaceAll(_sourcePattern, '@'))) return true;
+    final next = parts[1].trim();
+    if (_general.hasMatch(next) || _sourcePattern.hasMatch(next) ||
+        !(_outcome.hasMatch(next) || RegExp(r'^(?:收获|结果|怎么样)').hasMatch(next))) return true;
+    return _action.hasMatch(text.substring(parts.first.length));
+  }
   static final _general = RegExp(
     r'怎么钓|如何钓|哪里钓|能钓到|可以钓|想钓|打算|攻略|技巧|教程|好玩|操作|钓鱼竿|'
     r'明天|能不能钓|想不想钓|钓鱼[吗嘛]');
@@ -111,7 +131,7 @@ class GameRecordQuery {
     r'(?:(?:再去|去|重新)?(?:查询|查查?|看看|核对|看)(?:一下|下)?)?@(?:的|那边|里的)?[呢啊呀吧嘛]?'
     r'|(?:请|你|帮我)?(?:只|再|去|再去|重新)?(?:查询|查查?|看看|核对|看)(?:一下|下)?@(?:的|那边|里的)?[呢啊呀吧嘛]?'
     r'|@(?:那边|里)?呢)$');
-  static final _omit = RegExp(r'^(?:不是|别查|不查|不要查|不用查|别看)(?:查|看)?@$');
+  static final _omit = RegExp(r'^(?:不对|错了|查错了)?(?:不是|别查|不查|不要查|不用查|别看)(?:查|看)?@$');
   static final _sourcePattern = RegExp(_names.values.map((r) => r.pattern).join('|'),
       caseSensitive: false);
 
@@ -132,9 +152,17 @@ class GameRecordQuery {
     final excluded = <GameSource>{};
     if (found.length == 2) {
       final end = masked.indexOf('@') + 1;
-      if (!_omit.hasMatch(masked.substring(0,end))) return null;
-      excluded.add(found.removeAt(0));
-      masked = masked.substring(end);
+      final first = masked.substring(0, end);
+      final second = masked.substring(end);
+      if (_omit.hasMatch(first)) {
+        excluded.add(found.removeAt(0));
+        masked = second;
+      } else if (_omit.hasMatch(second)) {
+        excluded.add(found.removeLast());
+        masked = first;
+      } else {
+        return null;
+      }
     }
     if (found.length != 1 || excluded.contains(found.single) || !_correct.hasMatch(masked)) return null;
     return (source: found.single, excluded: excluded);
@@ -272,8 +300,8 @@ class GameRecordQuery {
     }
     final s = _direct(raw);
     if (s.isEmpty || _stop.hasMatch(s) || s.startsWith(InspectionSections.command) ||
-        ReadInstruction(s).noTools || !_question.hasMatch(s) ||
-        _otherDomain.hasMatch(s) || _action.hasMatch(s)) return null;
+        ReadInstruction(s).noTools || !_asked(s) ||
+        _otherDomain.hasMatch(s) || _requestsAction(s)) return null;
 
     final excluded = <GameSource>{};
     final clauses = <String>[];
@@ -289,7 +317,7 @@ class GameRecordQuery {
     }
     final text = excluded.isEmpty ? s : clauses.join('，');
     final mentioned = sources(text)..removeAll(excluded);
-    if (!_question.hasMatch(text) || (excluded.isNotEmpty && mentioned.isEmpty)) return null;
+    if (!_asked(text) || (excluded.isNotEmpty && mentioned.isEmpty)) return null;
 
     // Resolve each request against its own subject. A view request for the
     // valley and a catch question for the arcade must not read both catches.

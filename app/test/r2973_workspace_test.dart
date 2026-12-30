@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
 import 'package:ai_companion_localfirst/core/agent/commission_workspace.dart';
+import 'package:ai_companion_localfirst/core/agent/ordinary_read_route.dart';
+import 'package:ai_companion_localfirst/core/agent/semantic_tool_route.dart';
 import 'package:ai_companion_localfirst/core/agent/work_history_lookup.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
@@ -94,6 +96,58 @@ void main() {
     checkFirst(await ask(0, _read));
     await db.insertMessage(message(1, '已读到前一部分。', assistant: true));
   }
+
+  test('R29.7.7 文件名中的功能、清单和时间不改变读取意图', () async {
+    const hint = SemanticToolRoute(available: true);
+    const name = '报告-功能清单.md';
+    await File('${report.parent.path}/$name').writeAsString('文件正文');
+    const read = '读工作区的$name';
+    expect(OrdinaryReadRoute.resolve(read, hint)?.kind, 'workspace');
+    expect(_payload(await ask(0, read))['text'], '文件正文');
+    expect(_payload(await ask(1, '只读工作区的「$name」'))['text'], '文件正文');
+    final names = _payload(await ask(2, '工作区只确认文件名，$name，不要读正文'));
+    expect(names['matching_files'], [name]);
+    expect(names['text'], isNull);
+    const other = '报告-昨天读取原文.md';
+    await File('${report.parent.path}/$other').writeAsString('另一份正文');
+    final found = _payload(await ask(3, '工作区的${other}还在吗？'));
+    expect(found['file'], other);
+    expect(found['text'], isNull);
+    expect(_payload(await ask(4, '读工作区的$other'))['text'], '另一份正文');
+  });
+
+  test('R29.7.7 点名念第二段时只读指定文件与段落，拒绝工具换目标', () async {
+    const name = '报告-例子.md';
+    await File('${report.parent.path}/$name').writeAsString('第一段正文\n\n第二段正文');
+    const read = '把工作区的$name 第二段念给我听';
+    expect(WorkHistoryLookup.explicit(read), isTrue);
+    final data = _payload(await ask(0, read, args: const {'name': _name, 'query': _read}));
+    expect(data['file'], name);
+    expect(data['paragraph'], 2);
+    expect(data['text'], '第二段正文');
+    _expectRefused(await ask(1, '把工作区的$name 第三段念给我听'));
+    _expectRefused(await ask(2, read, args: const {'offset': '1'}));
+    final full = _payload(await ask(3, '把工作区的${name}念给我听'));
+    expect(full['text'], '第一段正文\n\n第二段正文');
+    final part = _payload(await ask(4, '请查看工作区的$name 第二段'));
+    expect(part['text'], '第二段正文');
+    expect(part['paragraph'], 2);
+  });
+
+  test('R29.7.7 文件名不能取消外层否定、引述或假设', () async {
+    const name = '报告-功能清单.md';
+    await File('${report.parent.path}/$name').writeAsString('不能出现的正文');
+    var n = 0;
+    for (final raw in [
+      '假如要读工作区的$name', '工作区有读${name}的功能吗', '别读工作区的$name',
+      '不要给我念工作区的$name 第二段', '不要念工作区的$name 第二段', '别把工作区的$name 第二段念给我听',
+      '先不读工作区的$name', '不用工具，读工作区的$name',
+      '「请念工作区的$name」', '「请读工作区的$name」', '把工作区的$name 第二段念给我听，算了',
+    ]) {
+      expect(WorkHistoryLookup.explicit(raw), isFalse, reason: raw);
+      _expectRefused(await ask(n++, raw, args: const {'name': name}));
+    }
+  });
 
   for (final next in ['接着读', '继续读', '继续读$_name', '继续读工作区的报告']) {
     test('R29.7.3 已完成的上一轮可凭真实游标续读 · $next', () async {

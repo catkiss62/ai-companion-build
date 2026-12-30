@@ -86,6 +86,7 @@ class RoomHistoryReader {
         '关闭时间：${ModelDialogueTime.format((room.data['ended_at'] as num?)?.toInt()??0)}（不代表发言发生于此时）。\n'
         '状态：${room.ended ? "已结束" : "进行中/暂离，尚未结束；只读已提交发言，不含生成草稿"}。\n'
         '${room.archiveSummary}${room.archiveState=='pending'?'\n本场自动整理尚未完成，不能把现有摘要当成完整记录。':''}'
+        '${!messages && room.archiveSummary.isEmpty ? "\n暂无归档摘要。" : ""}'
         '${(!room.ended || room.archiveSummary.isEmpty) && messages ? "\n当前已提交原文（末尾片段）：\n$excerpt" : ""}',list,
         (room.data['ended_at'] as num?)?.toInt()??room.updatedAt,
         firstMessageAt:(times['first_message_at'] as int?)??0,lastMessageAt:(times['last_message_at'] as int?)??0,messageTimes:messageTimes);
@@ -129,7 +130,7 @@ class RoomHistoryReader {
     try {final m=jsonDecode(raw?.toString()??'') as Map;return switch(m['form']){'q'=>'小豆丁','normal'=>'普通',_=>'未知'};}
     catch(_){return '未知';}
   }
-  Future<List<RoomHistoryRecord>> _find(DatabaseExecutor tx,String kind,String query,{int? from,int? to}) async {
+  Future<List<RoomHistoryRecord>> _find(DatabaseExecutor tx,String kind,String query,{int? from,int? to,bool summaryOnly=false}) async {
     final candidates=<RoomHistoryRecord>[];
     if(kind=='all'||kind=='model_dialogue') {
       const p=ModelDialogueRepository.roomPrefix;
@@ -153,7 +154,7 @@ class RoomHistoryReader {
     final found=<RoomHistoryRecord>[];
     for(final r in candidates) {
       if('${r.title}\n${r.summary}'.toLowerCase().contains(q)) {found.add(r);}
-      else {
+      else if (!summaryOnly) {
         // Search original text as well, including old rooms with no archive.
         final full=await _room(tx,r.kind,r.id);
         if(full!=null&&full.messages.any((m)=>(m['text'] as String).toLowerCase().contains(q)))found.add(r);
@@ -164,7 +165,7 @@ class RoomHistoryReader {
   }
   String _handle(RoomHistoryRecord r,BrainWorkFence fence)=>base64Url.encode(utf8.encode(jsonEncode({
     'v':1,'kind':r.kind,'id':r.id,'epoch':hash(fence.identity)})));
-  Future<AgentToolResult> search(Map<String,String> args) async {
+  Future<AgentToolResult> search(Map<String,String> args,{bool summaryOnly=false}) async {
     final fence=await db.captureBrainWorkFence();
     if(fence==null)return _empty('room_history.search','当前状态不允许读取');
     final kind=_kind(args['kind']);final query=clip(args['query']?.trim()??'',160);
@@ -173,7 +174,7 @@ class RoomHistoryReader {
     if ((fromRaw.isNotEmpty&&from==null)||(toRaw.isNotEmpty&&to==null)||
         (from!=null&&to!=null&&!from.isBefore(to))) return _empty('room_history.search','日期范围无效，请核对本地时间');
     final rooms=await db.readSourceSnapshot(workFence:fence,read:(tx)=>_find(tx,kind,query,
-      from:from?.millisecondsSinceEpoch,to:to?.millisecondsSinceEpoch));
+      from:from?.millisecondsSinceEpoch,to:to?.millisecondsSinceEpoch,summaryOnly:summaryOnly));
     if(rooms==null||rooms.isEmpty)return _empty('room_history.search','没有找到匹配的房间');
     return AgentToolResult(toolId:'room_history.search',status:AgentToolStatus.succeeded,
       displayText:'找到 ${rooms.length} 场房间记录',resultCount:rooms.length,
@@ -182,9 +183,10 @@ class RoomHistoryReader {
         'first_message_at':r.firstMessageAt,'last_message_at':r.lastMessageAt,
         'actual_message_time':'${ModelDialogueTime.format(r.firstMessageAt)} 至 ${ModelDialogueTime.format(r.lastMessageAt)}',
         'closed_or_updated_time':ModelDialogueTime.format(r.endedAt),'summary_preview':clip(r.summary,650)})).join('\n')+
-        '\n使用room_history.read按handle读取summary、detail或transcript。需要具体原话时查原文，不凭摘要补写。');
+        (summaryOnly ? '\n仅按句柄读取已有摘要，未检索发言正文。'
+            : '\n使用room_history.read按handle读取summary、detail或transcript。需要具体原话时查原文，不凭摘要补写。'));
   }
-  Future<AgentToolResult> read(Map<String,String> args,{GenerationCancellationToken? cancellation}) async {
+  Future<AgentToolResult> read(Map<String,String> args,{GenerationCancellationToken? cancellation,bool summaryOnly=false}) async {
     const tool='room_history.read';
     final fence=await db.captureBrainWorkFence();
     if(fence==null)return _empty(tool,'当前状态不允许读取');
@@ -198,21 +200,25 @@ class RoomHistoryReader {
       }catch(_){return _empty(tool,'记录句柄无效，请重新搜索');}
     } else if(id.isEmpty) {
       if(args['require_target']=='1')return _empty(tool,'房间目标尚未确定，请先搜索目录并按真实句柄或room_id读取，不能默认最新房间');
-      final rooms=await db.readSourceSnapshot(workFence:fence,read:(tx)=>_find(tx,kind,clip(args['query']?.trim()??'',160)));
+      final rooms=await db.readSourceSnapshot(workFence:fence,read:(tx)=>_find(tx,kind,clip(args['query']?.trim()??'',160),summaryOnly:summaryOnly));
       if(rooms==null||rooms.isEmpty)return _empty(tool,'没有找到匹配的房间');
       // An unqualified request explicitly means the latest room; a named
       // query with several matches must not silently choose one.
       if((args['query']??'').isNotEmpty&&rooms.length>1) {
-        final listing=await search(args);
+        final listing=await search(args,summaryOnly:summaryOnly);
         return AgentToolResult(toolId:tool,status:listing.status,displayText:listing.displayText,
           promptData:listing.promptData,resultCount:listing.resultCount);
       }
       kind=rooms.first.kind;id=rooms.first.id;
     }
-    var room=await db.readSourceSnapshot(workFence:fence,read:(tx)=>_room(tx,kind,id));
+    // A paused or not-yet-archived dialogue normally previews recent lines.
+    // Explicit summary requests must never inherit those lines, even on retry.
+    Future<RoomHistoryRecord?> snapshot(DatabaseExecutor tx) =>
+        _room(tx,kind,id,messages:!summaryOnly,timeMetadata:summaryOnly);
+    final room=await db.readSourceSnapshot(workFence:fence,read:snapshot);
     if(room==null)return _empty(tool,'房间不存在或已删除');
     cancellation?.throwIfCancelled();
-    final view=args['view']??'summary';
+    final view=summaryOnly ? 'summary' : args['view']??'summary';
     String body;
     if(view=='transcript') {
       final source=room.transcript;
@@ -244,13 +250,13 @@ class RoomHistoryReader {
       body=await _detail(room,fence,cancellation,args['cursor']??'');
     } else {
       body=jsonEncode({'view':'summary','summary':clip(room.summary,6500),
-        'truncated':room.summary.length>6500,'message_count':room.messages.length,
-        'note':'房间原有摘要，可能不覆盖全部细节。可用detail按需整理，用transcript核对原话。'});
+        'truncated':room.summary.length>6500,'message_count':summaryOnly ? room.messageTimes.length : room.messages.length,
+        'note':summaryOnly ? '按要求仅返回已有摘要和基本信息，缺少摘要时不要推测发言。' : '房间原有摘要，可能不覆盖全部细节。可用detail按需整理，用transcript核对原话。'});
     }
     cancellation?.throwIfCancelled();
     // Recheck after asynchronous summarization: deletion, restore or changed
     // source cannot escape through a late tool result.
-    final current=await db.readSourceSnapshot(workFence:fence,read:(tx)=>_room(tx,kind,id));
+    final current=await db.readSourceSnapshot(workFence:fence,read:snapshot);
     if(current==null||current.digest!=room.digest)return _empty(tool,'房间状态已变化，请重新搜索');
     return AgentToolResult(toolId:tool,status:AgentToolStatus.succeeded,resultCount:1,
       displayText:'已读取一场${room.label}记录',promptData:'【房间历史资料】\n$contract\n'

@@ -529,15 +529,18 @@ class AgentToolRunner {
           ? reader.search(call.arguments, cancellation:cancellationToken)
           : reader.read(call.arguments, cancellation:cancellationToken);
     }
-    if(call.toolId==AgentToolRegistry.roomHistorySearch.id) {
-      return RoomHistoryReader(db).search(call.arguments);
-    }
-    if(call.toolId==AgentToolRegistry.roomHistoryRead.id) {
+    if (call.toolId == AgentToolRegistry.roomHistorySearch.id ||
+        call.toolId == AgentToolRegistry.roomHistoryRead.id) {
       final view = origin == AgentToolOrigin.userTurn && requireExplicitRoomTarget &&
           userMessageId.isNotEmpty ? ReadInstruction(latestUserText).roomView : null;
-      return RoomHistoryReader(db).read({...call.arguments,
+      final reader = RoomHistoryReader(db);
+      if (call.toolId == AgentToolRegistry.roomHistorySearch.id) {
+        return reader.search(call.arguments, summaryOnly: view == 'summary');
+      }
+      return reader.read({...call.arguments,
         if(requireExplicitRoomTarget) 'require_target':'1',
-        if(view != null) 'view':view},cancellation:cancellationToken);
+        if(view != null) 'view':view}, cancellation:cancellationToken,
+          summaryOnly: view == 'summary');
     }
     if (call.toolId == AgentToolRegistry.videoSearch.id) {
       final args = call.arguments;

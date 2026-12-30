@@ -19,7 +19,8 @@ class WorkActionReview {
   static const slots = {TurnEffectSlot.creativeControl, TurnEffectSlot.creativeCommission};
 
   static final _quoted = RegExp(r'《[^》]*》|「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"|`[^`]*`|^\s*>[^\n]*', multiLine: true);
-  static final _stop = RegExp(r'暂停|停止|停下|停掉|叫停|停做|取消|(?:别|不(?:要|用|再)?)再?(?:继续)?(?:做|制作|创作)');
+  static const _refuseMake = r'(?:别|不(?:要|用|再)?)再?(?:继续)?(?:做|制作|创作)';
+  static final _stop = RegExp('暂停|停止|停下|停掉|叫停|停做|取消|$_refuseMake');
   static final _make = RegExp(r'做|制作|创作|创建|设计|写|(?<![插动])画(?!面)|开发|改(?!天)|换成|加上?|新增|移除|调整|优化|修复|重来');
   static final _decline = RegExp(r'不要|不必|不用|不需要|不许|不想|禁止|无需|先不|暂不|(?<![特分])别|(?<!要)不(?:改|做|再|制作|写|画|动)');
   static final _feedback = RegExp(r'(?:做|制作|改|写|画|设计)得|已经|做过|做完|做的|好看吗|怎么看|好不好|你觉得');
@@ -33,9 +34,12 @@ class WorkActionReview {
   late final String _source = _action(text);
   late final bool _blocked = !enabled || _source.isEmpty || ReadInstruction(text).noTools ||
       _discuss.hasMatch(_source) || !intent.creativeExecutionResolved;
-  late final bool _stopVeto = RegExp(r'(?:别|无需|禁止|不).{0,12}(?:停|取消|叫停)|'
-      r'(?:暂停|停止|取消).{0,10}(?:吗|功能|按钮|撤销)|(?:别|不要|不再|先不)做(?:修改|改动|调整|新)|'
-      r'(?:停止|暂停|取消)了|能不能(?!帮我|替我)').hasMatch(_source);
+  // Check the whole instruction, not just the planner's quote. “不用做”
+  // can stop a work, but “不用做修改” leaves the current request alone.
+  static final _stopVeto = RegExp(r'(?:别|无需|禁止|不).{0,12}(?:停|取消|叫停)|'
+      r'(?:暂停|停止|取消).{0,10}(?:吗|功能|按钮|撤销)|'
+      '$_refuseMake' r'\s*(?:(?:任何|什么|其他|额外的?|进一步的?|更多的?)\s*)?(?:修改|改动|调整|优化|变更|修复|更新|新)|'
+      r'(?:停止|暂停|取消)了|能不能(?!帮我|替我)');
 
   late final List<Map<String, dynamic>> _active = works.where((w) =>
       CreativeContract.active.contains(w['status'])).toList();
@@ -58,7 +62,8 @@ class WorkActionReview {
   });
   late final bool _stopCandidate = _stop.hasMatch(_source) && _requestsStop(text);
   late final Set<String> menu = {
-    if (!_blocked && !_stopVeto && _stopCandidate && _active.isNotEmpty && intent.creativeAction != 'commission') stop,
+    if (!_blocked && _stopCandidate && !_stopVeto.hasMatch(_source) &&
+        _active.isNotEmpty && intent.creativeAction != 'commission') stop,
     if (!_blocked && deepThinking && !_decline.hasMatch(_source) &&
         intent.creativeAction != 'stop' && !_stopCandidate) commission,
   };

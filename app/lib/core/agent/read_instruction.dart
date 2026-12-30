@@ -3,15 +3,22 @@
 class ReadInstruction {
   ReadInstruction(String raw) : text = unquoted(raw);
   final String text;
+  // Keep the original label for exact lookup. Preserve offsets so a refusal
+  // immediately before the label still identifies the right file.
+  static final workspaceName = RegExp(r'(?:报告|停用技能|技能|作品)-[^/\\，。；！？,;?\n「」“”"]+?\.(?:md|html)',caseSensitive:false);
+  static String maskWorkspaceNames(String text) =>
+      text.replaceAllMapped(workspaceName, (match) => '□' * (match.end - match.start));
+  late final String instructionText = maskWorkspaceNames(text);
+
   static final _quotes = RegExp(r'「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"|`[^`]*`');
-  static final _instruction = RegExp(r'查|读|翻|搜索|检索|回看|核对|检查|看看|调用|联网|说了|聊了|说过|聊过|谁|有哪些|什么|原文|原话|第.{1,3}段|别再|不用|不要|请你');
+  static final _instruction = RegExp(r'查|读|请念|帮我念|给我念|念给|念出|念一下|翻|搜索|检索|回看|核对|检查|看看|调用|联网|说了|聊了|说过|聊过|谁|有哪些|什么|原文|原话|第.{1,3}段|别再|不用|不要|请你');
   static String unquoted(String raw) => raw
       .replaceAll(RegExp(r'^\s*>[^\n]*', multiLine:true), '')
       .replaceAllMapped(_quotes, (m) {
         final body = m[0]!;
         // A quoted label is still an object, not an instruction.
         if (!_instruction.hasMatch(body) ||
-            RegExp(r'^[「“『"`](?:报告|技能|作品)-[^，。！？\n]+\.(?:md|html)[」”』"`]$',caseSensitive:false).hasMatch(body)) return body;
+            RegExp(r'^[「“『"`](?:报告|技能|停用技能|作品)-[^，。！？\n]+\.(?:md|html)[」”』"`]$',caseSensitive:false).hasMatch(body)) return body;
         return ' ';
       }).trim();
 
@@ -23,11 +30,11 @@ class ReadInstruction {
   static final _stop = RegExp(negative + r'(?:再)?(?:查|查询|检查|自查|搜|翻)(?:记录|了|啦|吧|啊|哦|哈|\s)*$');
   static final _system = RegExp(negative + r'(?:(?:查|检查|看|核对|查询)(?:一下|下)?(?:你的|自己的)?系统|自查)');
   static final _resumeSystem = RegExp(r'【检查系统】|(?:查|检查|查询|看看)(?:一下|下)?(?:你的|自己的)?系统|自查');
-  late final bool noTools = _all.hasMatch(text);
+  late final bool noTools = _all.hasMatch(instructionText);
   late final bool noSystem = _deniesSystem();
   bool _deniesSystem() {
     var denied = false;
-    for (final clause in text.split(split)) {
+    for (final clause in instructionText.split(split)) {
       if (_system.hasMatch(clause) || _stop.hasMatch(clause)) {
         denied = true;
       } else if (_resumeSystem.hasMatch(clause) && !decline.hasMatch(clause)) {
@@ -46,13 +53,14 @@ class ReadInstruction {
       r'(?:查|检索|搜|翻|找|读|回看|看看|核对|调取).{0,10}(?:(?:长期|本地|聊天|你的|我的|我们)?记忆(?!力)|以前聊过|之前说过|聊天原文|聊天记录|普通聊天|我们.{0,10}(?:说过|聊过))|'
       r'(?:记忆库|记忆[里中]|长期记忆|聊天记录|普通聊天).{0,8}(?:查|检索|搜|翻|找|回看|看看|核对|调取)');
   static final _nonRequest = RegExp(r'^(?:如果|假如|假设|比如|举例|他说|她说|转述|转告)|功能|按钮|误判|怎么设置|如何实现|设计成');
-  bool get discussion => _nonRequest.hasMatch(text);
+  bool get discussion => _nonRequest.hasMatch(instructionText);
 
   // A source-specific refusal must survive re-planning with different arguments.
   // "别查记忆，查模型对谈" still permits the second, independent read.
-  bool _denied(RegExp source) {
+  bool _denied(RegExp source, {bool room = false}) {
     var denied = false;
-    for (final clause in text.split(split)) {
+    for (final raw in instructionText.split(split)) {
+      final clause = room ? raw.replaceAll(_excludedView, ' ') : raw;
       if (_stop.hasMatch(clause) || (source.hasMatch(clause) && _denyRead.hasMatch(clause))) {
         denied = true;
       } else if (source.hasMatch(clause) && _lookup.hasMatch(clause)) {
@@ -62,30 +70,54 @@ class ReadInstruction {
     return denied;
   }
   late final bool noMemory = _denied(_memory);
-  late final bool noRoom = _denied(_room);
+  late final bool noRoom = _denied(_room, room: true) ||
+      (_roomScope.excludesOriginal && !_positiveView.hasMatch(_roomScope.words));
   bool get memoryRequest => !noTools && !noMemory && !discussion &&
-      text.split(split).any((c) => _memoryCommand.hasMatch(c) && !_denyRead.hasMatch(c) &&
+      instructionText.split(split).any((c) => _memoryCommand.hasMatch(c) && !_denyRead.hasMatch(c) &&
           !RegExp(r'QQ|群聊|群里|私聊|工作区|对谈|沉浸房间|相册|网页|上网|网上|联网|网站|记忆力|记忆测试',caseSensitive:false).hasMatch(c));
 
   // Only explicit wording can override a suggested view. Excluding a view
   // (e.g. "不要摘要") is different from declining the entire lookup.
-  String? get roomView {
-    if (noTools || noRoom || discussion) return null;
-    var inRoom = !_room.hasMatch(text);
+  static final _original = RegExp(r'原话|原文|逐字|一字不差|具体怎么说|说的哪句');
+  static final _positiveView = RegExp(r'摘要|总结|概括|详细|回看|翻看|查|读|看看|回顾|说了什么');
+  static const _viewName = r'(?:摘要|概括|总结|原话|原文|逐字稿?|详细内容)';
+  static const _viewVerb = r'(?:查看|查阅|读取|调取|读出|展示|贴出|引用|查|看|读|发|给)';
+  static final _excludedView = RegExp(
+      '(?:$negative|先不|不)(?:给我|让我|只给)?$_viewVerb?(?:一下)?(?:给我)?(?:完整的?)?$_viewName|'
+      '$_viewName(?:就)?(?:$negative|先不|不)(?:给我)?$_viewVerb(?:给我)?' r'[了吧]?$');
+  static final _otherSource = RegExp(r'工作区|QQ|群聊|相册|网页|视频|普通聊天',caseSensitive:false);
+  late final _roomScope = _scopeRoom();
+  ({String words, bool excludesOriginal}) _scopeRoom() {
+    // A leading restriction belongs to the first named source. Do not
+    // borrow a later workspace or chat clause for the room request.
+    final parts = instructionText.split(split);
+    bool other(String s) => _memory.hasMatch(s) || _otherSource.hasMatch(s);
+    final firstSource = parts.where((s) => _room.hasMatch(s) || other(s)).firstOrNull;
+    var inRoom = firstSource == null || _room.hasMatch(firstSource);
+    var excludesOriginal = false;
     final clauses = <String>[];
-    for (final clause in text.split(split)) {
+    for (final clause in parts) {
       if (_room.hasMatch(clause)) {
         inRoom = true;
-      } else if (_memory.hasMatch(clause) ||
-          RegExp(r'工作区|QQ|群聊|相册|网页|视频|普通聊天',caseSensitive:false).hasMatch(clause)) {
+      } else if (other(clause)) {
         inRoom = false;
       }
-      if (inRoom) clauses.add(clause);
+      if (!inRoom) continue;
+      clauses.add(clause.replaceAllMapped(_excludedView, (match) {
+        if (_original.hasMatch(match[0]!)) excludesOriginal = true;
+        return ' ';
+      }));
     }
-    final words = clauses.join('，').replaceAll(RegExp(negative +
-        r'(?:给我|查|看|读|发|只给)?(?:摘要|总结|原话|原文|逐字稿|详细内容)'), '');
+    final words = clauses.join('，');
+    return (words: words, excludesOriginal: excludesOriginal);
+  }
+
+  String? get roomView {
+    if (noTools || noRoom || discussion) return null;
+    final words = _roomScope.words;
+    if (_roomScope.excludesOriginal) return 'summary';
     if (RegExp(r'(?:只要|只看|仅需|只需)摘要').hasMatch(words)) return 'summary';
-    if (RegExp(r'原话|原文|逐字|一字不差|具体怎么说|说的哪句').hasMatch(words)) return 'transcript';
+    if (_original.hasMatch(words)) return 'transcript';
     if (RegExp(r'详细|具体说了|完整内容|来龙去脉').hasMatch(words)) return 'detail';
     if (RegExp(r'摘要|概括|总结').hasMatch(words)) return 'summary';
     return null;

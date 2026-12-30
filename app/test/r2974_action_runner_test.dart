@@ -45,6 +45,8 @@ void main() {
   const chat = '今天心情真好。';
   for (final (question, intent, deep) in const [
     ('不要停止制作《星空贺卡》，让它继续做。', stop, false),
+    ('贺卡《星空贺卡》不用做修改。', stop, false),
+    ('贺卡《星空贺卡》不要再做修改。', stop, true),
     ('你觉得《星空贺卡》怎么样？只评价一下。', stop, false),
     (make, none, true),
     (make, none, false),
