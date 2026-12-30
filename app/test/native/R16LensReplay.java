@@ -32,9 +32,22 @@ public final class R16LensReplay {
         return stream;
     }
 
+    // push/takeNow use time relative to open(). Sampling the wall clock a
+    // second time can shift one replay by 1 ms at a frame boundary. Read
+    // the baseline without changing the stream or its production clock.
+    private static long openedAt(CallStream stream) {
+        try {
+            java.lang.reflect.Field start = CallStream.class.getDeclaredField("t0Ms");
+            start.setAccessible(true);
+            return start.getLong(stream);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError("CallStream replay clock unavailable", error);
+        }
+    }
+
     private static void sceneAt(int start, int duration, boolean manual) {
         CallStream stream = open();
-        long origin = System.currentTimeMillis();
+        long origin = openedAt(stream);
         int calls = 0, next = 2, seenAt = -1;
         for (int i = 0; i < 90 * FPS; ++i) {
             int second = i / FPS;
@@ -63,9 +76,9 @@ public final class R16LensReplay {
         check(!stream.hasNewScene(), "late callback after close");
     }
 
-    private static String trace(boolean reuse, boolean changing, boolean manual) {
+    private static String trace(boolean reuse, boolean changing, boolean manual, int offsetMs) {
         CallStream stream = open();
-        long origin = System.currentTimeMillis();
+        long origin = openedAt(stream) + offsetMs;
         StringBuilder out = new StringBuilder();
         byte[] scratch = new byte[A.length];
         for (int i = 0; i < 300; i++) {
@@ -96,10 +109,13 @@ public final class R16LensReplay {
         }
         for (boolean changed : new boolean[]{false, true}) {
             for (boolean manual : new boolean[]{false, true}) {
-                check(trace(true, changed, manual).equals(trace(false, changed, manual)), "RGB aliasing");
+                for (int offsetMs : new int[]{0, 1}) {
+                    check(trace(true, changed, manual, offsetMs).equals(trace(false, changed, manual, offsetMs)),
+                            "RGB aliasing, changed=" + changed + ", manual=" + manual + ", offsetMs=" + offsetMs);
+                }
             }
         }
         System.out.println("R16 lens replay OK: 30 sustained and 30 temporary scenes within 2 s, " +
-                "static, manual, close, 4 RGB comparisons");
+                "static, manual, close, 8 RGB comparisons");
     }
 }

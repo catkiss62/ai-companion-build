@@ -10,6 +10,8 @@ flutter test --timeout 150s test/qq_group_single_image_r29710_test.dart test/qq_
 flutter test --timeout 150s test/r11_attribution_test.dart test/memory_repair_v606_test.dart test/qq_speaker_identity_v042145_test.dart test/qq_media_share_v042137_test.dart
 ~~~
 
+镜头基线回放用 `bash test/native/r16_lens_replay.sh`。RGB 缓冲复用和逐帧复制必须用同一起点和偏移比较。若 CallStream 计时基准改名，须同步[回放的只读取时入口](../../test/native/R16LensReplay.java)。
+
 合包后看平台实际下发的昵称、空名片、补提及与回执顺序。核对同群同名、第三张图、转述后本人更正、点歌、旁听和送达不明。不要用必回率衡量判断质量。
 
 ## R29.7.16 主动消息、沉默与送达
