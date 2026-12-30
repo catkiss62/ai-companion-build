@@ -43,17 +43,24 @@ void main() {
   const none = TurnTaskIntent(available: true);
   const make = '请帮我新做一个独立的星空贺卡网页作品。';
   const chat = '今天心情真好。';
+  const controlEdit = '请给《星空贺卡》加个暂停键。';
+  const explicitStop = '请停止制作《星空贺卡》。';
   for (final (question, intent, deep) in const [
     ('不要停止制作《星空贺卡》，让它继续做。', stop, false),
     ('贺卡《星空贺卡》不用做修改。', stop, false),
     ('贺卡《星空贺卡》不要再做修改。', stop, true),
     ('你觉得《星空贺卡》怎么样？只评价一下。', stop, false),
+    (controlEdit, none, true),
+    (controlEdit, stop, true),
+    (explicitStop, stop, false),
     (make, none, true),
     (make, none, false),
     (chat, none, false),
   ]) {
     test('R29.7.4 $question 深度 $deep 预判 ${intent.creativeAction}', () async {
-      final hasWork = intent.creativeAction == 'stop';
+      final editingControl = question == controlEdit;
+      final stopping = question == explicitStop;
+      final hasWork = intent.creativeAction == 'stop' || editingControl;
       final submit = question == make && deep;
       final root = await Directory.systemTemp.createTemp('action-route-');
       final previousPaths = PathProviderPlatform.instance;
@@ -88,7 +95,10 @@ void main() {
           // Even a literal quote that omits a preceding negation cannot
           // authorize a stop, should an incorrect menu still expose it.
           final tool = hasWork ? 'creative_work_stop' : 'creative_work_commission';
-          final ask = (hasWork || submit) && !issued && names.contains(tool);
+          // Simulate a planner returning stop even when only a revision
+          // is offered. The action still has to pass the real execution path.
+          final ask = (hasWork || submit) && !issued &&
+              (names.contains(tool) || (editingControl && names.contains('creative_work_commission')));
           if (ask) issued = true;
           final helper = names.isEmpty &&
               (body.containsKey('max_tokens') || body.containsKey('max_completion_tokens'));
@@ -175,6 +185,11 @@ void main() {
       expect(replayed?.workId, intent.workId);
       expect(job.deepThinking, deep);
       final offered = menus.expand((menu) => menu).toSet();
+      if (editingControl) {
+        expect(issued, isTrue);
+        expect(offered, contains('creative_work_commission'));
+        expect(offered, isNot(contains('creative_work_stop')));
+      }
       if (question == make) {
         expect(offered.contains('creative_work_commission'), deep);
       }
@@ -186,9 +201,13 @@ void main() {
       final all = await works.list(includePrivate: true);
       expect(all, hasLength(hasWork || submit ? 1 : 0));
       if (hasWork) {
-        expect(all.single['status'], 'queued');
+        expect(all.single['status'], stopping ? 'paused' : 'queued');
         expect(all.single['request_id'], requestId);
         expect(all.single['id'], workId);
+      }
+      if (stopping) {
+        expect(issued, isTrue);
+        expect(all.single['preempt'], 'user_stop');
       }
       if (submit) {
         expect(issued, isTrue);
@@ -202,7 +221,9 @@ void main() {
         where: 'tool_id IN (?, ?) AND status = ?',
         whereArgs: ['creative_work.stop', 'creative_work.commission', 'succeeded'],
       );
-      if (submit) {
+      if (stopping) {
+        expect(written.single['tool_id'], 'creative_work.stop');
+      } else if (submit) {
         expect(written.single['tool_id'], 'creative_work.commission');
       } else {
         expect(written, isEmpty);

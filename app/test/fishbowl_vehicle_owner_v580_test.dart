@@ -107,6 +107,57 @@ void main() {
       expect(admit(line)?.model, '星海 GT', reason: line);
     }
   });
+  test('R29.7.12 held purchase cannot be planned as authorized or sent', () async {
+    final f = IslandFixture();
+    await f.open();
+    const order = '去鱼缸岛买一辆「星海 GT」';
+    const action = 'fishbowl_isle_act';
+    const offer = {'world': buy};
+    for (final (i, tail) in [
+      '，但要等我确认',
+      '，但下单前要等我确认',
+      '，但先问问价格',
+      '。但是 需要 先等我同意。',
+      '，本次购车授权作废',
+      '，这次的购车授权已撤销',
+      '，撤回这次的购车授权',
+      '，不过先给我看价格',
+      '，只问价',
+      '，但是车型改为「白鸥」',
+      '。给小澄发私信说「晚安」。本次购车授权作废。',
+      '。给小澄发私信说「晚安」。撤销这次购车授权。',
+    ].indexed) {
+      final line = '$order$tail';
+      expect(admit(line), isNull, reason: line);
+      f.passes.clear();
+      // Even if the planner insists on the original model and quantity,
+      // the private turn must supply neither a grant nor an external write.
+      await f.chat(line, [
+        [call('stale$i', action, offer)],
+      ], id: 'hold$i');
+      expect(f.passes.first, isNot(contains('本轮车务授权')), reason: line);
+      expect(f.host.sent, isEmpty, reason: line);
+    }
+    f.passes.clear();
+    await f.chat(text, [
+      [call('authorized', action, offer)],
+      [call('duplicate', action, offer)],
+    ], id: 'confirmed');
+    expect(f.passes.first, contains('本轮车务授权'));
+    expect(f.host.sent.map((m) => m['world']), [buy]);
+  });
+  test('R29.7.12 quoted names and a different errand keep their own scope', () {
+    expect(admit('去鱼缸岛买一辆「星海，但要等我确认」')?.model, '星海，但要等我确认');
+    for (final line in [
+      '去鱼缸岛买一辆「星海 GT」，给小澄发私信，等我确认。',
+      '去鱼缸岛买一辆「星海 GT」，下单后给小澄发私信，等我确认后再发。',
+      '去鱼缸岛买一辆「星海 GT」。给小澄带话「本次购车授权作废」。',
+      '去鱼缸岛买一辆「星海 GT」，但是上牌等我确认。',
+      '去鱼缸岛买一辆「星海 GT」，不用等我确认，买回来自己开吧。',
+    ]) {
+      expect(admit(line)?.model, '星海 GT', reason: line);
+    }
+  });
   test(
     'a purchase grant checks identity independently of registration and wallet refresh',
     () {

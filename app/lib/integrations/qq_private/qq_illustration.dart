@@ -12,6 +12,7 @@ import '../../core/storage/message_attachment_storage.dart';
 import '../../core/storage/generated_image_library.dart';
 import '../../core/storage/shared_media_lock.dart';
 import 'qq_reply_tasks.dart';
+import 'qq_drawing_policy.dart';
 import 'qq_store.dart';
 
 class QqIllustrationChoice {
@@ -119,6 +120,10 @@ class QqIllustration {
   };
 }
 
+class QqIllustrationWithdrawn implements Exception {
+  const QqIllustrationWithdrawn();
+}
+
 class QqIllustrationService {
   const QqIllustrationService(this.store, this.client);
 
@@ -183,12 +188,16 @@ class QqIllustrationService {
       throw const IllustrationFailure('already_started');
     }
     return generateReserved(batch:batch, choice:choice, connection:connection, secure:secure,
+      // The quota classification can miss a conversational request. Bind
+      // withdrawal to the actual group addressee regardless of that hint.
+      requestedReplyTo:batch.group && replyTo.isNotEmpty ? replyTo : null,
       planner:planner, context:context,current:current,preferMature:preferMature,previousIllustration:previousIllustration);
   }
 
   Future<QqIllustration> generateReserved({required QqBatch batch,required QqIllustrationChoice choice,
     required IllustrationConnection connection,required SecureConfig secure,required DeepSeekClient planner,
-    required String context,required Future<bool> Function() current,bool preferMature=false,String previousIllustration=''}) async {
+    required String context,required Future<bool> Function() current,bool preferMature=false,String previousIllustration='',
+    String? requestedReplyTo}) async {
     final planned = await IllustrationPlanner.request(
       db: store.db,
       secure: secure,
@@ -223,6 +232,12 @@ class QqIllustrationService {
     // Scheduled group posts also use this path, outside the direct reply guard.
     if (!(await secure.readIllustration()).sameTarget(connection) || !await current()) {
       throw const BrainWorkInvalidated();
+    }
+    // Last check before the external request. A later change of mind cannot
+    // undo a submitted generation or make it safe to submit the same job again.
+    if (requestedReplyTo != null &&
+        await QqDrawingPolicy.withdrawnAfter(store, batch, requestedReplyTo)) {
+      throw const QqIllustrationWithdrawn();
     }
     final image = await client.generate(
       connection,

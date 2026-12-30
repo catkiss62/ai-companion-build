@@ -48,6 +48,53 @@ void main() {
   const stop = '请停止制作《星灯》。';
   const create = '请新做一个贺卡网页作品。';
 
+  test('R29.7.12 控件是修改对象，初判和截短原话都不能授权停工', () {
+    for (final raw in [
+      '请给《星灯》加个暂停键。',
+      '请把《星灯》的暂停按钮改成蓝色。',
+      '请把《星灯》的「暂停」按钮改成蓝色。',
+      '请给《星灯》加上停止制作的快捷入口。',
+      '请调整《星灯》的取消图标。',
+      '请给《星灯》做个暂停动画。',
+      '请给《星灯》设计暂停画面中的动画。',
+    ]) {
+      for (final hint in const [_none, _stopHint, _editHint]) {
+        final review = _review(raw, hint: hint, works: const [_active]);
+        expect(review.menu, {_commission}, reason: raw);
+        expect(review.candidate, isTrue);
+        for (final quote in [raw, raw.split('改成').first]) {
+          expect(review.proposal('turn-a', _stop, _halt(quote)), isNull);
+          expect(review.permits(_stop, _halt(quote), _stopHint.goals('turn-a')), isFalse);
+        }
+        final proposal = review.proposal('turn-a', _commission, _edit(raw))!;
+        expect(proposal.target['request_id'], _request);
+        expect(review.permits(_commission, _edit(raw), [proposal]), isTrue);
+        expect(review.proposal('turn-a', _commission, _create(raw)), isNull);
+        expect(_review(raw, hint: hint, works: const [_active], deep: false).menu, isEmpty);
+      }
+    }
+  });
+
+  test('R29.7.12 保留明确停做，拒绝仅提及控件、错误版本和借用旧停工目标', () {
+    for (final raw in ['《星灯》先暂停一下。', '请暂停制作《星灯》。', '请暂停修改《星灯》。',
+        '请停止对《星灯》的修改。', '请暂停《星灯》的修改。']) {
+      final review = _review(raw, hint: _stopHint, works: const [_active]);
+      expect(review.proposal('turn-a', _stop, _halt(raw)), isNotNull, reason: raw);
+      expect(review.menu, isNot(contains(_commission)));
+      expect(_review(raw, works: const [_active]).proposal('turn-a', _commission, _edit('修改')), isNull);
+    }
+    for (final raw in ['《星灯》的暂停键很好用。', '只讨论给《星灯》加个暂停键。', '不要给《星灯》加暂停键。']) {
+      final review = _review(raw, works: const [_active], hint: _stopHint);
+      expect(review.proposal('turn-a', _stop, _halt(raw)), isNull, reason: raw);
+      expect(review.proposal('turn-a', _commission, _edit(raw)), isNull, reason: raw);
+    }
+    const raw = '请给《星灯》加个暂停键。';
+    final replaced = _review(raw, works: [{..._ready, 'request_id': 'new'}], hint: _stopHint);
+    expect(replaced.proposal('turn-a', _commission, _edit(raw)), isNull);
+    final review = _review(raw, hint: _stopHint);
+    expect(review.permits(_commission, _edit(raw), _stopHint.goals('turn-a')), isFalse);
+  });
+
   test('R29.7.4 JEV 无候选时可复核明确修改，执行须匹配当前请求和授权', () {
     for (final hint in const [_none, TurnTaskIntent()]) {
       final review = _review(edit, hint: hint);

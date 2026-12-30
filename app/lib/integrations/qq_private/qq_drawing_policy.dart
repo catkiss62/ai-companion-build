@@ -2,6 +2,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../../core/database/brain_work_fence.dart';
 import '../../core/illustration/illustration_cue.dart';
+import '../../core/qq/qq_mention_targets.dart';
 import 'qq_store.dart';
 
 enum QqDrawingFormat { sketch, illustration }
@@ -79,6 +80,68 @@ abstract final class QqDrawingPolicy {
       requestedFormat(text) != null ||
       IllustrationCue.explicitRequest(text) ||
       explicitSketch(text);
+
+  // QqIncoming keeps quoted platform material outside the outer content.
+  // Inline quotations and a command addressed to another member are not
+  // the requester's instruction to stop this bot.
+  static final _quoted = RegExp(
+    r'「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"|`[^`]*`|^\s*>[^\n]*',
+    multiLine: true,
+  );
+  static bool _addressedElsewhere(Map<String, Object?> row) =>
+      row['mentioned'] != 1 &&
+      QqMentionTargets.inText(row['content'] as String).isNotEmpty;
+
+  static bool _groupWithdrawal(Map<String, Object?> row) {
+    final text = row['content'] as String;
+    return !_addressedElsewhere(row) &&
+        IllustrationCue.vetoed(text.replaceAll(_quoted, ' '));
+  }
+
+  // The next batch may contain only a withdrawal. Do not reinterpret that
+  // message as an autonomous opportunity. A later fresh request can stand.
+  static bool groupCancelled(Iterable<Map<String, Object?>> rows, Object? sender,
+      Map<String, Object?>? formattedRow) {
+    var cancelled = false;
+    for (final row in rows) {
+      if (row['sender'] != sender) continue;
+      if (_groupWithdrawal(row)) {
+        cancelled = true;
+      } else if (cancelled && !_addressedElsewhere(row) &&
+          (row['seq'] == formattedRow?['seq'] ||
+          requested(QqMentionTargets.withoutLeadingMentions(
+              (row['content'] as String).replaceAll(_quoted, ' '))))) {
+        cancelled = false;
+      }
+    }
+    return cancelled;
+  }
+
+  // Read only the original requester's newer comments in this conversation.
+  // The checked cursor may have advanced. Never claim or consume these rows.
+  static Future<bool> withdrawnAfter(
+    QqStore store,
+    QqBatch batch,
+    String replyTo,
+  ) async {
+    final request = batch.rows.where((r) => r['platform_id'] == replyTo).firstOrNull;
+    if (request == null) throw const BrainWorkInvalidated();
+    final sql = await store.db.database;
+    var after = batch.through;
+    const pageSize = 16;
+    while (true) {
+      final later = await sql.query('qq_archive',
+          columns: ['seq', 'content', 'mentioned'],
+          where: "conversation_id=? AND role='user' AND sender=? AND seq>? "
+              "AND accepted_identity=? AND accepted_policy=?",
+          whereArgs: [batch.cid, request['sender'], after,
+            request['accepted_identity'], request['accepted_policy']],
+          orderBy: 'seq', limit: pageSize);
+      if (later.any(_groupWithdrawal)) return true;
+      if (later.length < pageSize) return false;
+      after = later.last['seq'] as int;
+    }
+  }
 
   static bool explicitSketch(String text) =>
       !RegExp(

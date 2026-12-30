@@ -834,6 +834,88 @@ void main(){
     });
   }
 
+  test('R29.7.12 same-batch withdrawal follows the selected group speaker and addressee', () {
+    Map<String,Object?> line(int seq, String text, {String sender='peer'}) =>
+        {'seq':seq,'sender':sender,'content':text,'mentioned':0};
+    const draw='用生图画张雨夜插画';
+    final start=line(1,draw);
+    final cancel=line(2,'先别画了');
+    final elsewhere=line(3,'<@other> $draw');
+    final fresh=line(4,draw);
+    expect(QqDrawingPolicy.groupCancelled([start,line(2,'先别画了',sender:'other')],'peer',start),isFalse);
+    expect(QqDrawingPolicy.groupCancelled([start,line(2,'<@other> 先别画了')],'peer',start),isFalse);
+    expect(QqDrawingPolicy.groupCancelled([start,cancel,elsewhere],'peer',elsewhere),isTrue);
+    expect(QqDrawingPolicy.groupCancelled([start,cancel,fresh],'peer',fresh),isFalse);
+  });
+
+  for (final scenario in ['owner', 'no request cue', 'already checked', 'mixed speakers', 'other speaker',
+      'other group', 'supplement', 'quoted material', 'after submit']) {
+    test('R29.7.12 QQ illustration withdrawal before submit: $scenario', () async {
+      options=options.copy(illustrationEnabled:true);
+      await runtime.stop();
+      const png='iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAK0lEQVR42u3NQQEAQAQAMC6hYNJJdCX4bQWW1ROXXhwTCAQCgUAgEAgEWz7rPQHu8hmbmAAAAABJRU5ErkJggg==';
+      final sql=await db.database;
+      var planned=0,submitted=0;
+      Future<void> followup() async {
+        final row=event('later',scenario=='supplement'?'我去倒杯水':
+            scenario=='quoted material'?'他刚才说「先别画了」':'先别画了',
+            sender:scenario=='other speaker'?'other':'peer',
+            target:scenario=='other group'?'group-b':'group-a');
+        if(scenario=='quoted material') {
+          row['msg_elements']=[{'content':'先别画了'}];
+          row['message_type']=103;
+        }
+        await runtime.accept(row,group:true);
+        if(scenario=='already checked') {
+          final later=(await store.pending(cid())).single;
+          await sql.update('qq_conversations',{'checked_seq':later['seq']},
+              where:'id=?',whereArgs:[cid()]);
+        }
+      }
+      runtime=create(illustrationClient:IllustrationClient(clientFactory:()=>MockClient((r) async {
+        submitted++;
+        if(scenario=='after submit')await followup();
+        return http.Response.bytes(base64Decode(png),200);
+      })));
+      handler=(r,b)async {
+        if(b['stream']==true)return _sse('雨夜街灯<qq_illustration mode="only">雨夜插画</qq_illustration>');
+        if(b['max_tokens']==720) {
+          planned++;
+          if(scenario!='after submit')await followup();
+          return _json({'style':'cute','scene':'standing under a streetlight','description':'雨夜街灯下的鲸鱼'});
+        }
+        return _json(b['max_tokens']==60?{'safe':true}:{'participation':'direct'});
+      };
+      final request=scenario=='no request cue'?'来一幅窗边的夕阳':'用生图画张雨夜插画';
+      if(scenario=='no request cue')expect(QqDrawingPolicy.requested(request),isFalse);
+      await accept('draw',request,mention:scenario=='mixed speakers');
+      if(scenario=='mixed speakers') {
+        await runtime.accept(event('bystander','嗯',sender:'other'),group:true);
+      }
+      await runtime.process(cid());
+      final withdrawn=const {'owner','no request cue','already checked','mixed speakers'}.contains(scenario);
+      expect(planned,1);
+      expect(submitted,withdrawn?0:1);
+      expect(api.imageFiles,hasLength(submitted));
+      expect(api.sent,hasLength(submitted));
+      if(withdrawn) {
+        final task=(await sql.query('qq_reply_tasks')).single;
+        expect(task['stage'],'context_invalidated');
+        expect(task['draft'],'');
+        expect(await store.pending(cid()),hasLength(scenario=='already checked'?0:1));
+      } else {
+        expect(api.sent.single['messageId'],'draw');
+      }
+      if(withdrawn || scenario=='after submit') {
+        // A second poll can react to the new message but must never rebill it.
+        clock=clock.add(const Duration(seconds:20));
+        await runtime.process(cid());
+        expect(planned,1);
+        expect(submitted,withdrawn?0:1);
+      }
+    });
+  }
+
   test('QQ autonomous illustration cooldown is per group and separate from SVG', () async {
     final sql = await db.database;
     final fence = await store.capture();

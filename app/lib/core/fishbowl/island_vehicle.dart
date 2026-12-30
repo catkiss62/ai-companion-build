@@ -140,14 +140,22 @@ final class IslandVehicleSession {
     r'(?:[，,\s]*(?:这辆车|这款车|这台车|的车|这辆|这款|买回来|买来|买回去|回来|回去|然后|之后|再|并|去|给你|你|自己|开着用|开吧|开车|开|用|上牌照?|吧|啦|哦|了))+$',
   );
 
-  // A masked quotation is a model name or a message body, never a
-  // separate owner instruction. A changed model needs its own clear grant.
+  // Check the owner's remaining clauses before extracting the model name.
+  // A leading conjunction or an explicit purchase subject does not turn a
+  // condition into a new errand. Quoted names and messages are masked first.
+  static final _transition = RegExp(r'^(?:但是?|不过|可是|那就)');
+  static final _purchaseSubject = RegExp(
+    r'^(?:请|我|先)?(取消|撤销|撤回|作废)?'
+    r'(?:(?:本次|这次|这笔|刚才|之前)的?)?(?:购车|下单|订单|车型|车名)(?:的?授权)?(?:之?前)?',
+  );
   static final _purchaseHold = RegExp(
-    r'^(?:那就|请|还是|暂时|先|我)?(?:'
+    r'^(?:请|还是|暂时|我)?(?:需要?|要|得)?先?(?:'
     r'算了|等一等|等等|等我(?:确认|同意|决定)|稍等|别急|'
-    r'(?:取消|撤销|撤回)(?:(?:刚才|之前)?的?(?:授权|购车|下单|订单))?(?:了|吧)?$|'
+    r'(?:(?:本次|这次)?授权)?(?:已经?)?(?:取消|撤销|撤回|作废)'
+    r'(?:(?:刚才|之前|这次|本次)?的?(?:授权|购车|下单|订单))?(?:了|吧)?$|'
     r'(?:车型|车名)?(?:改成|改为|换成|换为)|'
-    r'(?:给我看|让我看|看看|查|报)(?:看|一下)?(?:这辆车的?|车的?)?(?:报价|价格|价钱|多少钱|车价))',
+    r'只?(?:询价|问价|报价)(?:吧|就好)?$|'
+    r'只?(?:给我看|让我看|看|查|报|问问?)(?:看|一下)?(?:这辆车的?|车的?)?(?:报价|价格|价钱|多少钱|车价))',
   );
 
   static IslandVehicleSession? fromOwner(
@@ -193,10 +201,23 @@ final class IslandVehicleSession {
     // Inspect the continuation before the parser discards later clauses.
     // A separate relay or trip has its own cancellation scope.
     final rest = text.substring(text.indexOf(s) + offset);
+    var purchaseScope = true;
     for (final piece in rest.split(RegExp(r'[，,。；;！!\n]+')).skip(1)) {
-      final clause = piece.trim();
-      if (RegExp(r'私信|带话|发消息|约见|出行|前往|出发|目的地').hasMatch(clause)) break;
-      if (_purchaseHold.hasMatch(clause)) return null;
+      final clause = piece
+          .replaceAll(RegExp(r'\s+'), '')
+          .replaceFirst(_transition, '');
+      final subject = _purchaseSubject.firstMatch(clause);
+      if (subject != null) {
+        // An explicit vehicle instruction can resume this scope after a
+        // separate errand. Revocation can precede or follow the object.
+        if (subject[1] != null) return null;
+        purchaseScope = true;
+      }
+      final instruction = clause.substring(subject?.end ?? 0);
+      if (purchaseScope && _purchaseHold.hasMatch(instruction)) return null;
+      if (RegExp(r'私信|带话|发消息|约见|出行|前往|出发|目的地').hasMatch(instruction)) {
+        purchaseScope = false;
+      }
     }
     final lead = s.substring(0, offset);
     if (RegExp(r'(?:^|[，,])\s*(?:假如|假设|比如|举例|如果|明天|下次|等我)').hasMatch(lead)) {

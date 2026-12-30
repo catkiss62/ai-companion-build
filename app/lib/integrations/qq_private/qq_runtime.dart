@@ -858,9 +858,11 @@ class QqRuntime {
       final formattedRequest=formatted?.text ?? '';
       final drawingRequested=requestedFormat!=null || QqDrawingPolicy.requested(drawingRequest);
       final explicitIllustration=drawingAddressed && requestedFormat==QqDrawingFormat.illustration;
-      final cancelledDrawing=formattedRow!=null && b.rows.any((row)=>
-          row['sender']==formattedRow['sender'] && (row['seq'] as int)>(formattedRow['seq'] as int) &&
-          IllustrationCue.vetoed(row['content'] as String));
+      final cancelledDrawing=b.group
+          ? QqDrawingPolicy.groupCancelled(b.rows,replyRow['sender'],formattedRow)
+          : formattedRow!=null && b.rows.any((row)=>
+              row['sender']==formattedRow['sender'] && (row['seq'] as int)>(formattedRow['seq'] as int) &&
+              IllustrationCue.vetoed(row['content'] as String));
       final canDraw=!_drawingBusy && !cancelledDrawing && (!wakingGroup || drawingRequested);
       final drawingAt=now().millisecondsSinceEpoch;
       final canSketch=canDraw && requestedFormat!=QqDrawingFormat.illustration &&
@@ -1172,6 +1174,13 @@ class QqRuntime {
           illustrationPrepared=true;
           await store.illustrationAudit(b,'generated',now().millisecondsSinceEpoch,{});
           caption='${QqArchiveReader.illustrationCaptionPrefix}${illustration.description}';
+        } on QqIllustrationWithdrawn {
+          // Retire the old draft. The new user message keeps its own turn.
+          await store.mark(b,'context_invalidated');
+          await store.illustrationAudit(b,'choice',now().millisecondsSinceEpoch,
+              {'cancelled':true,'accepted':false});
+          status('context_invalidated');
+          return;
         } catch(error) {
           if(!await current())rethrow;
           await store.recordFailure(fence,phase,error,elapsedMs:operationClock.elapsedMilliseconds,operation:b.id,conversation:b.cid);
