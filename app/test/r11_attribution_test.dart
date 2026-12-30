@@ -45,7 +45,7 @@ void main() {
     String content = fact, String kind = 'user_profile',
     String subject = 'user.desk.material', String target = '', String learningQuote = feedback,
     String proposition = '用户偏好更少客气、更自然直接的交流', bool checkInference = false,
-    bool checkSpeakers = false,
+    bool checkSpeakers = false, bool? expectRevisionTarget,
   }) async {
     final images = <MessageAttachment>[
       if (image != null) MessageAttachment(id: 'pix', messageId: 'u', kind: 'image',
@@ -91,6 +91,9 @@ void main() {
       await MemoryExtractor(db: db, client: client, desireEngine: DesireEngine(db))
           .extractSimulationTurn((await db.messageById('u'))!, (await db.messageById('a'))!);
       expect(prompts, hasLength(roleplay ? 0 : 1));
+      if (expectRevisionTarget != null) {
+        expect(prompts.single.contains('id=$correct |'), expectRevisionTarget);
+      }
       if (checkSpeakers) {
         expect(prompts.single, contains('辨认说话人'));
         expect(prompts.single, contains(typed));
@@ -178,17 +181,22 @@ void main() {
     expect(await (await db.database).query('personality_learning_evidence'), isEmpty);
   });
 
-  for (final own in [false, true]) {
-    test('R29.7.17 only the independent correction can revise a preference, owner=$own', () async {
+  // The mock may propose an ID that the real model never received.
+  // Sharing only 喜欢 cannot authorize overwriting an unrelated preference.
+  for (final scenario in ['no target', 'third party', 'owner']) {
+    test('R29.7.17 only the independent correction can revise a visible preference: $scenario', () async {
+      final own = scenario != 'third party';
+      final visible = scenario != 'no target';
+      final correction = visible ? '我本人喜欢咖啡而非红茶' : coffee;
       await db.insertMemory(kind: 'preference', content: '用户喜欢红茶', subjectKey: 'preference.drink',
           importance: .9, confidence: .95, source: 'fixture', sourceObservedAt: at.subtract(const Duration(days: 1)));
       final old = (await db.listMemories()).single;
-      await extract('${report}更正：$coffee。', quote: own ? coffee : '我喜欢抹茶', kind: 'preference',
+      await extract('${report}更正：$correction。', quote: own ? correction : '我喜欢抹茶', kind: 'preference',
           target: 'content', subject: 'preference.drink', content: own ? '用户喜欢咖啡' : '用户喜欢抹茶',
-          correct: old.id);
+          correct: old.id, expectRevisionTarget: visible, checkSpeakers: true);
       final current = (await db.listMemories()).single;
-      expect(current.content, own ? '用户喜欢咖啡' : old.content);
-      expect(own ? current.revisionOf : current.id, old.id);
+      expect(current.content, own && visible ? '用户喜欢咖啡' : old.content);
+      expect(own && visible ? current.revisionOf : current.id, old.id);
     });
   }
 
