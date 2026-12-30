@@ -3,7 +3,7 @@
 > **持续维护：新增功能或改变行为时，同步更新对应维护卡、验证入口和唯一总账；用户可见能力还须核对 App 帮助与 Agent 自查。遗漏项明确登记，不能把计划当实现。**
 
 1. 首次正式接班先完整阅读[小鲸鱼核心设计哲学](PHILOSOPHY.md)，再读[唯一当前总账 v4](app/docs/ledger/AI_Companion_总账_v4.md#当前接班快照)的顶部快照。当前开发分支为 `agent/v042107-review-recovery`。开始任务时确认实际 HEAD、最近五个提交与最近 Actions 摘要，不以默认分支代替。
-2. 按[模块维护目录](app/docs/maintenance/INDEX.md)进入任务相关源码、测试和回归边界。初次接班不全读总账、大文件或全部历史聊天；信息不足再定点扩展。
+2. 涉及模型分工、工具、记忆或自主性时，按需查[核心架构与职责分工](ARCHITECTURE.md)。按[模块维护目录](app/docs/maintenance/INDEX.md)进入相关源码、测试和回归边界。初次接班只读任务所需片段，信息不足再定点扩展。
 3. 遵循[小改动与持续维护流程](app/docs/maintenance/CHANGE_GUIDE.md)，按[验证导航](app/docs/maintenance/VERIFICATION.md)选择检查。
 4. 设计背景按[文档地图](app/docs/DOCUMENTATION_MAP.md)检索；版本、交付和待办只在 v4 总账维护。文档不是运行时插件，改维护卡不会改变 APK 行为。
 
