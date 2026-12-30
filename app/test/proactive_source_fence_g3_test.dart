@@ -4,6 +4,9 @@ import 'dart:io';
 import 'package:ai_companion_localfirst/features/video/video_records.dart';
 
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/autonomy/public_web_discovery_engine.dart';
+import 'package:ai_companion_localfirst/core/autonomy/public_web_discovery_policy.dart';
+import 'package:ai_companion_localfirst/core/autonomy/recent_web_topics.dart';
 import 'package:ai_companion_localfirst/core/autonomy/public_web_share_coordinator.dart';
 import 'package:ai_companion_localfirst/core/autonomy/public_web_share_policy.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
@@ -446,6 +449,52 @@ void main() {
       expect(await db.getSetting('cedar_timed_play_reports_v1'), '[{"id":"keep-independent-result"}]');
     });
   }
+
+  test('R29.7.14 disabling during evaluation leaves the ready source intact', () async {
+    await db.setSetting('perception_enabled', '1');
+    await db.insertPerceptionSnapshot(summary: '来源已关', busyScore: .80);
+    await db.setSetting('last_perception_capture_at',
+        DateTime.now().millisecondsSinceEpoch.toString());
+    final (_, thoughtId) = await seedReady();
+    var calls = 0;
+    final sent = await engine(beforeKey: () async {
+      await db.setSetting('perception_enabled', '0');
+    }, writer: (_) async {
+      calls++;
+      return _answer(_reply);
+    }).evaluate(forceForDebug: true, forcedThoughtIdForDebug: thoughtId);
+    expect(await db.getSetting('perception_enabled'), '0');
+    expect(sent.sent, isFalse);
+    expect(calls, 0);
+    expect((await db.thoughtById(thoughtId))!.lastActedAt, isNull);
+    expect(await db.latestPerceptionBusyScore(), isNull);
+  });
+
+  test('R29.7.14 diagnostics distinguish standard consumption and recent web permission', () async {
+    for (final standard in ['0', '1']) {
+      await db.setSettingsAtomically({
+        'ai_interest_consumption_enabled': standard, 'public_web_discovery_enabled': '1',
+      });
+      final stats = await db.aiInterestEvidenceDiagnosticStats();
+      expect(stats['topicSelectionEnabled'], standard == '1');
+      expect(stats['topicSelectionScope'], 'standard_interest_consumption_only');
+      expect(stats['recentWebInterestAllowedBySetting'], isTrue);
+      expect(stats['labelsOrDomainsIncluded'], isFalse);
+      final recent = RecentWebTopics.choose(
+        fallback: const PublicWebDiscoveryTopic(query: 'q', interestKey: 'own:1',
+          searchMode: 'standard', domain: 'art'),
+        now: DateTime.fromMillisecondsSinceEpoch(const Duration(hours: 12).inMilliseconds),
+        ownInterest: const ['海洋'],
+      );
+      expect(recent.domain, 'ocean');
+    }
+    await db.setSetting('public_web_discovery_enabled', '0');
+    final stats = await db.aiInterestEvidenceDiagnosticStats();
+    expect(stats['recentWebInterestAllowedBySetting'], isFalse);
+    final result = await PublicWebDiscoveryEngine(db: db, desire: DesireEngine(db),
+        android: AndroidBridge.instance).maybeDiscover(snapshot: await db.loadDesire());
+    expect(result.state, 'disabled');
+  });
 
   test('real evaluate commits a current ready page and its thought once', () async {
     final (id, thoughtId) = await seedReady();

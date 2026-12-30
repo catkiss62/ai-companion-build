@@ -97,6 +97,7 @@ import '../memory/unfinished_thread_policy.dart';
 import '../memory/memory_grounding_policy.dart';
 import '../memory/topic_association_policy.dart';
 import '../integration/moe_expression_default_policy.dart';
+import '../integration/moe_reply_ownership.dart';
 import '../phone/album_perceptual_hash.dart';
 import '../reference/world_book_presets.dart';
 import '../reference/world_book_content_v04155_user.dart';
@@ -8631,6 +8632,7 @@ class AppDatabase {
     ]);
     await DerivedSourceStore.revoke(txn, assistantMessageId, revision);
     await MoodStore.removeTurn(txn, replyId: assistantMessageId);
+    await MoeReplyOwnership.retire(txn, assistantMessageId, revision);
     await DeepReflectionStore.undo(txn, replyId: assistantMessageId);
     await PlayfulFormStore.undoReplyInTransaction(txn, assistantMessageId);
     await txn.delete(
@@ -9190,7 +9192,6 @@ class AppDatabase {
       if(qqShare!=null && !await qqShare.matches(txn)) return 'qq_share_changed';
       if (wishSourceGuard != null && !await wishSourceGuard(txn)) return 'wish_source_changed';
       if (videoResponseGuard != null && !await videoResponseGuard(txn)) return 'video_response_changed';
-      if(islandShareGuard!=null && !await islandShareGuard(txn)) return 'island_share_changed';
       if(cedarMediaGuard!=null && !await cedarMediaGuard(txn))return 'cedar_media_source_changed';
       final webNow = DateTime.now();
       if (expectedPublicWebShare != null) {
@@ -9272,6 +9273,8 @@ class AppDatabase {
 
       if (pendingMediaOwner != null && !await _pendingMediaCanCommit(
           txn, pendingMediaOwner, message.attachments, message.id)) return 'pending_media_stale';
+
+      if (islandShareGuard != null && !await islandShareGuard(txn)) return 'island_share_changed';
 
       // Consume only the selected one-shot and only inside the message
       // transaction. An insert failure rolls back the consumption as well.
@@ -17664,6 +17667,7 @@ class AppDatabase {
   Future<List<AwarenessObservation>> syncAwarenessObservations({
     required List<AwarenessObservationDraft> drafts,
     required Set<String> managedKeys,
+    String? perceptionSession,
     DateTime? now,
   }) async {
     final db = await database;
@@ -17682,6 +17686,11 @@ class AppDatabase {
       }
 
       if (await setting('transfer_lock') == '1' || await setting('active_brain') == '0') {
+        return const [];
+      }
+      if (perceptionSession != null &&
+          (await setting('perception_enabled') == '0' ||
+           (await setting(perceptionSessionKey) ?? '') != perceptionSession)) {
         return const [];
       }
       var deviceId = await setting('device_id');
@@ -17827,20 +17836,44 @@ class AppDatabase {
     return Sqflite.firstIntValue(rows) ?? 0;
   }
 
+  // Empty is the original enabled period (including existing backups).
+  // A disabled sensor has no current period, even during a fast off/on cycle.
+  static const perceptionSessionKey = 'perception_session_v1';
+
+  Future<String?> currentPerceptionSession() async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT COALESCE((SELECT value FROM settings WHERE key = ?), '') AS session
+      WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'perception_enabled' AND value = '0')
+    ''', [perceptionSessionKey]);
+    return rows.isEmpty ? null : rows.single['session'] as String;
+  }
+
   Future<double?> latestPerceptionBusyScore({
     Duration maxAge = const Duration(minutes: 15),
   }) async {
     final db = await database;
-    final since = DateTime.now().subtract(maxAge).millisecondsSinceEpoch;
-    final rows = await db.query(
-      'perception_snapshots',
-      columns: ['busy_score'],
-      where: 'occurred_at >= ?',
-      whereArgs: [since],
-      orderBy: 'occurred_at DESC',
-      limit: 1,
-    );
-    return rows.isEmpty ? null : (rows.first['busy_score'] as num?)?.toDouble();
+    final now = DateTime.now();
+    final rows = await db.rawQuery('''
+      SELECT busy_score, metadata_json,
+        COALESCE((SELECT value FROM settings WHERE key = ?), '') AS session
+      FROM perception_snapshots
+      WHERE occurred_at BETWEEN ? AND ?
+        AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'perception_enabled' AND value = '0')
+      ORDER BY occurred_at DESC, rowid DESC
+    ''', [perceptionSessionKey, now.subtract(maxAge).millisecondsSinceEpoch,
+          now.millisecondsSinceEpoch]);
+    for (final row in rows) {
+      try {
+        final meta = jsonDecode(row['metadata_json'] as String? ?? '{}');
+        if (meta is Map && (meta[perceptionSessionKey] ?? '') == row['session']) {
+          return (row['busy_score'] as num?)?.toDouble();
+        }
+      } on FormatException {
+        continue;
+      }
+    }
+    return null;
   }
 
   Future<PerceptionSnapshot> insertPerceptionSnapshot({
@@ -17851,8 +17884,10 @@ class AppDatabase {
     int notificationCount = 0,
     Map<String, Object?> metadata = const {},
     DateTime? occurredAt,
+    String? perceptionSession,
   }) async {
     final db = await database;
+    final session = perceptionSession ?? await currentPerceptionSession();
     final snapshot = PerceptionSnapshot(
       id: _uuid.v4(),
       summary: summary.trim(),
@@ -17862,7 +17897,10 @@ class AppDatabase {
       currentPackage: currentPackage,
       busyScore: busyScore.clamp(0.0, 1.0).toDouble(),
       notificationCount: notificationCount.clamp(0, 999).toInt(),
-      metadata: metadata,
+      metadata: {
+        ...metadata,
+        if (session != '') perceptionSessionKey: session ?? 'disabled',
+      },
     );
     await db.insert('perception_snapshots', {
       'id': snapshot.id,
@@ -20625,6 +20663,23 @@ class AppDatabase {
       await txn.insert('settings', {'key': revisionKey, 'value': _uuid.v4()},
           conflictAlgorithm: ConflictAlgorithm.replace);
     }
+    if (key == 'perception_enabled' &&
+        (await BrainWorkFence.value(txn, key) == '0') != (value == '0')) {
+      await txn.insert('settings', {'key': perceptionSessionKey, 'value': _uuid.v4()},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      // Keep the normal sample interval, but let identical fresh input count
+      // in the new period instead of extending the old deduplication window.
+      await txn.delete('settings', where: 'key = ?', whereArgs: ['last_perception_summary']);
+      // Expire only current Android facts. Independent observations and
+      // historical summaries still have their original sources.
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await txn.rawUpdate('''
+        UPDATE awareness_observations SET expires_at = ?
+        WHERE expires_at > ? AND kind IN ('current_app', 'current_activity',
+          'recent_activity', 'app_switching', 'availability', 'screen_state',
+          'notification_pressure')
+      ''', [now, now]);
+    }
     await txn.insert('settings', {'key': key, 'value': value},
         conflictAlgorithm: ConflictAlgorithm.replace);
     if (key == CedarMediaSchema.stateKey) await CedarMediaSchema.prune(txn, value);
@@ -21965,6 +22020,8 @@ class AppDatabase {
         };
     final total = totals.first;
     final evidence = evidenceTotals.first;
+    final standard = await getSetting('ai_interest_consumption_enabled') != '0';
+    final web = await getSetting('public_web_discovery_enabled') != '0';
     return <String, Object?>{
       'candidateCount': (total['candidates'] as num?)?.toInt() ?? 0,
       'crossLocalDateCandidateCount':
@@ -21980,12 +22037,13 @@ class AppDatabase {
       'revokedEvidenceCount': (evidence['revoked'] as num?)?.toInt() ?? 0,
       'latestEvidenceAt': latest,
       'latestEvidenceFreshness': liveFreshness,
-      'promptConsumptionEnabled':
-          (await getSetting('ai_interest_consumption_enabled')) != '0',
-      'topicSelectionEnabled':
-          (await getSetting('ai_interest_consumption_enabled')) != '0',
-      'proactiveConsumptionEnabled':
-          (await getSetting('ai_interest_consumption_enabled')) != '0',
+      'promptConsumptionEnabled': standard,
+      'topicSelectionEnabled': standard,
+      'topicSelectionScope': 'standard_interest_consumption_only',
+      'proactiveConsumptionEnabled': standard,
+      // Permission only. Neither a search nor use of a particular interest
+      // follows from this flag. No labels or raw topic data leave the device.
+      'recentWebInterestAllowedBySetting': web,
       'consumption24hStatusCounts': counts(consumptionStatusRows, 'status'),
       'consumption24hModeCounts': counts(consumptionModeRows, 'mode'),
       'consumption24hSurfaceCounts':

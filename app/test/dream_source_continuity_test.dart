@@ -126,6 +126,98 @@ void main() {
     expect((await store.load())['evidence_policy'],2);
   });
 
+  for (final invalidation in ['deleted', 'edited']) {
+    test('$invalidation originals do not leak through reasons or either side of revisions', () async {
+      const secret = '失效原话标记742';
+      final at = night.subtract(const Duration(hours: 2));
+      await db.insertMessage(ChatMessage(id: 'old', role: 'user', content: secret, createdAt: at));
+      await seed(id: 'independent', at: at.add(const Duration(minutes: 1)));
+      final store = DreamStore(db);
+      final change = _change(source: 'chat:old')
+        ..['reason'] = '失效现有理由标记512'
+        ..['evidence'] = [{'id': 'chat:old', 'quote': secret, 'role': 'support'}];
+      expect(await DreamEngine(db, reviewer: (_) async => _payload(change))
+          .maybeDream(now: night, manual: true), isTrue);
+      final state = await store.load();
+      final old = DreamContract.records(state['insights']).single;
+      final sql = await db.database;
+      final live = (await DreamStore.originals(sql, ['chat:independent'])).values.single;
+      final valid = [{'id': live.id, 'fingerprint': live.fingerprint, 'quote': _words, 'role': 'support'}];
+      state['history'] = [
+        {...old, 'revision_evidence': valid, 'revision_reason': '失效前因标记314'},
+        {...old, 'evidence': valid, 'revision_evidence': old['evidence'], 'revision_reason': '失效修订标记315'},
+        {...old, 'evidence': valid, 'revision_evidence': valid, 'revision_reason': '仍可核对的修订'},
+      ];
+      await db.setSetting(DreamStore.stateKey, jsonEncode(state));
+      if (invalidation == 'deleted') {
+        await sql.delete('messages', where: 'id = ?', whereArgs: ['old']);
+      } else {
+        await sql.update('messages', {'content': '这是替换后的新内容。'}, where: 'id = ?', whereArgs: ['old']);
+      }
+      expect(await store.prompt(), isEmpty);
+      await seed(id: 'trigger', at: night.add(const Duration(hours: 1)));
+      late Map<String, Object?> input;
+      expect(await DreamEngine(db, reviewer: (m) async {
+        input = m;
+        return _payload(_change(source: 'chat:independent', basis: 'reinterpretation'));
+      }).maybeDream(now: night.add(const Duration(days: 1)), manual: true), isTrue);
+      final request = jsonEncode(input);
+      for (final marker in [secret, '失效现有理由标记512', '失效前因标记314', '失效修订标记315']) {
+        expect(request, isNot(contains(marker)));
+      }
+      final current = DreamContract.records(input['current']).single;
+      expect(current['originals_available'], isFalse);
+      expect(current['understanding'], _view);
+      expect(current['evidence'], isEmpty);
+      expect(input['recheck_existing'], ['play.own_pace']);
+      expect(DreamContract.records(input['recent_revisions']).single['revision_reason'], '仍可核对的修订');
+      expect(await store.prompt(), contains(_view));
+    });
+  }
+
+  test('losing prior support also hides the duplicated revision reason on a live insight', () async {
+    const reason = '此前修订涉及的旧细节标记317';
+    const newer = '我也想自己选择什么时候离开。';
+    final store = DreamStore(db);
+    await seed(id: 'old', at: night.subtract(const Duration(hours: 2)));
+    expect(await DreamEngine(db, reviewer: (_) async => _payload(_change(source: 'chat:old')))
+        .maybeDream(now: night, manual: true), isTrue);
+    await seed(id: 'later', at: night.add(const Duration(hours: 1)));
+    final updated = _change(source: 'chat:later')
+      ..['understanding'] = newer
+      ..['reason'] = reason;
+    expect(await DreamEngine(db, reviewer: (_) async => _payload(updated))
+        .maybeDream(now: night.add(const Duration(days: 1)), manual: true), isTrue);
+    final before = await store.load();
+    expect(before['history'].single['revision_reason'], reason);
+    expect(before['insights'].single['reason'], reason);
+    await (await db.database).delete('messages', where: 'id = ?', whereArgs: ['old']);
+    await seed(id: 'trigger', at: night.add(const Duration(hours: 25)));
+    late Map<String, Object?> input;
+    expect(await DreamEngine(db, reviewer: (m) async {
+      input = m;
+      return {'changes': []};
+    }).maybeDream(now: night.add(const Duration(days: 2)), manual: true), isTrue);
+    expect(jsonEncode(input), isNot(contains(reason)));
+    final current = DreamContract.records(input['current']).single;
+    expect(current['originals_available'], isTrue);
+    expect(current['evidence'].single['id'], 'chat:later');
+    expect(await store.prompt(), contains(newer));
+    expect((await store.load())['insights'].single['reason'], reason);
+    // A missing revision (history cap, private draft) is not proof either.
+    final truncated = await store.load();
+    truncated['history'] = [];
+    await db.setSetting(DreamStore.stateKey, jsonEncode(truncated));
+    await seed(id: 'next', at: night.add(const Duration(hours: 49)));
+    late Map<String, Object?> following;
+    expect(await DreamEngine(db, reviewer: (m) async {
+      following = m;
+      return {'changes': []};
+    }).maybeDream(now: night.add(const Duration(days: 3)), manual: true), isTrue);
+    expect(jsonEncode(following), isNot(contains(reason)));
+    expect(DreamContract.records(following['current']).single['understanding'], newer);
+  });
+
   test('regenerating an identical source at a different revision during review refuses the entire write',() async {
     await seed(id:'fresh',at:night.subtract(const Duration(hours:1)));
     final sql=await db.database;

@@ -56,7 +56,8 @@ class PerceptionEngine {
     // capture() may persist awareness and feed Thought/Desire. Even a manual
     // debug capture must respect single-Active-Brain and transfer freeze.
     if (!await db.brainWorkAllowed()) return null;
-    if ((await db.getSetting('perception_enabled')) == '0') return null;
+    final session = await db.currentPerceptionSession();
+    if (session == null) return null;
 
     final now = DateTime.now();
     final rawLast = await db.getSetting('last_perception_capture_at');
@@ -106,6 +107,7 @@ class PerceptionEngine {
     final newAccessibilityCount = newEvents
         .where((row) => (row['source'] as String? ?? '') == 'accessibility')
         .length;
+    if (await db.currentPerceptionSession() != session) return null;
     await _integrateIntoInnerState(
       interpretation: interpretation,
       phoneEvidence: phoneEvidence,
@@ -123,11 +125,12 @@ class PerceptionEngine {
         .join('\n');
     final hasInput =
         usage.isNotEmpty || recentSignals.isNotEmpty || summary.isNotEmpty;
+    Future<bool> markCapture() => db.setSettingsAtomically(
+      {'last_perception_capture_at': now.millisecondsSinceEpoch.toString()},
+      guardKey: AppDatabase.perceptionSessionKey, expectedGuardValue: session,
+    );
     if (!hasInput && !force) {
-      await db.setSetting(
-        'last_perception_capture_at',
-        now.millisecondsSinceEpoch.toString(),
-      );
+      await markCapture();
       return null;
     }
 
@@ -135,15 +138,14 @@ class PerceptionEngine {
     if (!force && previousSummary == summary && lastMillis != null) {
       final last = DateTime.fromMillisecondsSinceEpoch(lastMillis);
       if (now.difference(last) < const Duration(minutes: 15)) {
-        await db.setSetting(
-          'last_perception_capture_at',
-          now.millisecondsSinceEpoch.toString(),
-        );
+        await markCapture();
         return null;
       }
     }
 
+    if (await db.currentPerceptionSession() != session) return null;
     final snapshot = await db.insertPerceptionSnapshot(
+      perceptionSession: session,
       summary: summary.isEmpty ? '近期没有形成稳定的日常观察。' : summary,
       // v0.20 deliberately stops copying foreground package names into the
       // long-lived snapshot layer. Raw usage stays available only locally.
@@ -163,12 +165,11 @@ class PerceptionEngine {
       occurredAt: now,
     );
 
-    await db.setSetting('last_perception_summary', summary);
-    await db.setSetting(
-      'last_perception_capture_at',
-      now.millisecondsSinceEpoch.toString(),
-    );
-    return snapshot;
+    final current = await db.setSettingsAtomically({
+      'last_perception_summary': summary,
+      'last_perception_capture_at': now.millisecondsSinceEpoch.toString(),
+    }, guardKey: AppDatabase.perceptionSessionKey, expectedGuardValue: session);
+    return current ? snapshot : null;
   }
 
   Future<void> _integrateIntoInnerState({

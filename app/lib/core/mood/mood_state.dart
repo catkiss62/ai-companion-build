@@ -91,11 +91,15 @@ class MoodSnapshot {
     required this.valence,
     required this.activation,
     this.causes = const [],
+    this.repairedCauseIds = const {},
+    this.pendingCauses = const [],
     this.resting = false,
     this.weatherAvailable = false,
   });
   final double valence, activation;
   final List<MoodEvent> causes;
+  final Set<String> repairedCauseIds;
+  final List<MoodEvent> pendingCauses;
   final bool resting, weatherAvailable;
   String get label => valence < .43
       ? (activation > .48 ? '有些不快' : '有些低落')
@@ -138,7 +142,7 @@ class MoodPolicy {
       }
     }
     double positive = 0, negative = 0, activation = .35;
-    final active = <MoodEvent>[];
+    final active = <({MoodEvent event, double weight})>[];
     for (final event in events) {
       if (const {'none', 'repair', 'clarified'}.contains(event.kind)) continue;
       var weight = event.weight(now);
@@ -151,7 +155,7 @@ class MoodPolicy {
             : .2 * math.pow(.5, now.difference(repair.at).inMinutes / 10);
       }
       if (weight < .008) continue;
-      active.add(event);
+      active.add((event: event, weight: weight));
       if (event.negative) {
         negative += weight;
         activation += weight * (event.relational ? .45 : -.35);
@@ -167,11 +171,23 @@ class MoodPolicy {
         .toDouble();
     // Existing body state is a background, never another fatigue deduction.
     activation += stress.clamp(0, 1) * .05 - fatigue.clamp(0, 1) * .09;
-    active.sort((a, b) => b.weight(now).compareTo(a.weight(now)));
+    // Explanation and correction must use the same surviving signal as valence.
+    active.sort((a, b) => b.weight.compareTo(a.weight));
     return MoodSnapshot(
       valence: valence,
       activation: activation.clamp(.15, .78).toDouble(),
-      causes: active.take(3).toList(),
+      causes: active.take(3).map((e) => e.event).toList(),
+      repairedCauseIds: {
+        for (final entry in active.take(3))
+          if (resolved.containsKey(entry.event.id)) entry.event.id,
+      },
+      pendingCauses: [
+        for (final entry in active)
+          if (entry.event.negative &&
+              entry.event.source == 'conversation' &&
+              !resolved.containsKey(entry.event.id))
+            entry.event,
+      ],
       resting: fatigue >= .66,
       weatherAvailable: weatherAvailable,
     );

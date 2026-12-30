@@ -768,13 +768,11 @@ class ChatPageState extends State<ChatPage> with WidgetsBindingObserver, RouteAw
           controller.latestDialogueMessage?.id == reply.id &&
           controller.latestDialogueMessage?.sourceRevision == reply.sourceRevision &&
           controller.latestDialogueMessage?.content == reply.content;
-      final users = controller.messages.where((m) => m.isUser);
       final key = '${reply.id}:${reply.sourceRevision}:${reply.content.hashCode}';
       if (discoveredAssistant || key != _caicaiPresentationKey) {
         _caicaiPresentationKey = key;
-        unawaited(_caicaiMotion.present(id: reply.id, user: users.isEmpty ? '' : users.last.content,
-          reply: reply.content, emotion: _currentEmotion.key, revision: reply.sourceRevision,
-          canContinue: current));
+        unawaited(_caicaiMotion.present(db: controller.db, message: reply,
+          emotion: _currentEmotion.key, canContinue: current));
       } else if (controller.ttsState.running && controller.ttsState.ownerId == reply.id) {
         unawaited(_caicaiMotion.resume(id: reply.id, reply: reply.content, revision: reply.sourceRevision,
           canContinue: current));

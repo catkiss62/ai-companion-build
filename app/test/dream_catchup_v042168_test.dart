@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
+import 'package:ai_companion_localfirst/core/self/dream_catchup.dart';
 import 'package:ai_companion_localfirst/core/self/dream_engine.dart';
 import 'package:ai_companion_localfirst/core/self/dream_contract.dart';
 import 'package:ai_companion_localfirst/core/self/dream_store.dart';
@@ -23,10 +24,10 @@ void main() {
     }));
   });
   tearDown(() async => db.closeForTesting());
-  Future<void> seed(int count) async {
+  Future<void> seed(int count, {String? first}) async {
     for (var i = 0; i < count; i++) {
       await db.insertMessage(ChatMessage(id: 'source-$i', role: 'user',
-        content: '这是正常相处的真实发言第$i条，玩笑和游戏讨论不等于角色扮演。',
+        content: i == 0 && first != null ? first : '这是正常相处的真实发言第$i条，玩笑和游戏讨论不等于角色扮演。',
         createdAt: now.subtract(const Duration(days: 2)).add(Duration(seconds: i))));
     }
   }
@@ -41,6 +42,119 @@ void main() {
       'basis': input['phase'] == 'catchup_integrate' ? 'reinterpretation' : 'new_experience',
       'evidence': [{'id': source['id'], 'quote': source['text'], 'role': 'support'}],
     }]};
+  }
+
+  test('only pending baseline retirements outlive the draft history window', () {
+    const baseline = [{'id': 'play.own_pace'}];
+    final catchup = <String, dynamic>{'baseline_insights': baseline};
+    final saved = DreamCatchup.retirements(catchup, {
+      'insights': [],
+      'history': [
+        for (final id in ['play.own_pace', 'play.draft_only'])
+          {'id': id, 'retired_at': 1, 'revision_evidence': [{'id': 'chat:counter'}]},
+      ],
+    });
+    expect(saved.single['id'], 'play.own_pace');
+    catchup['pending_retirements'] = saved;
+    final later = List.generate(24, (n) => {'id': 'play.other', 'revision': n});
+    expect(DreamCatchup.retirements(catchup, {'insights': [], 'history': later}), saved);
+    expect(DreamCatchup.retirements(catchup, {'insights': baseline, 'history': later}), isEmpty);
+  });
+
+  for (final scenario in ['ordinary96', 'only97', 'shared97', 'updated97', 'edited97', 'lostPrior97']) {
+    test('retirement evidence is rechecked at the final decision ($scenario)', () async {
+      const id = 'play.own_pace';
+      const counter = '陪我玩游戏并不是你的责任。';
+      const newer = '我更在意一起讨论各自的想法。';
+      final store = DreamStore(db);
+      await db.insertMessage(ChatMessage(id: 'prior', role: 'user',
+          content: '当时那段路我很喜欢跟你一起慢慢走。', createdAt: now.subtract(const Duration(days: 3))));
+      expect(await DreamEngine(db, reviewer: (m) async => proposal(m))
+          .maybeDream(now: now.subtract(const Duration(days: 1)), manual: true), isTrue);
+      final ordinary = scenario == 'ordinary96';
+      await seed(ordinary ? 96 : 97, first: counter);
+      final seen = <Map<String, Object?>>[];
+      final engine = DreamEngine(db, reviewer: (m) async {
+        seen.add(m);
+        final phase = m['phase'];
+        if (phase == 'ordinary' && !ordinary) {
+          final change = DreamContract.records(proposal(m)['changes']).single;
+          return {'changes': [{...change, 'understanding': newer}]};
+        }
+        if (phase == 'catchup_integrate' && scenario != 'only97') return {'changes': []};
+        return {'changes': [
+          {
+            'action': 'retire', 'id': id, 'reason': '草稿撤回理由请勿直接复制',
+            'basis': phase == 'catchup_integrate' ? 'reinterpretation' : 'new_experience',
+            'evidence': [{'id': 'chat:source-0', 'quote': counter, 'role': 'support'}],
+          },
+          if (scenario == 'shared97')
+            {...DreamContract.records(proposal(m)['changes']).single, 'id': 'play.other'},
+        ]};
+      });
+      Future<bool> step() => engine.maybeDream(now: now, manual: true);
+      expect(await step(), isTrue);
+      if (ordinary) {
+        expect(seen.single['phase'], 'ordinary');
+        expect((await store.load())['catchup'], isNull);
+        expect((await store.load())['insights'], isEmpty);
+        return;
+      }
+      expect(seen, isEmpty);
+      expect(await step(), isTrue);
+      expect(seen.single['phase'], 'catchup_read');
+      final before = await store.load();
+      final draft = before['catchup']['draft'];
+      expect(before['catchup']['ready'], isTrue);
+      expect(DreamContract.records(draft['insights']).map((i) => i['id']), isNot(contains(id)));
+      expect(draft['history'].single['revision_evidence'].single['id'], 'chat:source-0');
+      expect(await store.prompt(), contains('保留自己观察和选择'));
+      if (scenario == 'updated97') {
+        await db.insertMessage(ChatMessage(id: 'later', role: 'user',
+            content: '比起陪我完成目标，其实我更喜欢讨论不同看法。', createdAt: now.subtract(const Duration(minutes: 10))));
+        expect(await step(), isTrue);
+        expect(seen.last['phase'], 'ordinary');
+        expect(await store.prompt(), contains(newer));
+      } else if (scenario == 'edited97') {
+        await (await db.database).update('messages', {'content': '替换后并非原先依据。'},
+            where: 'id = ?', whereArgs: ['source-0']);
+      } else if (scenario == 'lostPrior97') {
+        await (await db.database).delete('messages', where: 'id = ?', whereArgs: ['prior']);
+      }
+      expect(await step(), isTrue);
+      final merged = seen.last;
+      expect(merged['phase'], 'catchup_integrate');
+      final sources = DreamContract.records(merged['sources']);
+      final current = DreamContract.records(merged['current']).single;
+      expect(current['originals_available'], scenario != 'lostPrior97');
+      if (scenario != 'lostPrior97') {
+        expect(sources.map((s) => s['id']), contains(scenario == 'updated97' ? 'chat:later' : 'chat:prior'));
+      }
+      final background = DreamContract.records(merged['background']).single;
+      expect(background['evidence_allowed'], isFalse);
+      expect(jsonEncode(merged), isNot(contains('草稿撤回理由请勿直接复制')));
+      final matching = sources.where((s) => s['id'] == 'chat:source-0');
+      if (scenario == 'edited97') {
+        expect(matching, isEmpty);
+        expect(background['retirements'], isNull);
+      } else {
+        expect(matching.single['text'], counter);
+        expect(matching.single['fresh'], isFalse);
+        final retirement = DreamContract.records(background['retirements']).single;
+        expect(retirement['action'], 'retire');
+        expect(retirement['id'], id);
+        expect(retirement['evidence'].single['id'], 'chat:source-0');
+      }
+      final result = await store.load();
+      expect(result['catchup'], isNull);
+      if (scenario == 'only97') {
+        expect(result['insights'], isEmpty);
+        expect(result['history'].single['revision_evidence'].single['id'], 'chat:source-0');
+      } else {
+        expect(result['insights'].single['id'], id);
+        if (scenario == 'updated97') expect(result['insights'].single['understanding'], newer);
+      }
+    });
   }
 
   test('1974 old rows are covered once in the same day; candidates stay private until integration', () async {

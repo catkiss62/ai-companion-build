@@ -1,4 +1,3 @@
-import '../memory/experience_source_policy.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import '../ai/background_cost_policy.dart';
@@ -136,9 +135,11 @@ class DreamEngine {
       final draftUnchanged = catchup != null &&
           jsonEncode((catchup['draft'] as Map)['insights']) == jsonEncode(catchup['baseline_insights']);
       final weeklyReview = phase == 'ordinary' && catchup == null && weekly;
+      final liveIds = usable.map((i) => i['id']).toSet();
+      final stale = DreamContract.records(working['insights'])
+          .where((i) => !liveIds.contains(i['id']) && !DreamStore.scopedEvidence(i)).toList();
       final staleInsights = phase == 'ordinary'
-          ? DreamContract.records(working['insights']).where((i) =>
-              !usable.any((u) => u['id'] == i['id'])).map((i) => i['id']).toSet() : const <Object?>{};
+          ? stale.map((i) => i['id']).toSet() : const <Object?>{};
       final repairFingerprint = sha256.convert(utf8.encode(jsonEncode([
         staleInsights.toList()..sort((a,b) => a.toString().compareTo(b.toString())),
         for (final s in material.sources) [s.id,s.fingerprint],
@@ -165,17 +166,50 @@ class DreamEngine {
       Map<String, dynamic>? payload = {'changes': <Object?>[]};
       Map<String, Object?>? requestAttempt;
       Map<String,List<String>>? excerptsSent;
+      final historySources = <String, DreamSource>{};
       if (needsReview) {
         final rules = (await db.listRuleLayers()).where((r) => r.key == '04_memory_rules');
-        bool scopedEvidence(Map<String, dynamic> insight) {
-          if (insight['game_source'] != null) return true;
-          for (final key in ['evidence','revision_evidence']) {
-            for (final ref in DreamContract.records(insight[key])) {
-              final id = DreamContract.string(ref['id']);
-              if (id.startsWith('chat:') && ExperienceSourcePolicy.scoped(id.substring(5))) return true;
+        final current = {for (final i in usable) i['id']: {...i}};
+        final history = DreamContract.records(working['history']);
+        final recent = history.where((i) => !DreamStore.scopedEvidence(i)).take(8).toSet();
+        // An upsert stores its reason twice. Keep it only if both sides of
+        // that exact revision are verifiable, even after history rolls over
+        // or a private catch-up starts without the original history.
+        final linked = {
+          for (final row in history)
+            if (row['superseded_at'] != null && row['revision_reason'] != null &&
+                DreamContract.number(row['revision']) + 1 == current[row['id']]?['revision'] &&
+                current[row['id']]?['reason'] == row['revision_reason']) row,
+        };
+        final toCheck = {...recent, ...linked};
+        final linkedReasons = <Object?>{};
+        Iterable<String> historyIds(Map<String, dynamic> row) sync* {
+          for (final key in ['evidence', 'revision_evidence']) {
+            for (final ref in DreamContract.records(row[key])) {
+              yield DreamContract.string(ref['id']);
             }
           }
-          return false;
+        }
+        final originals = await DreamStore.originals(await db.database, toCheck.expand(historyIds));
+        final revisions = <Map<String, dynamic>>[];
+        for (final row in toCheck) {
+          if (DreamStore.scopedEvidence(row) ||
+              !DreamStore.evidenceAvailable(row['evidence'], originals) ||
+              !DreamStore.evidenceAvailable(row['revision_evidence'], originals) ||
+              historyIds(row).any((id) => originals[id]!.valley)) continue;
+          if (linked.contains(row)) linkedReasons.add(row['id']);
+          for (final id in historyIds(row)) {
+            historySources[id] = originals[id]!;
+          }
+          if (!recent.contains(row)) continue;
+          revisions.add({
+            for (final k in ['id','revision','stance','understanding','choice','revision_reason']) k:row[k],
+          });
+        }
+        for (final active in current.values) {
+          if (DreamContract.number(active['revision']) > 1 && !linkedReasons.contains(active['id'])) {
+            active.remove('reason');
+          }
         }
         // An old paraphrase can reveal just as much as the original quote.
         if(material.backgroundGuard!=null && !await material.backgroundGuard!(await db.database)){
@@ -186,18 +220,20 @@ class DreamEngine {
           if (staleInsights.isNotEmpty) 'recheck_existing': staleInsights.toList(),
           'day': day, 'phase': phase, 'weekly': weeklyReview,
           'sources': material.sources.map((s) => s.toJson()).toList(),
-          'current': DreamContract.records(working['insights']).where((i) =>
-              !scopedEvidence(i) || usable.any((u) => u['id'] == i['id'])).map((i) => {
-            ...i, 'originals_available': usable.any((u) => u['id'] == i['id']),
-            for (final u in usable)
-              if (u['id'] == i['id'] && u['game_source'] != null)
-                'game_source': u['game_source'],
-            'evidence': DreamContract.records(i['evidence']).where((ref) => material.sources.any(
-                (s) => s.id == ref['id'] && s.fingerprint == ref['fingerprint'])).toList(),
-          }).toList(),
-          'recent_revisions': DreamContract.records(working['history']).where((i) => !scopedEvidence(i)).take(8).map((i) => {
-            for (final k in ['id','revision','stance','understanding','choice','revision_reason']) k:i[k],
-          }).toList(),
+          'current': [
+            for (final i in current.values) {
+              ...i, 'originals_available': true,
+              'evidence': DreamContract.records(i['evidence']).where((ref) => material.sources.any(
+                  (s) => s.id == ref['id'] && s.fingerprint == ref['fingerprint'])).toList(),
+            },
+            // Keep the abstract meaning for a possible independent repair,
+            // never an old reason, quote or arbitrary historical field.
+            for (final i in stale) {
+              for (final k in ['id','revision','domain','stance','understanding','choice','uncertainty']) k:i[k],
+              'originals_available': false, 'evidence': <Object?>[],
+            },
+          ],
+          'recent_revisions': revisions,
           'background': material.background,
           'memory_policy_context': rules.isEmpty ? '' : DreamStore.clip(rules.first.content, 3000),
           'bootstrap_recent_sample': material.bootstrap,
@@ -216,6 +252,9 @@ class DreamEngine {
               ...DreamContract.records(input['current']),
               if (phase == 'catchup_integrate')
                 ...DreamContract.records((catchup!['draft'] as Map)['insights']),
+              if (phase == 'catchup_integrate')
+                for (final group in material.background)
+                  ...DreamContract.records(group['retirements']),
             ],
           );
           inputText = jsonEncode(input);
@@ -304,7 +343,9 @@ class DreamEngine {
       }
       late Map<String, dynamic> next;
       if (phase == 'catchup_read') {
-        next = {...state, 'catchup': {...catchup!, 'cursor': material.cursor, 'draft': proposed,
+        final pending = DreamCatchup.retirements(catchup!, proposed);
+        next = {...state, 'catchup': {...catchup, 'cursor': material.cursor, 'draft': proposed,
+          'pending_retirements': pending,
           'batches': DreamContract.number(catchup['batches']) + 1, 'ready': !material.hasBacklog}};
       } else {
         next = proposed;
@@ -333,7 +374,7 @@ class DreamEngine {
           DreamContract.records(next['history']).where((i) => i['retired_at'] == instant.millisecondsSinceEpoch).length;
       final committed = await store.commit(next: next, expectedRaw: raw, stamp: material.stamp,
           backgroundGuard:material.backgroundGuard,
-          sources: material.sources, fence: fence, now: instant, manual: manual,
+          sources: [...material.sources, ...historySources.values], fence: fence, now: instant, manual: manual,
           completed: phase != 'catchup_read', diagnostic: {...diagnostic,
             'status': phase == 'catchup_read' ? 'catchup_read' : needsReview ? 'completed' : 'quiet', 'changed_count': changed});
       if (!committed) await preempted('evidence_changed_before_commit');

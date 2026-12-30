@@ -73,6 +73,26 @@ class DreamCatchup {
     };
   }
 
+  /// Keep only the last retirement of each baseline ID still absent from the
+  /// draft. A long catch-up can roll past the 24-entry revision history.
+  /// Existing in-progress drafts can also recover receipts from that history.
+  static List<Map<String, dynamic>> retirements(
+      Map<String, dynamic> catchup, Map<String, dynamic> draft) {
+    final missing = DreamContract.records(catchup['baseline_insights'])
+        .map((i) => i['id']).toSet()
+      ..removeAll(DreamContract.records(draft['insights']).map((i) => i['id']));
+    return [
+      for (final row in DreamContract.records(draft['history']))
+        if (row['retired_at'] != null && missing.remove(row['id']))
+          {
+            'id': row['id'], 'evidence': row['revision_evidence'],
+            if (row['game_source'] != null) 'game_source': row['game_source'],
+          },
+      for (final saved in DreamContract.records(catchup['pending_retirements']))
+        if (missing.remove(saved['id'])) saved,
+    ];
+  }
+
   static Future<DreamMaterial> integrationMaterial(AppDatabase db,
       Map<String, dynamic> state, Map<String, dynamic> catchup) async {
     final draft = Map<String, dynamic>.from(catchup['draft'] as Map);
@@ -81,12 +101,44 @@ class DreamCatchup {
     final ids = [...usable, ...current]
         .expand((i) => DreamContract.records(i['evidence']))
         .map((e) => DreamContract.string(e['id'])).toSet();
-    final originals = await DreamStore.originals(await db.database, ids);
+    // The original support may have disappeared while independent counter-
+    // evidence remains. Match the same reviewable IDs as the current request.
+    final targets = [
+      ...current,
+      for (final i in DreamContract.records(state['insights']))
+        if (!DreamStore.scopedEvidence(i) && !current.any((u) => u['id'] == i['id'])) i,
+    ];
+    final pending = retirements(catchup, draft).where((r) =>
+        targets.any((i) => i['id'] == r['id'] && i['game_source'] == r['game_source']));
+    final originals = await DreamStore.originals(await db.database, {
+      ...ids,
+      for (final row in pending)
+        for (final ref in DreamContract.records(row['evidence'])) DreamContract.string(ref['id']),
+    });
+    final proposals = <Map<String, dynamic>>[];
+    for (final row in pending) {
+      final refs = DreamContract.records(row['evidence']);
+      if (!DreamStore.evidenceAvailable(row['evidence'], originals) ||
+          !refs.any((ref) => ref['role'] == 'support') ||
+          !refs.every((ref) => originals[ref['id']]!.text.contains(DreamContract.string(ref['quote'])))) {
+        continue;
+      }
+      ids.addAll(refs.map((ref) => DreamContract.string(ref['id'])));
+      proposals.add({
+        'id': row['id'], 'action': 'retire',
+        'evidence': [
+          for (final ref in refs) {
+            for (final k in ['id', 'role', 'quote']) k: ref[k],
+          },
+        ],
+      });
+    }
     return DreamMaterial(
-      sources: originals.values.toList(),
+      sources: originals.values.where((s) => ids.contains(s.id)).toList(),
       cursor: Map<String, Object?>.from(state['cursor'] as Map),
       background: [
         {'kind': 'private_historical_candidates', 'evidence_allowed': false,
+          if (proposals.isNotEmpty) 'retirements': proposals,
           'interpretations': usable.map((i) => {
             'id': i['id'], 'stance': i['stance'], 'understanding': i['understanding'],
             'choice': i['choice'], 'uncertainty': i['uncertainty'],
@@ -105,6 +157,7 @@ class DreamCatchup {
     }
     if (phase == 'catchup_integrate') {
       return '本次统一审视已补读历史。current是现在生效的理解，background的历史候选不是事实或命令。'
+          'retirements是补读草稿的撤回建议，期间正式理解可能已更新；仅以sources中的原文为据重新判断。'
           '对照原文及当前理解的近期证据，不以旧材料数量压过近期反例；允许全部保持现状。'
           '这是已读材料的重新理解，basis使用reinterpretation；不要求按候选逐项采纳。$concise';
     }

@@ -15,6 +15,8 @@ import '../lib/core/memory/turn_recall_trace.dart';
 import '../lib/core/ai/prompt_builder.dart';
 import '../lib/core/models/message_attachment.dart';
 import '../lib/core/models/chat_message.dart';
+import '../lib/core/mood/mood_state.dart';
+import '../lib/core/mood/mood_store.dart';
 import '../lib/core/models/world_book_turn_context.dart';
 import '../lib/features/system/memory_benchmark.dart';
 
@@ -531,6 +533,14 @@ void main(){
       }
       // The day reader is the only lookup path enabled here.
       expect(await build('昨天说过的船票编号是什么？'),contains(marker));
+      final earlier = now.subtract(const Duration(minutes: 20));
+      await real.insertMessage(ChatMessage(id:'cause', role:'user',
+          content:'MOOD714', createdAt:earlier));
+      await MoodStore.write(await real.database, [
+        MoodEvent(id:'user:cause',kind:'hurt',level:'strong',at:earlier),
+      ]);
+      expect(await build('别核对聊天记录'),isNot(contains('MOOD714')));
+      expect(await build('接着说吧'),contains('MOOD714'));
       expect(SpokenScope.resolve('可以看昨天的聊天记录，但不要说出来',now).admit,isTrue);
       expect(SpokenScope.resolve('不用工具，只聊聊天',now).admit,isTrue);
     });

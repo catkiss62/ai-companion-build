@@ -12,6 +12,7 @@ import '../moe/domain/moe_models.dart';
 import '../moe/domain/moe_observation.dart';
 import '../moe/infrastructure/sqlite_moe_repository.dart';
 import 'moe_input_adapter.dart';
+import 'moe_reply_ownership.dart';
 
 export '../moe/domain/moe_observation.dart';
 
@@ -89,9 +90,14 @@ class MoeShadowCoordinator {
           personalityTrial: await db.activePersonalityTrial(now: message.createdAt),
           specialStyleTrial: await db.activeSpecialStyleTrial(now: message.createdAt));
       }
+      MoeStateSnapshot advance(MoeStateSnapshot previous) => _policy.advance(
+        previous: previous, input: input!, now: message.createdAt);
       return _repository.commitObservation(event: input?.event,
         isCurrent: () => current, validate: validate,
-        advance: (previous) => _policy.advance(previous: previous, input: input!, now: message.createdAt),
+        advance: advance,
+        beforeSave: (txn, previous, next) => MoeReplyOwnership.capture(
+          txn, message.id, source.qualified!.stamp.revision,
+          previous: previous, next: next, advance: advance),
         writeAccepted: (txn, state) async {
           if (state != null) {
             final plan = _policy.expressionPlan(state);

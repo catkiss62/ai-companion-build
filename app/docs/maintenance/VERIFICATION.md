@@ -2,6 +2,16 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## R29.7.14 关闭、重置与旧信息失效
+
+~~~sh
+flutter test --timeout 150s test/r23_awareness_test.dart test/proactive_source_fence_g3_test.dart test/island_share_quality_v595_test.dart test/fishbowl_sharing_v588_test.dart
+flutter test --timeout 150s test/dream_source_continuity_test.dart test/dream_catchup_v042168_test.dart test/r13_dream_test.dart
+flutter test --timeout 150s test/r29714_motion_scope_test.dart test/original_recall_test.dart test/persistent_mood_v04267_test.dart test/moe_observation_source_v042104_test.dart test/reply_revision_ownership_test.dart test/g3_moe_sequence_restore_v042104_test.dart
+~~~
+
+[主动](AUTONOMY.md)对照开关、跨午夜、沉浸、用户插话和两套额度。[梦境](DREAM.md)区分旧理由、修订理由、补证和撤回建议。[聊天](CHAT.md)核对两套立绘与正文实际输入、重答前后时序、回档及用户明确拒读。用模拟时钟、独立数据库、假 HTTP 与原生通道，不向真实账户投递。真机另验前后台切换、动作播放和状态恢复。
+
 ## R29.7.13 读取范围和工具选择
 
 ~~~sh

@@ -8,6 +8,7 @@ import '../../widgets/caicai_live2d_stage.dart';
 import 'caicai_motion_planner.dart';
 import 'speech_performance_plan.dart';
 import 'generation_cancellation.dart';
+import 'jev_decision_gateway.dart';
 
 /// Immediate and real-audio performances share one stage owner.
 /// Audio never waits for cosmetic planning; playback never purchases a call.
@@ -107,7 +108,8 @@ class CaicaiChatMotion {
     }
   }
 
-  Future<void> present({required String id, required String user, required String reply,
+  Future<void> present({required String id, String user = '', required String reply,
+      Future<String?> Function()? resolveUser,
       required String emotion, int revision = 0, bool Function()? canContinue}) async {
     if (CaicaiLive2DService.activeProfile != 'caicai' || canContinue?.call() == false) return;
     final identity = '$id:$revision:${SpokenTextIndex.fingerprint(reply)}';
@@ -124,7 +126,7 @@ class CaicaiChatMotion {
     _speechLease = null; _observedLease = null; _lastCueKey = null; _lastHead = -1;
     _baseEmotion = CaicaiLive2DService.nativeEmotionId(emotion);
     _spokenEmotion = _baseEmotion;
-    final token = GenerationCancellationToken();
+    final token = JevRequestToken();
     _token = token;
     try {
       final claimed = await _command('claimMotion', null);
@@ -158,7 +160,14 @@ class CaicaiChatMotion {
       if (!_current(token, owner)) return;
       if (raw is! String) { _timer?.cancel(); _timer = null; return; }
       _parameters = (jsonDecode(raw) as Map).cast<String, dynamic>();
-      final plan = await planner.plan(user: user, reply: reply, emotion: emotion,
+      final input = resolveUser == null ? user : await resolveUser();
+      if (!_current(token, owner)) return;
+      if (input == null) { _timer?.cancel(); _timer = null; return; }
+      if (resolveUser != null) {
+        token.beforeSend = () async => await _setting('caicai_jev_motion') != '0' &&
+            await resolveUser() == input && _current(token, owner);
+      }
+      final plan = await planner.plan(user: input, reply: reply, emotion: emotion,
         parameters: _parameters, spokenText: spoken, cancellationToken: token);
       if (!_current(token, owner)) return;
       _planReady = true;
@@ -179,6 +188,8 @@ class CaicaiChatMotion {
       return;
     } catch (_) {
       if (identical(_token, token)) { _timer?.cancel(); _timer = null; }
+    } finally {
+      token.beforeSend = null;
     }
   }
 

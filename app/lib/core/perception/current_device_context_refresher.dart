@@ -45,7 +45,8 @@ class CurrentDeviceContextRefresher {
     DateTime? now,
   }) async {
     if (!await db.brainWorkAllowed()) return null;
-    if ((await db.getSetting('perception_enabled')) == '0') return null;
+    final session = await db.currentPerceptionSession();
+    if (session == null) return null;
 
     try {
       final deviceState = await android.getPerceptionState();
@@ -142,8 +143,9 @@ class CurrentDeviceContextRefresher {
       // Do not let the old device persist even short-lived Awareness after it
       // has lost Active Brain ownership.
       if (!await db.brainWorkAllowed() ||
-          await db.getSetting('perception_enabled') == '0') return null;
+          await db.currentPerceptionSession() != session) return null;
       await db.syncAwarenessObservations(
+        perceptionSession: session,
         drafts: interpretation.observations,
         managedKeys: interpretation.managedKeys,
         now: instant,
@@ -205,7 +207,7 @@ class CurrentDeviceContextRefresher {
       await db.setSetting('current_context_last_error', '');
 
       // Tool reads use the capture directly, bypassing the Awareness query.
-      if (await db.getSetting('perception_enabled') == '0') return null;
+      if (await db.currentPerceptionSession() != session) return null;
       return CurrentDeviceContextCapture(
         at: instant,
         deviceState: deviceState,

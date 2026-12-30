@@ -77,7 +77,7 @@ void main() {
         onCreate: (db, _) => IslandStore.create(db),
       ),
     );
-    now = DateTime.now();
+    now = DateTime.now().copyWith(hour: 12);
     final store = IslandStore(open: () async => local);
     await store.save('fish1', {'id': 'fish1'}, now);
     await store.setEnabled('fish1', true);

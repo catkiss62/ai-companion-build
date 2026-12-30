@@ -533,6 +533,120 @@ void main() {
         expect(await MoodService(db).hasFreshWeather(at), isFalse);
       },
     );
+    test('repair ranks by the actual residue and labels it when still prominent', () async {
+      final sql = await db.database;
+      final mood = MoodService(db);
+      await db.insertMessage(ChatMessage(id: 'u', role: 'user',
+          content: 'earlier injury evidence', createdAt: at));
+      final pair = [
+        event('hurt', level: 'strong'),
+        event('repair', id: 'user:r', target: 'user:u'),
+      ];
+      await MoodStore.write(sql, pair);
+      final remaining = await mood.snapshot(now: at);
+      expect(remaining.valence, lessThan(.55));
+      expect(remaining.pendingCauses, isEmpty);
+      expect(await mood.prompt(now: at), contains('此事已有修复'));
+      await MoodStore.write(sql, [
+        ...pair,
+        event('discovery', id: 'user:d'),
+        event('progress', id: 'user:p'),
+        event('connection', id: 'user:c', level: 'mild'),
+      ]);
+      expect((await mood.snapshot(now: at)).causes.map((e) => e.id),
+          unorderedEquals(['user:d', 'user:p', 'user:c']));
+      expect(await mood.prompt(now: at), isNot(contains('earlier injury evidence')));
+    });
+
+    test('a live misreading remains correctable through the same weight cutoff', () async {
+      final mood = MoodService(db);
+      await MoodStore.write(await db.database, [event('hurt', level: 'strong')]);
+      for (final minutes in [239, 240, 478, 479]) {
+        final now = at.add(Duration(minutes: minutes));
+        final active = minutes != 479;
+        expect((await mood.snapshot(now: now)).causes.isNotEmpty, active);
+        expect((await mood.pendingCause(now)) != null, active);
+      }
+    });
+
+    for (final scenario in ['jev', 'fallback', 'missing', 'ambiguous', 'reset', 'no_history']) {
+      test('target only the indicated incident in the existing route: $scenario', () async {
+        final sql = await db.database;
+        final a = event('hurt', id: 'user:a', level: 'strong', minutes: -240);
+        final b = event('boundary', id: 'user:b', minutes: -1);
+        final user = ChatMessage(id: 'explain', role: 'user',
+            content: scenario == 'no_history' ? '别核对聊天记录' : 'I meant the earlier event, A.', createdAt: at);
+        await db.insertMessage(ChatMessage(id: 'a', role: 'user',
+            content: 'older-evidence-A', createdAt: a.at));
+        await db.insertMessage(ChatMessage(id: 'b', role: 'user',
+            content: 'recent-evidence-B', createdAt: b.at));
+        await db.insertMessage(user);
+        await MoodStore.write(sql, [b, a]);
+        if (scenario == 'reset') {
+          await db.setSetting('conversation_context_reset_at',
+              at.subtract(const Duration(seconds: 15)).millisecondsSinceEpoch.toString());
+        }
+        var jevCalls = 0, fallbackCalls = 0;
+        final picks = {
+          'mode': 'daily', 'interaction': 'ordinary', 'initiative': 'closed',
+          'flustered': 'no', 'game_attitude': 'none',
+          'mood_event': 'clarified', 'mood_impact': 'clear',
+          if (scenario != 'missing') 'mood_target': 'incident_2',
+        };
+        var payload = '';
+        final router = NsfwContextRouter(
+          db: db,
+          jevGateway: JevDecisionGateway(
+            enabledReader: () async => scenario != 'fallback',
+            keyReader: () async => 'test',
+            clientFactory: () => MockClient((request) async {
+              jevCalls++;
+              payload = utf8.decode(request.bodyBytes);
+              return http.Response(jsonEncode({'answers': picks.map(
+                (k, v) => MapEntry(k, {
+                  'type': 'choice', 'choice': v, 'confidence': 1.0,
+                  'probabilities': scenario == 'ambiguous' && k == 'mood_target'
+                      ? {'incident_1': .49, 'incident_2': .51} : {v: 1.0},
+                }),
+              )}), 200);
+            }),
+          ),
+          client: DeepSeekClient(streamClientFactory: () => MockClient((request) async {
+            fallbackCalls++;
+            payload = utf8.decode(request.bodyBytes);
+            final content = jsonEncode({...picks, 'mood_certainty': 'clear'});
+            final data = jsonEncode({'choices': [{'delta': {'content': content}}]});
+            return http.Response('data: $data\n\ndata: [DONE]\n\n', 200,
+                headers: {'content-type': 'text/event-stream'});
+          })),
+        );
+        await router.decide(apiKey: 'test', endpoint: 'https://invalid.example',
+          turnId: user.id, latestUserText: user.content, recent: [user]);
+        expect(jevCalls, scenario == 'fallback' ? 0 : 1);
+        expect(fallbackCalls, scenario == 'fallback' ? 1 : 0);
+        final staged = await MoodStore.pending(sql, user.id);
+        if (scenario == 'reset' || scenario == 'no_history') {
+          expect(payload, isNot(contains('older-evidence-A')));
+          expect(payload, isNot(contains('recent-evidence-B')));
+          expect(staged, isNull);
+          return;
+        }
+        expect(payload, contains('older-evidence-A'));
+        expect(payload, contains('recent-evidence-B'));
+        expect(payload, contains('mood_target'));
+        if (scenario == 'missing' || scenario == 'ambiguous') {
+          expect(staged, isNull);
+          return;
+        }
+        expect(staged?.targetId, a.id);
+        await MoodStore.commitTurn(sql, userId: user.id, replyId: 'answer',
+            now: at, roleplay: false);
+        final state = await MoodService(db).snapshot(now: at);
+        expect(state.causes.single.id, b.id);
+        expect(state.pendingCauses.single.id, b.id);
+      });
+    }
+
     test(
       'only unresolved recent cause is offered for repair; diagnostic omits prose',
       () async {

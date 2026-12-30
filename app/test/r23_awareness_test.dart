@@ -82,6 +82,44 @@ void main() {
     expect(await refresher.refresh(reason: 'prompt_user_turn'), isNull);
   });
 
+  test('R29.7.14 busy cache is usable only during its enabled period', () async {
+    final old = await db.currentPerceptionSession();
+    expect(old, isNotNull);
+    final capture = DateTime.now().subtract(const Duration(minutes: 5));
+    await db.insertPerceptionSnapshot(summary: '历史快照', busyScore: .80, occurredAt: capture);
+    expect(await db.latestPerceptionBusyScore(), .80);
+    expect(await db.latestPerceptionBusyScore(maxAge: const Duration(minutes: 4)), isNull);
+    final fence = (await db.captureBrainWorkFence(
+        settingKeys: const [AppDatabase.perceptionSessionKey]))!;
+    await db.setSetting('last_perception_summary', '历史快照');
+    await db.setSetting('perception_enabled', '0');
+    expect(await db.latestPerceptionBusyScore(), isNull);
+    expect(await db.currentPerceptionSession(), isNull);
+    await db.setSettingsAtomically({'perception_enabled': '1'});
+    expect(await db.brainWorkFenceCurrent(fence), isFalse);
+    expect(await db.latestPerceptionBusyScore(), isNull);
+    await db.insertPerceptionSnapshot(summary: '晚到', busyScore: .95, perceptionSession: old);
+    expect(await db.latestPerceptionBusyScore(), isNull);
+    await db.insertPerceptionSnapshot(summary: '新快照', busyScore: .45);
+    await db.setSetting('perception_enabled', '1');
+    expect(await db.latestPerceptionBusyScore(), .45);
+    expect(await db.getSetting('last_perception_summary'), isNull);
+    await db.insertPerceptionSnapshot(summary: '更晚的旧结果', busyScore: .99, perceptionSession: old);
+    expect(await db.latestPerceptionBusyScore(), .45);
+    expect(await db.recentPerceptionSnapshots(), hasLength(4));
+  });
+
+  test('R29.7.14 off/on during a sample does not revive Android context', () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getPerceptionState') return state;
+      await db.setSetting('perception_enabled', '0');
+      await db.setSetting('perception_enabled', '1');
+      return [sample(DateTime.now())];
+    });
+    expect(await refresher.refresh(reason: 'prompt_user_turn'), isNull);
+    expect(await db.activeAwarenessObservations(), isEmpty);
+  });
+
   test('disabling while Android is sampling drops the outstanding capture', () async {
     messenger.setMockMethodCallHandler(channel, (call) async {
       if (call.method == 'getPerceptionState') return state;

@@ -2,6 +2,14 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.14 环境感知与送达
+
+[感知采样](../../lib/core/perception/perception_engine.dart)和[当前观察](../../lib/core/perception/current_device_context_refresher.dart)共用同一段开启期。[设置写入](../../lib/core/database/app_database.dart)在真正切换时换期，结束旧 Android 观察的时效，清掉上期摘要去重值。保留采样间隔、历史快照与独立来源。开关关闭或没有本期有效采样时，心跳用原中性值，不向正文断言用户空闲。开启但未到再采样时间时，15 分钟内的本期快照仍可用。请求和提交沿用同一开启期，关后立刻重开也会使旧任务失效。
+
+[岛上经历](../FISHBOWL_TOWN_PLAN.md)的忙碌与疲劳用于提名。送入 App 时复核跨日、每日起床时间、沉浸页和新用户消息，不使用普通主动额度。[兴趣诊断](../../lib/core/database/app_database.dart)的 `topicSelectionEnabled` 仅对应常规兴趣消费。`recentWebInterestAllowedBySetting` 单列近期路线受公开网页总开关允许与否，不表示已选中、搜索或分享，也不更改兴趣证据。
+
+回归用[感知](../../test/r23_awareness_test.dart)、[主动请求](../../test/proactive_source_fence_g3_test.dart)、[岛侧送达](../../test/island_share_quality_v595_test.dart)。
+
 ## 入口与职责
 
 | 入口 | 用途 |

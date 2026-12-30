@@ -40,7 +40,7 @@ class SqliteMoeRepository implements MoeRepository {
     }
   }
 
-  Future<MoeStateSnapshot> _loadStateFrom(
+  static Future<MoeStateSnapshot> _loadStateFrom(
     DatabaseExecutor executor,
     DateTime now,
   ) async {
@@ -116,10 +116,11 @@ class SqliteMoeRepository implements MoeRepository {
     await db.transaction((txn) => _saveStateTo(txn, state));
   }
 
-  Future<void> _saveStateTo(
+  static Future<void> _saveStateTo(
     DatabaseExecutor executor,
-    MoeStateSnapshot state,
-  ) async {
+    MoeStateSnapshot state, {
+    bool writeConfig = true,
+  }) async {
     for (final axis in MoeAxis.values) {
       await executor.insert(
         'moe_axis_state',
@@ -149,6 +150,7 @@ class SqliteMoeRepository implements MoeRepository {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     }
+    if (!writeConfig) return;
     await executor.insert(
       'moe_config',
       {
@@ -161,6 +163,26 @@ class SqliteMoeRepository implements MoeRepository {
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  /// An empty store must stay empty on undo: the first real event supplies
+  /// the clock of the initial baseline. Display preferences are independent.
+  static Future<MoeStateSnapshot?> storedDynamics(DatabaseExecutor txn) async {
+    if ((await txn.query('moe_axis_state', columns: ['axis_key'], limit: 1)).isEmpty) {
+      return null;
+    }
+    return _loadStateFrom(txn, DateTime.now());
+  }
+
+  static Future<void> restoreDynamics(
+    DatabaseExecutor txn, MoeStateSnapshot? state,
+  ) async {
+    if (state == null) {
+      await txn.delete('moe_axis_state');
+      await txn.delete('moe_recipe_state');
+    } else {
+      await _saveStateTo(txn, state, writeConfig: false);
+    }
   }
 
   Map<String, Object?> _eventRow(MoeObservedEvent event) => {
@@ -211,6 +233,8 @@ class SqliteMoeRepository implements MoeRepository {
   /// decision together. Callbacks only use this executor, never nested DB work.
   Future<MoeObservationResult> commitObservation({
     MoeObservedEvent? event,
+    Future<void> Function(DatabaseExecutor txn, MoeStateSnapshot previous,
+        MoeStateSnapshot next)? beforeSave,
     required MoeStateSnapshot Function(MoeStateSnapshot previous) advance,
     required Future<bool> Function(DatabaseExecutor txn) validate,
     required Future<void> Function(DatabaseExecutor txn, MoeStateSnapshot? state) writeAccepted,
@@ -228,7 +252,9 @@ class SqliteMoeRepository implements MoeRepository {
           state = await _loadStateFrom(txn, event.occurredAt);
           if (existing.isEmpty) {
             await txn.insert('moe_events', _eventRow(event));
-            state = advance(state);
+            final next = advance(state);
+            await beforeSave?.call(txn, state, next);
+            state = next;
             await _saveStateTo(txn, state);
             status = MoeObservationStatus.accepted;
           } else {

@@ -5,6 +5,8 @@ import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/brain_work_fence.dart';
 import 'package:ai_companion_localfirst/core/database/conversation_source_store.dart';
 import 'package:ai_companion_localfirst/core/integration/moe_shadow_coordinator.dart';
+import 'package:ai_companion_localfirst/core/integration/moe_reply_ownership.dart';
+import 'package:ai_companion_localfirst/core/moe/domain/moe_models.dart';
 import 'package:ai_companion_localfirst/core/integration/moe_input_adapter.dart';
 import 'package:ai_companion_localfirst/core/moe/application/moe_dynamics_policy.dart';
 import 'package:ai_companion_localfirst/core/moe/infrastructure/sqlite_moe_repository.dart';
@@ -23,7 +25,7 @@ void main() {
   tearDown(() async { await db.closeForTesting(); });
   final at = DateTime(2026, 10, 13, 10);
 
-  Future<_Committed> commit(String id, {DateTime? time, String rpSide = ''}) async {
+  Future<_Committed> commit(String id, {DateTime? time, String rpSide = '', String emotion = 'playful'}) async {
     final date = time ?? at;
     final rp = const WorldBookTurnContext(roleplaySessionId: 'fiction').encode();
     final pending = await db.createGenerationTurn(user: ChatMessage(id: 'u-$id', role: 'user',
@@ -32,7 +34,7 @@ void main() {
     final job = (await db.claimGenerationJob(pending.id))!;
     final attempt = (await db.captureGenerationAttemptFence(job))!;
     final assistant = ChatMessage(id: 'a-$id', role: 'assistant', content: '回应 $id',
-      createdAt: date.add(const Duration(milliseconds: 1)), emotionKey: 'playful',
+      createdAt: date.add(const Duration(milliseconds: 1)), emotionKey: emotion,
       worldBookContextJson: rpSide == 'assistant' ? rp : '');
     ConversationSourceStamp? source;
     expect(await db.completeGenerationJobIfCurrent(jobId: job.id, runToken: job.runToken,
@@ -53,6 +55,128 @@ void main() {
       // Cleanup remains bounded without replacing the primary assertion.
       if (!bodyFailed) rethrow;
     }
+  }
+
+  Future<_Committed> regenerate(_Committed old, String emotion) async {
+    final pending = (await db.restartLatestCompletedReply(old.assistant.id,
+        expectedRevision: old.source.revision))!;
+    final job = (await db.claimGenerationJob(pending.id))!;
+    final attempt = (await db.captureGenerationAttemptFence(job))!;
+    final assistant = ChatMessage(id: old.assistant.id, role: 'assistant',
+        content: 'new $emotion', emotionKey: emotion,
+        createdAt: old.assistant.createdAt.add(const Duration(seconds: 2)));
+    ConversationSourceStamp? source;
+    expect(await db.completeGenerationJobIfCurrent(jobId: job.id, runToken: job.runToken,
+        generationAttempt: attempt, assistant: assistant,
+        onCommittedSource: (value) => source = value), isTrue);
+    expect(source!.revision, greaterThan(old.source.revision));
+    return (assistant: assistant, fence: attempt.brainFence, source: source!);
+  }
+
+  Future<MoeStateSnapshot> reference(_Committed value, [MoeStateSnapshot? previous]) async {
+    final now = value.assistant.createdAt;
+    final input = const MoeInputAdapter().fromCompletedTurn(
+      assistant: value.assistant,
+      desire: await db.loadDesire(),
+      relationshipDay: (await db.relationshipAge(now: now)).dayNumber,
+      personalityTrial: await db.activePersonalityTrial(now: now),
+      specialStyleTrial: await db.activeSpecialStyleTrial(now: now),
+    );
+    return const MoeDynamicsPolicy().advance(now: now, input: input,
+        previous: previous ?? MoeStateSnapshot.initial(now: now,
+          expressionMode: await SqliteMoeRepository(() => db.database).loadExpressionMode()));
+  }
+
+  Future<void> checkState(MoeStateSnapshot expected) async {
+    final saved = await SqliteMoeRepository.storedDynamics(await db.database);
+    expect(saved?.toJson(), expected.toJson());
+  }
+
+  for (final legacy in [false, true]) {
+    test('committed anger before reroll, import, duplicate and second reroll; legacy first=$legacy', () async {
+      final old = await commit('reroll', emotion: 'angry');
+      expect((await observe(old)).status, MoeObservationStatus.accepted);
+      final sql = await db.database;
+      expect(await db.getSetting(MoeReplyOwnership.setting), isNotNull);
+      if (legacy) {
+        await sql.delete('settings', where: 'key = ?', whereArgs: [MoeReplyOwnership.setting]);
+      }
+      await SqliteMoeRepository(() => db.database).setExpressionMode(MoeExpressionMode.natural);
+      await db.importAll(await db.exportAll());
+      final fresh = await regenerate(old, 'happy');
+      expect(await events(), isEmpty);
+      expect(await SqliteMoeRepository.storedDynamics(await db.database), isNull);
+      expect(await SqliteMoeRepository(() => db.database).loadExpressionMode(), MoeExpressionMode.natural);
+      expect((await observe(fresh)).status, MoeObservationStatus.accepted);
+      expect((await observe(fresh)).status, MoeObservationStatus.alreadyApplied);
+      expect((await observe(old)).status, MoeObservationStatus.rejected);
+      expect((await events()).single['cause_tag'], 'emotion:happy');
+      await checkState(await reference(fresh));
+
+      final finalReply = await regenerate(fresh, 'shy');
+      expect((await observe(finalReply)).status, MoeObservationStatus.accepted);
+      final expected = await reference(finalReply);
+      await checkState(expected);
+      final later = await commit('next', time: at.add(const Duration(minutes: 3)));
+      expect((await observe(later)).status, MoeObservationStatus.accepted);
+      final after = await reference(later, expected);
+      await db.importAll(await db.exportAll());
+      await checkState(after);
+      expect((await events()).map((row) => row['cause_tag']),
+          unorderedEquals(['emotion:shy', 'emotion:playful']));
+    });
+  }
+
+  test('late angry callback cannot overwrite happy replacement or count twice', () async {
+    final old = await commit('slow', emotion: 'angry');
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final run = observe(old, coordinator: MoeShadowCoordinator(db, beforeInput: (_) async {
+      entered.complete();
+      await release.future;
+    }));
+    var bodyFailed = false;
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      final fresh = await regenerate(old, 'happy');
+      expect((await observe(fresh)).status, MoeObservationStatus.accepted);
+      release.complete();
+      expect((await run.timeout(const Duration(seconds: 2))).status, MoeObservationStatus.rejected);
+      expect((await observe(fresh)).status, MoeObservationStatus.alreadyApplied);
+      expect((await events()).single['cause_tag'], 'emotion:happy');
+      await checkState(await reference(fresh));
+    } catch (_) {
+      bodyFailed = true;
+      rethrow;
+    } finally {
+      if (!release.isCompleted) release.complete();
+      await settle(run, bodyFailed: bodyFailed);
+    }
+  });
+
+  for (final late in [false, true]) {
+    test('independent earlier observation survives retirement, late=$late', () async {
+      await MoeShadowCoordinator(db).reconcileRecentCommittedTurns();
+      final first = await commit('independent', time: at.subtract(const Duration(minutes: 5)));
+      if (!late) expect((await observe(first)).status, MoeObservationStatus.accepted);
+      final expectedFirst = await reference(first);
+      final old = await commit('angry', emotion: 'angry');
+      final pending = await db.createGenerationTurn(
+          user: ChatMessage(id: 'u-stop', role: 'user', content: 'pending',
+              createdAt: at.add(const Duration(minutes: 1))),
+          assistantMessageId: 'a-stop', model: 'deepseek-v4-flash', reasoningEffort: 'high');
+      expect((await observe(old)).status, MoeObservationStatus.accepted);
+      if (late) expect((await observe(first)).status, MoeObservationStatus.accepted);
+      expect(await db.cancelGenerationJobByUser(pending.id), isTrue);
+      await db.importAll(await db.exportAll());
+      final fresh = await regenerate(old, 'happy');
+      await checkState(expectedFirst);
+      expect((await events()).single['idempotency_key'], 'turn:a-independent');
+      await MoeShadowCoordinator(db).reconcileRecentCommittedTurns();
+      expect((await observe(fresh)).status, MoeObservationStatus.alreadyApplied);
+      expect(await events(), hasLength(2));
+      await checkState(await reference(fresh, expectedFirst));
+    });
   }
 
   test('committed original source is accepted once; direct observation does not move scan cursor', () async {

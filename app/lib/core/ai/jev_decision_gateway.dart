@@ -8,6 +8,12 @@ import '../diagnostics/jev_usage_log.dart';
 import '../storage/secure_config.dart';
 import 'generation_cancellation.dart';
 
+/// Optional last check for a request whose input can expire while reading
+/// credentials. Ordinary decision batches use the existing cancellation token.
+class JevRequestToken extends GenerationCancellationToken {
+  Future<bool> Function()? beforeSend;
+}
+
 /// The single OpenRouter transport for short, closed-set decisions.
 ///
 /// This is NOT a chat/completions model. A caller sends one small state and
@@ -139,10 +145,15 @@ class JevDecisionGateway {
         await _record(usageLane, 'missing_key', started);
         return null;
       }
+      if (cancellationToken is JevRequestToken) {
+        final check = cancellationToken.beforeSend;
+        if (check != null && !await check()) return null;
+      }
     } catch (_) {
       await _record(usageLane, 'config_error', started);
       return null;
     }
+    cancellationToken?.throwIfCancelled();
     final questionTrace = questions.map((key, question) => MapEntry(key,
         <String, Object?>{'instruction': question.instruction,
           'options': question.options}));

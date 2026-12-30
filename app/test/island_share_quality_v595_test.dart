@@ -5,6 +5,7 @@ import 'package:ai_companion_localfirst/core/fishbowl/island_keepsakes.dart';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/desire/desire_core_policy.dart';
+import 'package:ai_companion_localfirst/core/desire/proactive_delivery_budget.dart';
 import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
 import 'package:ai_companion_localfirst/core/desire/proactive_engine.dart';
 import 'package:ai_companion_localfirst/core/desire/proactive_selection_policy.dart';
@@ -62,10 +63,14 @@ void main() {
   late Map<String, dynamic> decision;
   final prompts = <Map>[];
   Future<void> Function()? duringDecision;
+  var immersive = false;
 
   setUp(() async {
-    messenger.setMockMethodCallHandler(channel,
-        (call) async => call.method == 'runtimeProcessEpoch' ? 'islandQuality' : null);
+    immersive = false;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'isImmersiveChatPageVisible') return immersive;
+      return call.method == 'runtimeProcessEpoch' ? 'islandQuality' : null;
+    });
     FlutterSecureStorage.setMockInitialValues({});
     prompts.clear();
     duringDecision = null;
@@ -78,7 +83,7 @@ void main() {
         onCreate: (db, _) => IslandStore.create(db),
       ),
     );
-    now = DateTime.now();
+    now = DateTime.now().copyWith(hour: 12);
     final store = IslandStore(open: () async => local);
     await store.save('fish1', {'id': 'fish1'}, now);
     await store.setEnabled('fish1', true);
@@ -192,6 +197,47 @@ void main() {
       now: now,
     )!;
   }
+
+  for (final change in ['midnight', 'immersive', 'new_user', 'before_wake']) {
+    test('R29.7.14 island rechecks $change just before committing', () async {
+      now = DateTime(2026, 12, 30, 23, 59, 55);
+      await add('lamp', detail);
+      final ticket = (await stories.offer(now))!;
+      duringDecision = () async {
+        now = now.add(const Duration(seconds: 1));
+        if (change == 'midnight') now = now.add(const Duration(seconds: 9));
+        if (change == 'before_wake') now = now.copyWith(hour: 7);
+        if (change == 'immersive') immersive = true;
+        if (change == 'new_user') {
+          await app.insertMessage(ChatMessage(
+            id: 'late-user', role: 'user', content: '我回来了', createdAt: now,
+          ));
+        }
+      };
+      expect(await deliver(ticket), isNull);
+      expect(prompts, hasLength(1));
+      expect(await app.messageById(ticket.id), isNull);
+      expect(await shared('lamp'), 0);
+      expect(await local.query('island_report_attempts'), isEmpty);
+    });
+  }
+
+  test('R29.7.14 full ordinary budget is independent of island delivery', () async {
+    final sql = await app.database;
+    final before = await ProactiveDeliveryBudget.read(sql, now);
+    for (var i = 0; i < before.released; i++) {
+      await sql.insert('proactive_history', {
+        'id': 'sent-$i', 'trigger_reason': 'ordinary', 'decision': 'sent',
+        'created_at': now.subtract(const Duration(hours: 1)).millisecondsSinceEpoch,
+      });
+    }
+    expect((await ProactiveDeliveryBudget.read(sql, now)).remaining, 0);
+    await add('lamp', detail);
+    final ticket = (await stories.offer(now))!;
+    expect(await deliver(ticket), ticket.id);
+    expect(await shared('lamp'), isPositive);
+    expect(await sql.query('proactive_history'), hasLength(before.released));
+  });
 
   test('R29.7.11 busy, night, wake and fatigue still stop nomination', () {
     bool allowed({bool busy = false, bool night = false, bool beforeWake = false,

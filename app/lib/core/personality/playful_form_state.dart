@@ -194,6 +194,11 @@ class PlayfulFormState {
         'lastTransitionJson': lastTransitionJson,
       });
 
+  static bool _recentInteraction(int at, DateTime now) {
+    final age = now.millisecondsSinceEpoch - at;
+    return at > 0 && age >= 0 && age <= const Duration(minutes: 10).inMilliseconds;
+  }
+
   PlayfulFormState advance(
     PlayfulInteraction? interaction,
     String turn,
@@ -204,7 +209,8 @@ class PlayfulFormState {
     final elapsedHours = updatedAt == 0
         ? 0
         : ((now.millisecondsSinceEpoch - updatedAt) ~/ 3600000).clamp(0, 12);
-    final serious = interaction == PlayfulInteraction.serious;
+    final includeEvent = interaction != PlayfulInteraction.serious &&
+        event.isNotEmpty && eventTurn.isEmpty && _recentInteraction(updatedAt, now);
     final gentle = interaction == PlayfulInteraction.light ||
         interaction == PlayfulInteraction.mutual;
     // The turn that first fills the meter is protected. Only a completed,
@@ -236,14 +242,8 @@ class PlayfulFormState {
       beforeLastTurn: lastTurn,
       beforeEvent: event,
       beforeEventTurn: eventTurn,
-      event: event.isNotEmpty && eventTurn.isEmpty && !serious &&
-              now.millisecondsSinceEpoch - updatedAt <= 10 * 60 * 1000
-          ? event
-          : '',
-      eventTurn: event.isNotEmpty && eventTurn.isEmpty && !serious &&
-              now.millisecondsSinceEpoch - updatedAt <= 10 * 60 * 1000
-          ? turn
-          : '',
+      event: includeEvent ? event : '',
+      eventTurn: includeEvent ? turn : '',
       updatedAt: now.millisecondsSinceEpoch,
       lastTransitionJson: lastTransitionJson,
     );
@@ -363,8 +363,14 @@ class PlayfulFormState {
     });
   }
 
-  String promptForTurn(String turn) {
-    final interaction = eventTurn == turn
+  String promptForTurn(String turn, {DateTime? now, bool allowProactiveEvent = false}) {
+    // Binding a click to a turn saves its original timestamp in beforeUpdatedAt.
+    // A delayed retry must not restart the window at the time of the binding.
+    final includeEvent = turn.isNotEmpty
+        ? eventTurn == turn && (now == null || _recentInteraction(beforeUpdatedAt, now))
+        : allowProactiveEvent && eventTurn.isEmpty && now != null &&
+            _recentInteraction(updatedAt, now);
+    final interaction = includeEvent
         ? event == 'forehead'
             ? '刚刚用户点击了界面的“轻弹额头”，这是一次虚拟互动。可以自然回应这次挑衅；不要说现实中真的发生了身体接触。'
             : event == 'comfort'

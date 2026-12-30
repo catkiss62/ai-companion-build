@@ -46,32 +46,15 @@ class MoodService {
         (await db.getSetting('weather_observation') ?? '').isNotEmpty;
   }
 
-  Future<MoodEvent?> pendingCause(DateTime now) async {
-    final all = await events();
+  Future<MoodEvent?> pendingCause(DateTime now) async =>
+      (await pendingCauses(now)).firstOrNull;
+
+  Future<List<MoodEvent>> pendingCauses(DateTime now) async {
+    final state = MoodPolicy.evaluate(await events(), now);
     final resetAt = await db.conversationContextResetAt();
-    final resolved = all
-        .where(
-          (e) =>
-              !e.at.isAfter(now) &&
-              (e.kind == 'repair' || e.kind == 'clarified'),
-        )
-        .map((e) => e.targetId)
-        .toSet();
-    final candidates =
-        all
-            .where(
-              (e) =>
-                  e.negative &&
-                  e.source == 'conversation' &&
-                  (resetAt == null || !e.at.isBefore(resetAt)) &&
-                  !resolved.contains(e.id) &&
-                  !e.at.isAfter(now) &&
-                  now.difference(e.at) < const Duration(hours: 4) &&
-                  e.weight(now) >= .012,
-            )
-            .toList()
-          ..sort((a, b) => b.at.compareTo(a.at));
-    return candidates.isEmpty ? null : candidates.first;
+    return state.pendingCauses
+        .where((e) => resetAt == null || !e.at.isBefore(resetAt))
+        .toList();
   }
 
   Future<void> stage(MoodEvent? event) => db.setSetting(
@@ -110,7 +93,7 @@ class MoodService {
             ? '${evidence.substring(0, 160)}…'
             : evidence;
         causeLines.add(
-          '${causeLabel(event.kind)}（${now.difference(event.at).inMinutes.clamp(0, 9999)}分钟前；来源=${event.id}）'
+          '${causeLabel(event.kind)}（${now.difference(event.at).inMinutes.clamp(0, 9999)}分钟前；来源=${event.id}${state.repairedCauseIds.contains(event.id) ? "；此事已有修复，仅余少量影响" : ""}）'
           '${excerpt.isEmpty ? '' : '；历史用户证据片段=${jsonEncode(excerpt)}'}',
         );
       }

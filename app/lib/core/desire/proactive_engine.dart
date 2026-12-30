@@ -118,8 +118,10 @@ class LocalCompanionHeartbeat {
     required this.snapshot,
     required this.userBusy,
     required this.busyScore,
+    this.hasBusyObservation = false,
   });
 
+  final bool hasBusyObservation;
   final DesireSnapshot snapshot;
   final bool userBusy;
   final double busyScore;
@@ -535,7 +537,7 @@ class ProactiveEngine {
     try { await CreativeInspirationEngine(db).maybeThink(); } catch (_) { /* Optional private work cannot block the heartbeat. */ }
     await DeepReflectionEngine(db).maybePrepare();
 
-    final perceptionSnapshot = await perception.capture(
+    await perception.capture(
       minInterval: perceptionMinInterval,
     );
     if (await db.brainWorkAllowed()) {
@@ -546,8 +548,8 @@ class ProactiveEngine {
         // proactive heartbeat. The continuity engine records its own error.
       }
     }
-    final recentBusyScore = perceptionSnapshot?.busyScore ??
-        await db.latestPerceptionBusyScore();
+    // Even a fresh capture may have lost its permission while continuity ran.
+    final recentBusyScore = await db.latestPerceptionBusyScore();
     final busyScore = (recentBusyScore ?? 0.30).clamp(0.0, 1.0).toDouble();
     final userBusy = busyScore >= 0.58;
     final snapshot = await desireEngine.tick(userBusy: userBusy);
@@ -555,6 +557,7 @@ class ProactiveEngine {
       snapshot: snapshot,
       userBusy: userBusy,
       busyScore: busyScore,
+      hasBusyObservation: recentBusyScore != null,
     );
   }
 
@@ -612,6 +615,7 @@ class ProactiveEngine {
       final evaluationFence = await db.captureBrainWorkFence(
         leaseKey: 'proactive_lease_until', settingKeys: const [
           'conversation_context_reset_at', 'conversation_context_reset_count',
+          AppDatabase.perceptionSessionKey,
         ]);
       if (evaluationFence == null) {
         return const ProactiveDecision(sent: false, reason: '主动任务的写入权限已变化');
@@ -2055,7 +2059,7 @@ MCP Outcome 是她自己刚完成的真实游戏操作结果，可以用第一�
 ${isDeferredFollowup ? '本次仅跟进 follow_up_only 中指定的这一件事。不要替换成同一主题的其他事项，不适合询问时只输出 WAIT。' : ''}
 投递风格：${deliveryStyle.zhLabel} (${deliveryStyle.key})
 Gate：${gateScore.toStringAsFixed(2)}
-用户当前可能${userBusy ? '在使用其他 App，偏忙' : '可被打扰'}；即使偏忙，也不是禁止联系，只应降低打扰强度。
+${localHeartbeat.hasBusyObservation ? '用户当前可能${userBusy ? '在使用其他 App，偏忙' : '可被打扰'}；即使偏忙，也不是禁止联系，只应降低打扰强度。' : ''}
 $webShareContract
 $sourceAgnosticShareContract
 $watchedCedarShareContract

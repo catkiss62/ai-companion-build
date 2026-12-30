@@ -184,6 +184,28 @@ class DreamStore {
     return result;
   }
 
+  static bool scopedEvidence(Map<String, dynamic> insight) {
+    if (insight['game_source'] != null) return true;
+    for (final key in ['evidence', 'revision_evidence']) {
+      for (final ref in DreamContract.records(insight[key])) {
+        final id = DreamContract.string(ref['id']);
+        if (id.startsWith('chat:') && ExperienceSourcePolicy.scoped(id.substring(5))) return true;
+      }
+    }
+    return false;
+  }
+
+  /// A revision can describe both the previous evidence and the reason it
+  /// changed. Check each set against live originals before sending either.
+  static bool evidenceAvailable(Object? references, Map<String, DreamSource> live) {
+    final refs = DreamContract.records(references);
+    return references is List && refs.isNotEmpty && refs.length == references.length &&
+        refs.every((ref) {
+          final source = live[ref['id']];
+          return source != null && source.fingerprint == ref['fingerprint'];
+        });
+  }
+
   Future<List<Map<String, dynamic>>> usableInsights([
     Map<String, dynamic>? state,
   ]) async {
@@ -195,11 +217,8 @@ class DreamStore {
       await db.database,
       refs.map((r) => DreamContract.string(r['id'])),
     );
-    return insights.where((i) {
-      final evidence = DreamContract.records(i['evidence']);
-      return evidence.isNotEmpty &&
-          evidence.every((r) => live[r['id']]?.fingerprint == r['fingerprint']);
-    }).map((i) => DreamContract.valleyInsight(i, live)
+    return insights.where((i) => evidenceAvailable(i['evidence'], live))
+        .map((i) => DreamContract.valleyInsight(i, live)
         ? <String, dynamic>{...i, 'game_source': ValleyMemoryOrigin.tag}
         : i).toList();
   }

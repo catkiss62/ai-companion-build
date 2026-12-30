@@ -3,7 +3,9 @@ import 'dart:convert';
 
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
+import '../desire/daily_wake_store.dart';
 import '../diagnostics/island_usage.dart';
+import '../platform/android_bridge.dart';
 import '../models/chat_message.dart';
 import '../models/message_attachment.dart';
 import '../storage/pending_media_owner.dart';
@@ -705,7 +707,8 @@ class IslandStories {
         workFence: fence,
         islandKeepsake: hasThought && reply['remember'] == true
             ? (fish:story.fish, at:story.row['at'] as int, fact:story.fact) : null,
-        islandShareGuard: (_) async {
+        deliveryAt: at,
+        islandShareGuard: (txn) async {
           if (!await active()) return false;
           final live = await local.query(
             'island_stories',
@@ -715,14 +718,21 @@ class IslandStories {
           );
           if (live.isEmpty) return false;
           if (parent != null) {
-            return attached.isNotEmpty &&
-                await _photoParent(story, albumId) == parent;
+            if (attached.isEmpty || await _photoParent(story, albumId) != parent) return false;
+          } else {
+            final used = await _sharedToday(story.fish, at);
+            final anotherVisit = story._visit &&
+                await _lastKind(story.fish, at.millisecondsSinceEpoch) == 'visit';
+            if (used >= _maximum ||
+                (reply['rich'] != true && (used >= _ordinary || anotherVisit))) return false;
           }
-          final used = await _sharedToday(story.fish, at);
-          final anotherVisit = story._visit &&
-              await _lastKind(story.fish, at.millisecondsSinceEpoch) == 'visit';
-          return used < _maximum &&
-              (reply['rich'] == true || used < _ordinary && !anotherVisit);
+          // Both original stories and late photos are daytime offers. Recheck
+          // the page and local wake window, without charging ordinary sends.
+          if (await AndroidBridge.instance.isImmersiveChatPageVisible()) return false;
+          final sending = island.clock();
+          if (DailyWakeStore.keyFor(start) != DailyWakeStore.keyFor(sending)) return false;
+          final wake = await DailyWakeStore.read(txn, sending);
+          return !wake.beforeWake(sending);
         },
       );
       if (failed != null) return null;

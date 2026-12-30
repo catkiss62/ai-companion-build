@@ -399,7 +399,7 @@ class PromptBuilder {
     final moodSection = moodEnabled && !worldBookContext.hasRoleplay
         ? await mood.prompt(now: instant,
             previewUserId: mode == PromptGenerationMode.userTurn ? latestUserMessageId : '',
-            omitCauses: freshTopicSourceOnly)
+            omitCauses: freshTopicSourceOnly || !allowHistory)
         : '';
     final moeExpressionSection = await MoeExpressionPromptAdapter(db)
         .buildPromptSection(
@@ -431,8 +431,15 @@ class PromptBuilder {
         );
     final formContext = FormContextSnapshot.capture(form,
         now: DateTime.now(), kind: 'generation', generation: true);
+    // Building a prompt (including WAIT) doesn't consume a click. A delivered
+    // proactive message since the click prevents repeating it on the next one.
+    final allowProactiveEvent = mode == PromptGenerationMode.proactive &&
+        !freshTopicSourceOnly && form.event.isNotEmpty &&
+        !recent.any((m) => m.isAssistant && m.isProactive &&
+            m.createdAt.millisecondsSinceEpoch >= form.updatedAt);
     final playfulFormSection = form.promptForTurn(
           mode == PromptGenerationMode.userTurn ? formTurn : '',
+          now: instant, allowProactiveEvent: allowProactiveEvent,
         ) +
         (offerInitiative
             ? '\n这轮如果你自己想逗对方，可以先开一个轻巧的玩笑；也可以自然地不逗。'

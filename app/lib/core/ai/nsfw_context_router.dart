@@ -1,5 +1,6 @@
 import '../../features/video/video_review_time.dart';
 import 'first_channel_model.dart';
+import '../agent/read_instruction.dart';
 import '../agent/semantic_tool_route.dart';
 import '../agent/turn_task_intent.dart';
 import '../creative/creative_store.dart';
@@ -148,23 +149,46 @@ class NsfwContextRouter {
     final mood = MoodService(db);
     final moodEnabled = await mood.enabled;
     final moodNow = recent.where((m) => m.id == turnId).firstOrNull?.createdAt ?? DateTime.now();
-    final candidate = moodEnabled ? await mood.pendingCause(moodNow) : null;
-    final causeId = candidate?.id.replaceFirst('user:', '') ?? '';
-    // Mood evidence outside the scoped window must not reintroduce excluded
-    // roleplay via a direct message lookup.
-    var causeMessage = candidate == null ? null : recent.where((m) => m.id == causeId).firstOrNull;
-    if (candidate != null && causeMessage == null &&
-        (await ConversationSourceStore.qualifyMessage(await db.database, causeId))?.isOrdinary == true) {
-      causeMessage = await db.messageById(causeId);
+    // Follow the same effective ordering and three-cause budget as the mood
+    // prompt. Keep the single-target contract for existing routes.
+    final owner = recent.where((m) => m.isUser && m.id == turnId).lastOrNull;
+    final causes = <String, Map<String, Object>>{};
+    if (moodEnabled && roleplaySessionId.isEmpty &&
+        !ReadInstruction(owner?.content ?? latestUserText).noMemory) {
+      for (final cause in await mood.pendingCauses(moodNow)) {
+        if (!cause.id.startsWith('user:')) continue;
+        final id = cause.id.substring(5);
+        if (id.isEmpty || id == turnId) continue;
+        // Never bring excluded roleplay or reference messages back via lookup.
+        if ((await ConversationSourceStore.qualifyMessage(await db.database, id))?.isOrdinary != true) {
+          continue;
+        }
+        final message = await db.messageById(id);
+        if (message == null || !message.isUser) continue;
+        final evidence = message.promptContent.trim();
+        if (evidence.isEmpty) continue;
+        causes['incident_${causes.length + 1}'] = {
+          'id': cause.id,
+          'user_evidence': evidence.length > 500 ? evidence.substring(0, 500) : evidence,
+          'meaning': cause.kind,
+          'minutes_ago': moodNow.difference(cause.at).inMinutes,
+          'provisional_interpretation_not_fact': true,
+        };
+        if (causes.length == 3) break;
+      }
     }
-    final pendingCause = causeMessage == null ? null : candidate;
+    final pendingCause = causes.length == 1 ? causes.values.single : causes;
+    final targetQuestion = causes.length > 1 ? MoodAppraisal.targetQuestion(causes.keys) : null;
+    String targetId(Object? choice) {
+      final selected = causes.length == 1 ? causes.values.single : causes[choice];
+      return selected?['id'] as String? ?? '';
+    }
     final taskQuestions = TurnTaskQuestionSet(userText: latestUserText,
       state: await CedarToyActivityStore(db).loadState(),
       works: creativeTargets ?? await CreativeStore(db).conversationTargets(recent),
       catalog: await CedarToyActivityStore(db).loadCatalog());
     // Attachment descriptions help classify the topic but cannot authorize
     // a broader directory than the owner requested.
-    final owner = recent.where((m) => m.isUser && m.id == turnId).lastOrNull;
     final toolQuestions = await SemanticToolQuestions.load(db,
         latestUserText: owner?.content ?? latestUserText);
     final videoTimes = videoReviewCandidates(latestUserText);
@@ -184,11 +208,7 @@ class NsfwContextRouter {
         'active_game': attitudeGame,
         ...taskQuestions.context,
         ...toolQuestions.context,
-        if (causeMessage != null) 'pending_cause': {
-          'id': pendingCause!.id, 'user_evidence': causeMessage.promptContent.length > 500
-              ? causeMessage.promptContent.substring(0, 500) : causeMessage.promptContent,
-          'meaning': pendingCause.kind, 'provisional_interpretation_not_fact': true,
-        },
+        if (causes.isNotEmpty) 'pending_cause': pendingCause,
       },
       questions: <String, JevChoiceQuestion>{
         ...WebKnowledgeSelection.questions(historicalWebCandidates),
@@ -217,6 +237,7 @@ class NsfwContextRouter {
           ),
         },
         if (moodEnabled) ...MoodAppraisal.questions,
+        if (targetQuestion != null) 'mood_target': targetQuestion,
         'mode': JevChoiceQuestion(
           'Which descriptive prompt depth fits latest_user_text in '
           'recent_context? Keep an ongoing explicit scene active when the '
@@ -305,7 +326,7 @@ class NsfwContextRouter {
     );
     cancellationToken?.throwIfCancelled();
     await mood.stage(moodEnabled ? MoodAppraisal.event(answers: jev,
-      userId: turnId, at: moodNow, targetId: pendingCause?.id ?? '') : null);
+      userId: turnId, at: moodNow, targetId: targetId(jev?['mood_target'])) : null);
     if (jev != null) {
       cancellationToken?.throwIfCancelled();
       final decision = NsfwRouteDecision(
@@ -389,7 +410,8 @@ Judge FLUSTERED independently: yes only for clear intense flustered embarrassmen
                 'mood_event options: ${jsonEncode(MoodAppraisal.questions['mood_event']!.options)}. '
                 '${MoodAppraisal.questions['mood_impact']!.instruction} '
                 'mood_impact: none|mild|clear|strong. Uncertain interpretation must use none. '
-                'Pending cause for targeted repair: ${causeMessage == null ? "none" : jsonEncode({"id": pendingCause!.id, "evidence": causeMessage.promptContent.length > 500 ? causeMessage.promptContent.substring(0, 500) : causeMessage.promptContent})}',
+                'pending_cause: ${causes.isEmpty ? "none" : jsonEncode(pendingCause)}. '
+                '${targetQuestion == null ? "" : "Also include mood_target. ${targetQuestion.instruction} Options: ${jsonEncode(targetQuestion.options)}"}',
           },
           if (songReceipt != null) {'role': 'system', 'content': songReceipt},
           {
@@ -423,7 +445,7 @@ $latestUserText''',
           'mood_event': result['mood_event']?.toString() ?? 'none',
           'mood_impact': result['mood_impact']?.toString() ?? 'none',
           'interaction': result['interaction']?.toString() ?? 'ordinary',
-        }, userId: turnId, at: moodNow, targetId: pendingCause?.id ?? ''));
+        }, userId: turnId, at: moodNow, targetId: targetId(result['mood_target'])));
       }
       final mode = manualRoute ? (manual == 'on' ? 'nsfw' : 'daily')
           : result['mode']?.toString().trim().toLowerCase() ?? '';
