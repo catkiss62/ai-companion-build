@@ -90,7 +90,7 @@ class AgentToolPlanner {
       ]);
     }
 
-    if (!cedarBlindPlay && image.sendWeb) {
+    if (!cedarBlindPlay && !limits.noWeb && image.sendWeb) {
       return AgentToolPlan(calls: [
         AgentToolCall(
           toolId: AgentToolRegistry.webImageSend.id,
@@ -105,7 +105,7 @@ class AgentToolPlanner {
     final calls = <AgentToolCall>[];
 
     void add(String toolId, Map<String, String> arguments) {
-      if (calls.length >= 2 || calls.any((call) => call.toolId == toolId)) return;
+      if (limits.blocks(toolId) || calls.length >= 2 || calls.any((call) => call.toolId == toolId)) return;
       calls.add(AgentToolCall(
         toolId: toolId,
         arguments: arguments,

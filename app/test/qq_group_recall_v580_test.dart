@@ -1,12 +1,26 @@
 import 'dart:convert';
+import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
+import 'package:ai_companion_localfirst/core/agent/agent_tool_runner.dart';
+import 'package:ai_companion_localfirst/core/agent/semantic_tool_route.dart';
 import 'package:ai_companion_localfirst/core/ai/qq_vision_observation.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/qq_archive_schema.dart';
+import 'package:ai_companion_localfirst/core/database/qq_context_evidence.dart';
+import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_archive_reader.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_display_names.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_group_recall.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_group_topic.dart';
+import 'package:ai_companion_localfirst/integrations/qq_private/qq_history_catalog.dart';
 import 'package:ai_companion_localfirst/integrations/qq_private/qq_semantic_recall.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _NoArchiveAccess implements Database {
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('Unexpected QQ database access: ${invocation.memberName}');
+}
 
 class _NoVectors extends QqSemanticRecall {
   @override
@@ -32,7 +46,8 @@ void main() {
   const observation = '社交平台动态截图，账号“昵称不应外发”发布$clue宣传及转发活动，含视频链接。';
   setUp(() async {
     stamp.clear();
-    sql = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    sql = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath,
+        options: OpenDatabaseOptions(singleInstance: false));
     await sql.execute('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)');
     await QqArchiveSchema.create(sql);
     for (final id in ['a', 'b', 'p']) {
@@ -116,6 +131,114 @@ void main() {
   );
   Future<List<String>> web(int seq, {int reset = 0}) =>
       recall.webComments('a', focus: seq, resetAt: reset, stamp: stamp);
+
+  test('R29.7.13 owner refusal stops both QQ metadata and automatic recall before SQL', () async {
+    final blocked = _NoArchiveAccess();
+    for (final text in [
+      '别查群聊记录，听我说。',
+      '别检索群聊记录，听我说。',
+      '别检索群聊记录，甲群里说了什么我自己告诉你。',
+      '不要核对群里的消息。',
+      '查甲群，别检索甲群。',
+      '查甲群，别查了。',
+      '不用任何工具，只是说说群聊记录。',
+    ]) {
+      expect(QqHistoryCatalog.request(text), isFalse, reason: text);
+      expect(QqContextEvidence.archiveRequest(text), isFalse, reason: text);
+      expect(await QqHistoryCatalog(blocked).listForTurn(text), isEmpty);
+      final result = await QqContextEvidence.read(blocked, '帮我检索甲群',
+          ownerText: text, previousQuestion: '查一下群聊记录');
+      expect(result.lookedUp, isFalse, reason: text);
+      expect(result.text, isEmpty);
+      expect(result.evidence, isNull);
+    }
+  });
+
+  test('R29.7.13 App QQ lookup retains permitted groups despite a rewritten query', () async {
+    await sql.insert('settings', {
+      'key': QqDisplayNames.key('test'),
+      'value': jsonEncode({'groups': {'a': '甲群', 'b': '乙群'}}),
+    });
+    await add(1, '甲群独有星图');
+    await add(2, '乙群独有海图', cid: 'b');
+    await add(3, '私聊独有云图', cid: 'p');
+    for (final text in [
+      '别检索甲群，帮我检索乙群的记录。',
+      '查乙群，别检索甲群。',
+      '不要查甲群，只查乙群。',
+    ]) {
+      expect(QqHistoryCatalog.request(text), isTrue, reason: text);
+      expect((await QqHistoryCatalog(sql).listForTurn(text)).map((r) => r['id']), ['b']);
+      final result = await QqContextEvidence.read(sql, '检索甲群', ownerText: text);
+      expect(result.text, contains('乙群独有海图'), reason: text);
+      expect(result.text, isNot(matches('甲群|私聊独有云图')));
+      expect(result.evidence!.stamps.where((s) => s['table'] == 'qq_archive')
+          .map((s) => s['id']), ['id2']);
+    }
+    final missing = await QqContextEvidence.read(sql, '别查甲群，查丙群。');
+    expect(missing.text, isEmpty);
+    expect(missing.evidence, isNull);
+    for (final text in [
+      '帮我检索群聊记录。',
+      '别翻昨天的聊天记录，帮我检索群聊记录。',
+      '群友说「别检索群聊记录」，帮我检索群聊记录。',
+      '他说‘别查群聊记录’，这次可以看群聊记录，但不要说出来。',
+    ]) {
+      expect(QqHistoryCatalog.request(text), isTrue, reason: text);
+      final result = await QqContextEvidence.read(sql, text);
+      expect(result.text, contains('甲群独有星图'), reason: text);
+      expect(result.text, contains('乙群独有海图'), reason: text);
+      expect(result.text, isNot(contains('私聊独有云图')));
+    }
+  });
+
+  test('R29.7.13 explicit QQ search and read cannot substitute a denied conversation', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final store = await db.database;
+    await db.setSetting(QqDisplayNames.key('test'),
+        jsonEncode({'groups': {'a': '甲群', 'b': '乙群'}}));
+    for (final (id, marker) in [('a', '甲群独有星图'), ('b', '乙群独有海图')]) {
+      await store.insert('qq_conversations', {'id': id, 'scope': 'test', 'kind': 'group', 'target': id});
+      await store.insert('qq_archive', {
+        'id': 'row-$id', 'conversation_id': id, 'platform_id': 'event-$id',
+        'role': 'user', 'content': marker, 'sender': 'peer', 'observed_at': 1, 'received_at': 1,
+      });
+    }
+    final runner = AgentToolRunner(db: db, android: AndroidBridge.instance);
+    Future<AgentToolResult> run(String owner, String tool, Map<String,String> args) async {
+      final plan = AgentToolPlan(calls: [
+        AgentToolCall(toolId: 'qq_history.$tool', reasonTag: 'qq_history_recall', arguments: args),
+      ]);
+      return (await runner.runPlan(plan, latestUserText: owner, userMessageId: 'turn')).single;
+    }
+    const deny = '别检索群聊记录，听我说。';
+    const allow = '别检索甲群，帮我查乙群。';
+    final hidden = await SemanticToolQuestions.load(db, latestUserText: deny);
+    final permitted = await SemanticToolQuestions.load(db, latestUserText: allow);
+    expect(hidden.qqArchives, isEmpty);
+    expect(permitted.qqArchives.map((r) => r['conversation_id']), ['b']);
+    for (final result in [
+      await run(deny, 'search', {'query': '查甲群'}),
+      await run(deny, 'read', {'conversation_id': 'a'}),
+      await run(allow, 'read', {'conversation_id': 'a'}),
+      await run('别查甲群，查丙群。', 'search', {'query': '查甲群'}),
+    ]) {
+      expect(result.status, isNot(AgentToolStatus.succeeded));
+      expect(result.qqEvidence, isNull);
+      expect(result.promptData, isNot(contains('甲群独有星图')));
+    }
+    for (final result in [
+      await run(allow, 'search', {'query': '查群聊记录'}),
+      await run(allow, 'search', {'query': '查甲群'}),
+      await run(allow, 'read', {'conversation_id': 'b'}),
+    ]) {
+      expect(result.status, AgentToolStatus.succeeded, reason: result.promptData);
+      expect(result.promptData, contains('乙群独有海图'));
+      expect(result.promptData, isNot(contains('甲群独有星图')));
+    }
+  });
+
   test(
     'title matching handles unmarked play, correction, abbreviation and conflicting subtitles',
     () {

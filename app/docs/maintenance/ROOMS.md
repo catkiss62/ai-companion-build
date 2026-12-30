@@ -2,6 +2,12 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.13 摘要限制从目录保持到正文
+
+[本轮要求](../../lib/core/agent/read_instruction.dart)区分对谈话题和读取范围。目标尚未确认时依然先找目录。即使讨论的是拍照功能，明确只看摘要时，[预选目录](../../lib/core/agent/semantic_tool_route.dart)和[房间读取](../../lib/core/history/room_history_reader.dart)只用基本信息、已有摘要和发言时间。模型改要求原文或详细整理、再次提交相同目标时也沿用原限制。无归档摘要时说明缺失，不找末尾发言代替。
+
+模型对谈的时间和正文存于同一 JSON 行。[时间投影](../../lib/core/model_dialogue/model_dialogue_repository.dart)只返回时间字段。旧 SQLite 若缺少 JSON 函数，摘要模式下不退回读取发言，此时时间可能未知，按日期定位可能需要补充信息。
+
 ## 入口与职责
 
 | 入口 | 用途 |

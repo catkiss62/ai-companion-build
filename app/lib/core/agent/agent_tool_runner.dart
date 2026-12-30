@@ -531,8 +531,10 @@ class AgentToolRunner {
     }
     if (call.toolId == AgentToolRegistry.roomHistorySearch.id ||
         call.toolId == AgentToolRegistry.roomHistoryRead.id) {
-      final view = origin == AgentToolOrigin.userTurn && requireExplicitRoomTarget &&
-          userMessageId.isNotEmpty ? ReadInstruction(latestUserText).roomView : null;
+      // The requested maximum applies to directory previews, retries and
+      // direct reads, independently of how the caller obtained the target.
+      final view = origin == AgentToolOrigin.userTurn
+          ? ReadInstruction(latestUserText).roomView : null;
       final reader = RoomHistoryReader(db);
       if (call.toolId == AgentToolRegistry.roomHistorySearch.id) {
         return reader.search(call.arguments, summaryOnly: view == 'summary');
@@ -2383,7 +2385,13 @@ ${lines.join('\n')}
       final boundary=prior!=null && latest.contains('往前')?prior.anchor:null;
       final window=QqHistoryCatalog.windowFor(cue,prior?.reference??instant);
       final requestedKind=QqHistoryCatalog.kindFor(cue);
-      final directory=await QqHistoryCatalog(txn).list();
+      final restricted = QqHistoryCatalog.restricted(latest);
+      final directory = await QqHistoryCatalog(txn).listForTurn(latest);
+      // Do not let a cursor or a rewritten query reopen a refused archive.
+      if (restricted && (directory.isEmpty ||
+          prior != null && !directory.any((r) => r['id'] == prior.cid))) {
+        throw const FormatException('qq_target_mismatch');
+      }
       final expected=requestedKind=='private'
           ? const <Map<String,Object?>>[] : QqHistoryCatalog.namedMatches(cue,directory);
       // A tool rewrite or a guessed conversation ID cannot silently replace
@@ -2391,8 +2399,11 @@ ${lines.join('\n')}
       final unresolved=requestedKind!='private' && expected.isEmpty &&
           QqHistoryCatalog.namedReference(cue);
       if(call.toolId=='qq_history.search') {
+        if (restricted && requestedKind != 'private' &&
+            (unresolved || expected.length != 1)) throw const FormatException('qq_target_mismatch');
         if(unresolved || expected.length>1) return reader.search(cue,kind:requestedKind,window:window);
-        var query=call.arguments['query']??latest;var kind=call.arguments['kind']??'all';
+        var query=restricted ? cue : (call.arguments['query']??latest);
+        var kind=call.arguments['kind']??'all';
         if(requestedKind!='all') {
           if(kind!='all' && kind!=requestedKind) throw const FormatException('qq_target_kind');
           kind=requestedKind;
@@ -2404,11 +2415,13 @@ ${lines.join('\n')}
           if(asked.isNotEmpty && !asked.any((r)=>r['id']==expected.single['id'])) throw const FormatException('qq_target_mismatch');
           query=cue;
         }
-        return reader.search(prior==null?query:cue,kind:kind,window:window,pinned:prior?.cid,beforeSeq:boundary,keyword:call.arguments['keyword']??'');
+        return reader.search(prior==null?query:cue,kind:kind,window:window,
+            pinned:prior?.cid ?? (restricted && expected.length == 1 ? expected.single['id'] as String : null),
+            beforeSeq:boundary,keyword:call.arguments['keyword']??'');
       }
       final cid=call.arguments['conversation_id']??'';
       final target=directory.where((r)=>r['id']==cid).firstOrNull;
-      if(unresolved || prior!=null && prior.cid!=cid || expected.isNotEmpty &&
+      if(restricted && target == null || unresolved || prior!=null && prior.cid!=cid || expected.isNotEmpty &&
           (!expected.any((r)=>r['id']==cid) ||
            expected.where((r)=>r['name']==target?['name']).length!=1)) {
         throw const FormatException('qq_target_mismatch');

@@ -4,6 +4,7 @@ import '../database/app_database.dart';
 import '../model_dialogue/model_dialogue_repository.dart';
 import '../model_dialogue/model_dialogue_time.dart';
 import 'agent_tool.dart';
+import 'read_instruction.dart';
 
 /// Short semantic questions share the existing request. They expose read-only
 /// capabilities; write authorization remains in the existing task/runtime gates.
@@ -90,17 +91,24 @@ class SemanticToolQuestions {
   final Map<String, Map<String,Object?>> rooms;
   final DateTime now;
   final List<Map<String,Object?>> qqArchives;
-  static Future<SemanticToolQuestions> load(AppDatabase db, {DateTime? now}) async {
+  static Future<SemanticToolQuestions> load(AppDatabase db, {DateTime? now, String latestUserText = ''}) async {
     final rooms = <String,Map<String,Object?>>{};
+    final limits = ReadInstruction(latestUserText);
+    if (limits.noTools) return SemanticToolQuestions(rooms, now: now);
+    final sql = await db.database;
+    final qq = await QqHistoryCatalog(sql).listForTurn(latestUserText);
+    final archives = qq.take(20).map(QqHistoryCatalog.entry).toList();
+    if (limits.noRoom) return SemanticToolQuestions(rooms, now: now, qqArchives: archives);
     final repository = ModelDialogueRepository(db);
     for (final r in (await repository.listRooms()).take(6)) {
-      final times = ModelDialogueTime.range(await repository.messagesForRoom(r.id));
+      final times = limits.roomView == 'summary'
+          ? ModelDialogueTime.rangeOfTimes(await ModelDialogueRepository.messageTimes(sql, r.id))
+          : ModelDialogueTime.range(await repository.messagesForRoom(r.id));
       rooms['r${rooms.length}'] = {'id':r.id,'kind':'model_dialogue',
         'title':r.title,'topic':r.topic.length > 120 ? r.topic.substring(0,120) : r.topic,
         'status':r.ended ? 'ended' : 'in_progress','updated_at':r.updatedAt,
         ..._times(times['first_message_at'],times['last_message_at'],r.data['ended_at'])};
     }
-    final sql = await db.database;
     for (final r in await sql.query('immersive_rooms',columns:['id','title','status','updated_at','ended_at'],
         where:"status = 'ended'",orderBy:'updated_at DESC',limit:4)) {
       final times = (await sql.rawQuery('SELECT MIN(created_at) AS first_at, MAX(created_at) AS last_at '
@@ -108,8 +116,7 @@ class SemanticToolQuestions {
       rooms['r${rooms.length}'] = {...r,'kind':'immersive',
         ..._times(times['first_at'],times['last_at'],r['ended_at'])};
     }
-    final qq=await QqHistoryCatalog(sql).list();
-    return SemanticToolQuestions(rooms,now:now,qqArchives:qq.take(20).map(QqHistoryCatalog.entry).toList());
+    return SemanticToolQuestions(rooms, now: now, qqArchives: archives);
   }
   static Map<String,Object?> _times(Object? first,Object? last,Object? closed) => {
     'first_message_at':first,'last_message_at':last,'closed_at':closed,

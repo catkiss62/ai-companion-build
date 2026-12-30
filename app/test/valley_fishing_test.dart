@@ -45,6 +45,25 @@ Matcher failure(String code) => throwsA(isA<FishingFailure>()
     .having((e) => e.code, 'code', code));
 
 void main() {
+  test('R29.7.13 规划器误选山谷也不能读取被排除的设备档案', () async {
+    final d = Device();
+    await d.bind();
+    final before = d.reads;
+    for (final raw in ['别核对山谷最近一竿', '别核对山谷最近一竿，只查游戏厅最近一竿',
+        '山谷最近一竿，别核对']) {
+      expect(await AgentToolPlanner.valleyForTurn(raw, d.link, selected: true), isNull);
+      final result = await ValleyFishingTool.run(d.link, raw, () async => true);
+      expect(result.status, AgentToolStatus.blocked, reason: raw);
+      expect(result.promptData, isNot(contains('鲫鱼')));
+      expect(d.reads, before, reason: raw);
+    }
+    const allowed = '核对山谷最近一竿';
+    expect(await AgentToolPlanner.valleyForTurn(allowed, d.link), isNotNull);
+    final result = await ValleyFishingTool.run(d.link, allowed, () async => true);
+    expect(result.promptData, contains('鲫鱼'));
+    expect(d.reads, greaterThan(before));
+  });
+
   test('R29.7.2 计划与执行共享同轮追问，替换原话后不读', () async {
     const text = '好，再去查查';
     final d = Device();

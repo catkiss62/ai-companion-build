@@ -230,7 +230,8 @@ class QqContextEvidence {
   // distinct from an ordinary question so a miss never expands to App chat.
   static Future<({String text,QqContextEvidence? evidence,bool lookedUp})> read(
     DatabaseExecutor sql, String query, {String? ownerText, String? previousQuestion,DateTime? now,List<ChatMessage> history=const []}) async {
-    final user = QqHistoryCatalog.ownerCue(ownerText ?? query);
+    final original = ownerText ?? query;
+    final user = QqHistoryCatalog.ownerCue(original);
     const none = (text:'', evidence:null, lookedUp:false);
     if (user.isEmpty || _decline.hasMatch(user) || _narration(user)) return none;
     String cue = user;
@@ -260,7 +261,13 @@ class QqContextEvidence {
       'conversation_context_reset_at','conversation_context_reset_count'])key:await BrainWorkFence.value(sql,key)};
     final stamps=<Map<String,Object?>>[];
     final reset = int.tryParse(identity['conversation_context_reset_at'] ?? '') ?? 0;
-    if (!archiveRequest(cue)) {
+    if (QqHistoryCatalog.restricted(original)) {
+      // A failed or ambiguous lookup of the remaining group must not
+      // fall back to recent messages or a full directory of other groups.
+      final allowed = await QqHistoryCatalog(sql).listForTurn(original, resetAt: reset);
+      if (allowed.length != 1) return (text:'', evidence:null, lookedUp:true);
+      pinned = allowed.single['id'] as String;
+    } else if (!archiveRequest(cue)) {
       final directory = await QqHistoryCatalog(sql).list(resetAt: reset);
       final named = QqHistoryCatalog.namedMatches(cue, directory);
       if (!named.any((r) => (r['name'] as String).trim().runes.length >= 2)) return none;

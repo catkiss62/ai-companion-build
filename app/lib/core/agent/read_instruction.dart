@@ -10,15 +10,15 @@ class ReadInstruction {
       text.replaceAllMapped(workspaceName, (match) => '□' * (match.end - match.start));
   late final String instructionText = maskWorkspaceNames(text);
 
-  static final _quotes = RegExp(r'「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"|`[^`]*`');
-  static final _instruction = RegExp(r'查|读|请念|帮我念|给我念|念给|念出|念一下|翻|搜索|检索|回看|核对|检查|看看|调用|联网|说了|聊了|说过|聊过|谁|有哪些|什么|原文|原话|第.{1,3}段|别再|不用|不要|请你');
+  static final _quotes = RegExp(r'「[^」]*」|“[^”]*”|『[^』]*』|‘[^’]*’|"[^"]*"|`[^`]*`');
+  static final _instruction = RegExp(r'查|读|请念|帮我念|给我念|念给|念出|念一下|翻|搜索|检索|回看|核对|检查|看看|调用|联网|上网|说了|聊了|说过|聊过|谁|有哪些|什么|原文|原话|第.{1,3}段|别再|不用|不要|请你');
   static String unquoted(String raw) => raw
       .replaceAll(RegExp(r'^\s*>[^\n]*', multiLine:true), '')
       .replaceAllMapped(_quotes, (m) {
         final body = m[0]!;
         // A quoted label is still an object, not an instruction.
         if (!_instruction.hasMatch(body) ||
-            RegExp(r'^[「“『"`](?:报告|技能|停用技能|作品)-[^，。！？\n]+\.(?:md|html)[」”』"`]$',caseSensitive:false).hasMatch(body)) return body;
+            RegExp(r'^[「“『‘"`](?:报告|技能|停用技能|作品)-[^，。！？\n]+\.(?:md|html)[」”』’"`]$',caseSensitive:false).hasMatch(body)) return body;
         return ' ';
       }).trim();
 
@@ -28,6 +28,7 @@ class ReadInstruction {
   static final _all = RegExp('(?:$negative(?:调用|用|使用|启动)|不用)' +
       r'(?:任何|所有)?(?:工具|agent)',caseSensitive:false);
   static final _stop = RegExp(negative + r'(?:再)?(?:查|查询|检查|自查|搜|翻)(?:记录|了|啦|吧|啊|哦|哈|\s)*$');
+  static bool stopsLookup(String clause) => _stop.hasMatch(clause);
   static final _system = RegExp(negative + r'(?:(?:查|检查|看|核对|查询)(?:一下|下)?(?:你的|自己的)?系统|自查)');
   static final _resumeSystem = RegExp(r'【检查系统】|(?:查|检查|查询|看看)(?:一下|下)?(?:你的|自己的)?系统|自查');
   late final bool noTools = _all.hasMatch(instructionText);
@@ -44,11 +45,13 @@ class ReadInstruction {
     return denied;
   }
 
-  static final _memory = RegExp(r'记忆|以前聊过|之前说过|聊天(?:原文|记录)|普通聊天|我们.{0,10}(?:说过|聊过)');
+  static final _memory = RegExp(r'记忆|以前聊过|之前说过|聊天(?:原文|记录)|(?:昨天|前天|昨日|昨晚|当天|那天|之前|以前)的?记录|普通聊天|我们.{0,10}(?:说过|聊过)');
   static final _room = RegExp(r'对谈|模型对话室|沉浸房间|两个模型');
   static final _lookup = RegExp(r'查|检索|搜|翻|找|读|回看|看看|核对|调取');
   static final _denyRead = RegExp('(?:$negative|先不|不|停止|取消)'
       r'(?:继续|再)?(?:查|检索|搜|翻|找|读|回看|看|核对|调取|打开)');
+  static RegExpMatch? deniedRead(String clause) => _denyRead.firstMatch(clause);
+  static bool deniesRead(String clause) => deniedRead(clause) != null;
   static final _memoryCommand = RegExp(
       r'(?:查|检索|搜|翻|找|读|回看|看看|核对|调取).{0,10}(?:(?:长期|本地|聊天|你的|我的|我们)?记忆(?!力)|以前聊过|之前说过|聊天原文|聊天记录|普通聊天|我们.{0,10}(?:说过|聊过))|'
       r'(?:记忆库|记忆[里中]|长期记忆|聊天记录|普通聊天).{0,8}(?:查|检索|搜|翻|找|回看|看看|核对|调取)');
@@ -69,6 +72,27 @@ class ReadInstruction {
     }
     return denied;
   }
+  // Public lookups are independent of model transport and local evidence.
+  // A second clause must explicitly reopen this source, not just ask to
+  // look up something else. Never use planner text to infer that permission.
+  static final _denyWeb = RegExp('(?:$negative|先不|暂不|不|停止|取消)'
+      r'(?:联网|上网|(?:查|搜|搜索|打开|读|读取|访问|刷新)(?:一下)?(?:公开)?(?:网页|网站|网址|网络))');
+  static final _allowWeb = RegExp(
+      r'^(?:这次|现在|还是|改成|改为)?(?:请|可以|允许|帮我|直接|重新)*(?:上网|联网)(?:查|看|搜|读|吧|了|$)');
+  late final bool noWeb = _deniesWeb();
+  bool _deniesWeb() {
+    var denied = false;
+    for (final raw in instructionText.split(split)) {
+      final clause = raw.replaceAll(RegExp(r'\s+'), '');
+      if (_denyWeb.hasMatch(clause)) {
+        denied = true;
+      } else if (_allowWeb.hasMatch(clause)) {
+        denied = false;
+      }
+    }
+    return denied;
+  }
+
   late final bool noMemory = _denied(_memory);
   late final bool noRoom = _denied(_room, room: true) ||
       (_roomScope.excludesOriginal && !_positiveView.hasMatch(_roomScope.words));
@@ -83,7 +107,7 @@ class ReadInstruction {
   static const _viewName = r'(?:摘要|概括|总结|原话|原文|逐字稿?|详细内容)';
   static const _viewVerb = r'(?:查看|查阅|读取|调取|读出|展示|贴出|引用|查|看|读|发|给)';
   static final _excludedView = RegExp(
-      '(?:$negative|先不|不)(?:给我|让我|只给)?$_viewVerb?(?:一下)?(?:给我)?(?:完整的?)?$_viewName|'
+      '(?:$negative|先不|不)(?:给我|让我|只)?$_viewVerb?(?:一下)?(?:给我)?(?:完整的?)?$_viewName|'
       '$_viewName(?:就)?(?:$negative|先不|不)(?:给我)?$_viewVerb(?:给我)?' r'[了吧]?$');
   static final _otherSource = RegExp(r'工作区|QQ|群聊|相册|网页|视频|普通聊天',caseSensitive:false);
   late final _roomScope = _scopeRoom();
@@ -112,18 +136,28 @@ class ReadInstruction {
     return (words: words, excludesOriginal: excludesOriginal);
   }
 
+  // Whether to offer a read and how much it may expose are independent.
+  // A feature mentioned as the topic cannot lift an explicit summary limit.
+  late final bool summaryOnly = _roomScope.excludesOriginal ||
+      RegExp(r'(?:只要|只看|只读|仅需|只需|仅看|仅读)(?:已有的?)?摘要').hasMatch(_roomScope.words);
+  late final bool roomRequest = !noRoom && _room.hasMatch(instructionText) &&
+      RegExp(r'^(?:请|帮我|麻烦|我想|再)*(?:查看|查阅|查一下|翻看|回顾|回看|读取?|找一下|核对)')
+          .hasMatch(instructionText) && summaryOnly;
+
   String? get roomView {
-    if (noTools || noRoom || discussion) return null;
+    if (noTools || noRoom) return null;
+    if (summaryOnly) return 'summary';
+    if (discussion) return null;
     final words = _roomScope.words;
-    if (_roomScope.excludesOriginal) return 'summary';
-    if (RegExp(r'(?:只要|只看|仅需|只需)摘要').hasMatch(words)) return 'summary';
     if (_original.hasMatch(words)) return 'transcript';
     if (RegExp(r'详细|具体说了|完整内容|来龙去脉').hasMatch(words)) return 'detail';
     if (RegExp(r'摘要|概括|总结').hasMatch(words)) return 'summary';
     return null;
   }
 
-  bool blocks(String id) => noTools || (id == 'system_self.read' && noSystem) ||
+  bool blocks(String id) => noTools ||
+      (noWeb && (id.startsWith('public_web.') || id == 'image.find_and_save' || id == 'image.web_send')) ||
+      (id == 'system_self.read' && noSystem) ||
       ((id == 'memory.search' || id.startsWith('chat_history.')) && noMemory) ||
       (id.startsWith('room_history.') && noRoom);
 }

@@ -2,6 +2,10 @@
 
 核对基线：2026-12-15 / +586。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.13 按游戏来源处理拒读
+
+[游戏记录查询](../../lib/core/agent/game_record_query.dart)可能早于规划器运行。本地直达、来源排除、上轮话题和重试复用[拒绝读取判断](../../lib/core/agent/read_instruction.dart)。明确要求“别核对山谷最近一竿”时不得从预判或旧话题恢复该查询。明确另查游戏厅时保留独立入口，不能因山谷被排除就把其他游戏也关闭。用[模拟设备](../../test/valley_fishing_test.dart)、[记录查询](../../test/game_record_query_test.dart)和[主聊执行](../../test/r2972_game_route_test.dart)一起核对。
+
 ## 入口与职责
 
 | 入口 | 用途 |

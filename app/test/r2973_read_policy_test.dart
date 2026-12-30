@@ -12,6 +12,39 @@ Set<String> _names(List<Map<String, Object?>> menu) => {
 void main() {
   const none = SemanticToolRoute(available:true);
 
+  test('R29.7.13 深度、补查和重试都不能把本地请求改写成公网许可', () {
+    const entry = OnDemandAgentEntry('联网搜索并打开网页', {'web'});
+    const raw = '不要联网，只查一下我们之前的聊天记录。';
+    const wrong = SemanticToolRoute(kind: 'web', available: true, singleRead: true);
+    expect(OrdinaryReadRoute.resolve(raw, wrong)?.kind, 'memory');
+    for (final text in [raw, '别上网，核对记忆', '不要打开网页，查聊天记录',
+        '不要联网，听说现在上网查会扣费', '不要联网，打开 https://example.org/page 看看']) {
+      final limits = ReadInstruction(text);
+      expect(limits.blocks('public_web.search'), isTrue, reason: text);
+      expect(limits.blocks('public_web.read'), isTrue);
+      expect(limits.blocks('image.web_send'), isTrue);
+      expect(limits.blocks('image.find_and_save'), isTrue);
+      expect(limits.blocks('chat_history.read'), isFalse);
+      for (final menu in [
+        AgentToolPlanner.nativeToolDefinitionsFor(text, deepThinking: true,
+            webSearchRequested: true, semanticToolIds: wrong.toolIds),
+        entry.definitions(entry.toolIds(), latestUserText: text),
+      ]) {
+        final names = _names(menu);
+        expect(names, isNot(contains('public_web_search')));
+        expect(names, isNot(contains('public_web_read')));
+        expect(names, contains('chat_history_read'));
+      }
+      expect(AgentToolPlanner.routeLocally(text)?.calls.any(
+          (c) => c.toolId.startsWith('public_web.')) ?? false, isFalse);
+    }
+    for (final text in ['上次我说过‘不要联网’，这次可以上网查',
+        '她说「别上网」', '不要联网，这次可以上网查', '请上网搜一下天气']) {
+      expect(ReadInstruction(text).blocks('public_web.search'), isFalse, reason: text);
+    }
+    expect(ReadInstruction('不用任何工具，只聊聊天').blocks('public_web.read'), isTrue);
+  });
+
   test('R29.7.3 原话明确查记忆时可复核，未附加网页或写入许可', () {
     for (final hint in const [none, SemanticToolRoute(),
         SemanticToolRoute(kind:'island',available:true),

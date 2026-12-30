@@ -45,6 +45,49 @@ void main() {
   List<ChatMessage> pair(String text,int n) => [
     line(text,n),line('收到。',n+1,role:'assistant')];
   const question = '拉拉米山谷里的3D场景看得到吗？去看看刚才钓到了什么？';
+  test('R29.7.13 拒读不能被上轮鱼获、错误预判或再次核对恢复', () async {
+    final prior = pair('核对山谷最近一竿', 0);
+    for (final raw in ['别核对山谷最近一竿', '别核对山谷刚才那一竿',
+        '别查山谷最近一竿', '不要核对山谷最近一竿', '山谷最近一竿，别核对',
+        '核对山谷最近一竿，算了，别核对了']) {
+      final user = line(raw, 2);
+      for (final hint in [false, true]) {
+        expect(GameRecordQuery.forTurn(user, prior, recordHint: hint), isNull, reason: raw);
+      }
+      expect(GameRecordQuery.forTurn(line('再核对一次', 4), [...prior, ...pair(raw, 2)]),
+          isNull, reason: raw);
+    }
+    final turn = _Turn()..proposals.add(valley.tool);
+    final answer = await turn.ask('你刚才钓到什么了？', recent: ['别核对山谷最近一竿']);
+    expect(turn.menus, isEmpty);
+    expect(turn.reads, isEmpty);
+    expect(answer, isNot(contains('证据-valley')));
+  });
+
+  test('R29.7.13 排除山谷仍可明确核对游戏厅，引用不构成本轮拒绝', () async {
+    final prior = pair('核对山谷最近一竿', 0);
+    for (final raw in ['别核对山谷最近一竿，只查游戏厅最近一竿',
+        '核对游戏厅鱼获，别核对山谷最近一竿', '别核对山谷，查游戏厅']) {
+      final query = GameRecordQuery.forTurn(line(raw, 2), prior, recordHint: true)!;
+      expect(query.excluded, {valley}, reason: raw);
+      expect(query.allows(valley), isFalse);
+      final turn = _Turn()..proposals.add(valley.tool);
+      final answer = await turn.ask(raw, resolved: query, recent: ['山谷'], active: true);
+      expect(turn.reads, [arcade], reason: raw);
+      expect(answer, contains('证据-arcade'));
+      expect(answer, isNot(contains('证据-valley')));
+    }
+    final compare = _Turn();
+    final answer = await compare.ask('别核对山谷最近一竿，分别核对游戏厅和鱼缸岛最近一竿');
+    expect(compare.reads, unorderedEquals([arcade, island]));
+    expect(answer, contains('证据-arcade'));
+    expect(answer, contains('证据-island'));
+    expect(answer, isNot(contains('证据-valley')));
+    final quoted = _Turn();
+    await quoted.ask('她说「别核对山谷最近一竿」，现在请核对山谷最近一竿');
+    expect(quoted.reads, [valley]);
+  });
+
   test('R29.7.7 省略问号和“下”的明确查询，仍只读点名的游戏', () async {
     for (final (raw, source) in const [
       ('帮我查山谷最新鱼获', valley),

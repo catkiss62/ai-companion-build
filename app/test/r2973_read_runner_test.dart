@@ -70,16 +70,87 @@ void main() {
     expect((await read('不用查模型对谈', 'transcript')).status, AgentToolStatus.blocked);
   });
 
+  test('R29.7.13 已归档与暂离对谈的目录、定位、错误视图和重试只返回已有摘要', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    const raw = '查看昨天讨论拍照功能的模型对谈，只要摘要，不要读原文';
+    const secret = '原话独有标记ROOM729';
+    const summary = '已有归档摘要S311';
+    final instant = DateTime(2026, 12, 29, 15).millisecondsSinceEpoch;
+    for (final id in ['ended', 'paused']) {
+      await db.setSetting('${ModelDialogueRepository.roomPrefix}$id', jsonEncode({
+        'version':1, 'id':id, 'status':id, 'title':'拍照功能', 'topic':'手机', 'updated_at':instant,
+        if (id == 'ended') 'archive_summary':summary,
+      }));
+      await db.setSetting('${ModelDialogueRepository.messagePrefix}$id:1', jsonEncode({
+        'id':'message-$id', 'room_id':id, 'sequence':1, 'speaker':'deepseek',
+        'text':secret, 'model':'fixture', 'created_at':instant,
+      }));
+    }
+    final meta = await SemanticToolQuestions.load(db, latestUserText:raw);
+    expect(meta.rooms, hasLength(2));
+    expect(meta.rooms.values.every((r) => r['first_message_at'] == instant), isTrue);
+    expect(jsonEncode(meta.context), isNot(contains(secret)));
+    expect((await SemanticToolQuestions.load(db, latestUserText:'别查模型对谈')).rooms, isEmpty);
+    final runner = AgentToolRunner(db:db, android:AndroidBridge.instance);
+    Future<AgentToolResult> run(String tool, Map<String,String> args, {bool retry=false}) async {
+      final plan = AgentToolPlan(calls:[AgentToolCall(toolId:tool,
+          arguments:{'kind':'model_dialogue', ...args}, reasonTag:'semantic_room_recall')]);
+      return (await runner.runPlan(plan, latestUserText:raw, userMessageId:retry ? '' : 'u',
+          requireExplicitRoomTarget:!retry)).single;
+    }
+    final list = await run('room_history.search', {'query':'拍照功能'});
+    expect(list.resultCount, 2);
+    expect(list.promptData, isNot(contains(secret)));
+    expect((await run('room_history.search', {'query':secret})).succeeded, isFalse);
+    for (final id in ['ended', 'paused']) {
+      for (final view in ['transcript','detail']) {
+        final result = await run('room_history.read', {'room_id':id,'view':view}, retry:view=='detail');
+        expect(result.succeeded, isTrue, reason:result.promptData);
+        expect(result.promptData, contains('"view":"summary"'));
+        expect(result.promptData, contains(id=='ended' ? summary : '暂无归档摘要'));
+        expect(result.promptData, isNot(contains(secret)));
+      }
+    }
+  });
+
+  test('R29.7.13 错误规划和二次尝试在执行器发起网络请求前停止', () async {
+    final db=await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final runner=AgentToolRunner(db:db, android:AndroidBridge.instance);
+    var network=0;
+    const url='https://example.org/refused-729';
+    await HttpOverrides.runZoned(() async {
+      for (final retry in [false,true]) {
+        for (final tool in ['public_web.search','public_web.read']) {
+          final plan=AgentToolPlan(calls:[AgentToolCall(toolId:tool,
+            arguments:tool.endsWith('search') ? {'query':'错误提案'} : {'url':url},
+            reasonTag:'explicit_request')]);
+          final result=(await runner.runPlan(plan, userMessageId:'ask',
+            eventScopeId:'turn', deepThinking:!retry,
+            latestUserText:'不要联网，只查聊天记录里这个链接 $url')).single;
+          expect(result.status, AgentToolStatus.blocked);
+          expect(result.errorCode, 'user_declined_tool');
+        }
+      }
+    }, createHttpClient: (_) {
+      network++;
+      throw StateError('unexpected public request');
+    });
+    expect(network,0);
+  });
+
   const memory = '请查一下长期记忆里我喜欢的颜色';
   const none = SemanticToolRoute(available: true);
   for (final (question, route) in const [
     (memory, none),
+    ('不要联网，只查一下我们之前的聊天记录。', SemanticToolRoute(kind:'web', available:true, singleRead:true)),
     (memory, SemanticToolRoute(kind: 'web', available: true, singleRead: true)),
     ('你的记忆不错，继续聊吧', none),
     ('不用查，聊聊记忆', none),
   ]) {
     test('R29.7.3 $question 预判 ${route.kind}', () async {
-      final lookup = question == memory;
+      final lookup = question == memory || question.startsWith('不要联网');
       final root = await Directory.systemTemp.createTemp('read-route-');
       final previousPaths = PathProviderPlatform.instance;
       PathProviderPlatform.instance = _Paths(root.path);

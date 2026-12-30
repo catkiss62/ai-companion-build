@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
+import 'package:ai_companion_localfirst/core/agent/agent_tool_planner.dart';
 import 'package:ai_companion_localfirst/core/agent/commission_workspace.dart';
+import 'package:ai_companion_localfirst/core/agent/on_demand_agent_entry.dart';
 import 'package:ai_companion_localfirst/core/agent/ordinary_read_route.dart';
 import 'package:ai_companion_localfirst/core/agent/semantic_tool_route.dart';
 import 'package:ai_companion_localfirst/core/agent/work_history_lookup.dart';
@@ -96,6 +98,52 @@ void main() {
     checkFirst(await ask(0, _read));
     await db.insertMessage(message(1, '已读到前一部分。', assistant: true));
   }
+
+  test('R29.7.13 内容问题不移除指定文件，初判和补查都不能换目标', () async {
+    const name = '报告-春季.md';
+    const read = '请读工作区的${name}第二段';
+    const hint = SemanticToolRoute(available: true);
+    const retry = OnDemandAgentEntry(_read, {'workspace'});
+    const wrong = {'name': _name, 'query': _read};
+    await File('${report.parent.path}/$name').writeAsString('第一段不应返回\n\n春季功能标记\n\n第三段不应返回');
+    void checkMenus(String raw, bool available) {
+      for (final menu in [
+        AgentToolPlanner.nativeToolDefinitionsFor(raw, deepThinking: true,
+            semanticToolIds: const {'workspace.lookup'}, semanticReadAuthoritative: true),
+        retry.definitions(retry.toolIds(), latestUserText: raw),
+      ]) {
+        expect(menu.any((d) => (d['function'] as Map)['name'] == 'workspace_lookup'),
+            available, reason: raw);
+      }
+    }
+    var i = 0;
+    for (final raw in ['$read，看看提到了哪些功能', '$read，看看提到了哪些变化',
+        '把工作区的${name}第二段念给我，看看提到了哪些功能']) {
+      checkMenus(raw, true);
+      final route = OrdinaryReadRoute.resolve(raw, hint)!;
+      expect(route.kind, 'workspace');
+      expect(AgentToolPlanner.routeForTurn(raw, route)!.calls.single.toolId, WorkHistoryLookup.tool);
+      final data = _payload(await ask(i++, raw, args: wrong));
+      expect(data['file'], name);
+      expect(data['paragraph'], 2);
+      expect(data['text'], '春季功能标记');
+    }
+    for (final raw in [
+      '工作区有读取${name}第二段，自动总结内容的功能吗？',
+      '我看到有人读工作区的${name}第二段，怎么关掉这项功能？',
+      '工作区有读报告的功能吗？', '工作区有读${name}第二段的功能吗？',
+      '读工作区的${name}第二段的功能上线了吗？', '请看看工作区有读${name}第二段的功能吗？',
+      '「$read，看看提到了哪些功能」', '如果$read，看看提到了哪些功能',
+      '$read，看看提到了哪些功能，别读$name', '不用工具，$read，看看提到了哪些功能',
+    ]) {
+      checkMenus(raw, false);
+      expect(WorkHistoryLookup.explicit(raw), isFalse, reason: raw);
+      _expectRefused(await ask(i++, raw, args: wrong));
+    }
+    final limited = _payload(await ask(i, '$read，看看提到了哪些功能，只确认文件名，不要读正文', args: wrong));
+    expect(limited['matching_files'], [name]);
+    expect(limited['text'], isNull);
+  });
 
   test('R29.7.7 文件名中的功能、清单和时间不改变读取意图', () async {
     const hint = SemanticToolRoute(available: true);

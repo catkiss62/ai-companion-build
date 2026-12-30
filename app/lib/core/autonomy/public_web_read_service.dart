@@ -50,6 +50,7 @@ class PublicWebReadService {
     Iterable<String> historicalKnowledgeIds = const [],
     String? selectedShareCandidateId,
     String? selectedShareThoughtId,
+    bool allowRefresh = true,
     String query = '',
     GenerationCancellationToken? cancellation,
     int limit = 5,
@@ -74,6 +75,11 @@ class PublicWebReadService {
             where: 'id = ?', whereArgs: [id], limit: 1);
         if (rows.isEmpty) continue;
         final row = rows.single;
+        if (!allowRefresh) {
+          final readAt = (row['read_at'] as num?)?.toInt();
+          if (readAt == null || !WebPageEvidence.fresh(row['page_body'] as String? ?? '',
+              DateTime.fromMillisecondsSinceEpoch(readAt), now)) continue;
+        }
         if (id == shareId) {
           // An explicit new-share request must not fall back to history and
           // accidentally deliver the same share twice.
@@ -104,9 +110,13 @@ class PublicWebReadService {
       }
       return (candidateReads, historicalReads);
     });
-    final ready = (await refreshIds([...selection.$1, ...selection.$2],
-        query: query, cancellation: cancellation, limit: limit,
-        onActivity: onActivity)).toSet();
+    // Retain verified local evidence on an offline turn. The final bundle
+    // still checks lifecycle, revocation and the selected version.
+    final selected = [...selection.$1, ...selection.$2];
+    final ready = allowRefresh
+        ? (await refreshIds(selected, query: query, cancellation: cancellation,
+            limit: limit, onActivity: onActivity)).toSet()
+        : selected.toSet();
     cancellation?.throwIfCancelled();
     if (workFence != null && !await db.brainWorkFenceCurrent(workFence!)) {
       return const PublicWebPromptBundle();

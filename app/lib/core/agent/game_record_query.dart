@@ -102,9 +102,13 @@ class GameRecordQuery {
   static final _general = RegExp(
     r'怎么钓|如何钓|哪里钓|能钓到|可以钓|想钓|打算|攻略|技巧|教程|好玩|操作|钓鱼竿|'
     r'明天|能不能钓|想不想钓|钓鱼[吗嘛]');
-  static final _deny = RegExp(
-    r'不要|不用|不必|不许|无需|禁止|不准|不想|不需要|不让|别去|别再|别查|别看|别读|别调用|别用|'
-    r'不查|不看|不读|排除|跳过|(?<!是)不是(?:要查|问|说|查|看)?');
+  static final _exclude = RegExp(
+    r'不要|不用|不必|不许|无需|禁止|不准|不想|不需要|不让|别去|别再|别调用|别用|'
+    r'排除|跳过|(?<!是)不是(?:要查|问|说|查|看)?');
+  // The local fast path, a classifier-suggested retry and recent topic
+  // hints must all respect the same refusal to read a particular source.
+  static bool _declined(String clause) => ReadInstruction.deniesRead(clause) ||
+      ReadInstruction.decline.hasMatch(clause) || _exclude.hasMatch(clause);
   static final _compare = RegExp(r'对比|比较|分别|各自|各钓|哪个|哪边|两边|三个游戏|都查|和|以及|还有|、|与');
   static final _followUp = RegExp(r'^\s*(?:那|还有|那么|再)?\s*(?:呢|也查(?:一下)?|也看看)\s*$');
 
@@ -131,7 +135,8 @@ class GameRecordQuery {
     r'(?:(?:再去|去|重新)?(?:查询|查查?|看看|核对|看)(?:一下|下)?)?@(?:的|那边|里的)?[呢啊呀吧嘛]?'
     r'|(?:请|你|帮我)?(?:只|再|去|再去|重新)?(?:查询|查查?|看看|核对|看)(?:一下|下)?@(?:的|那边|里的)?[呢啊呀吧嘛]?'
     r'|@(?:那边|里)?呢)$');
-  static final _omit = RegExp(r'^(?:不对|错了|查错了)?(?:不是|别查|不查|不要查|不用查|别看)(?:查|看)?@$');
+  static final _omit = RegExp(r'^(?:不对|错了|查错了)?(?:不是(?:查|看)?|'
+      '(?:${ReadInstruction.negative}|不)' r'(?:查查?|看看?|核对))@$');
   static final _sourcePattern = RegExp(_names.values.map((r) => r.pattern).join('|'),
       caseSensitive: false);
 
@@ -178,7 +183,7 @@ class GameRecordQuery {
     var declined = false;
     for (final clause in _direct(text).split(ReadInstruction.split)) {
       if (!sources(clause).contains(GameSource.island)) continue;
-      if (!_deny.hasMatch(clause) && !ReadInstruction.decline.hasMatch(clause)) return false;
+      if (!_declined(clause)) return false;
       declined = true;
     }
     return declined;
@@ -193,7 +198,7 @@ class GameRecordQuery {
       RegExp(r'再|刚才|上次|刚刚|那一|之前|你查错|重新').hasMatch(text) &&
       RegExp(r'查|核实|核对|确认|复查|调取').hasMatch(text) &&
       !_quotes.hasMatch(text) && !text.contains('>') &&
-      !_deny.hasMatch(text) && !ReadInstruction(text).noTools &&
+      !_declined(text) && !ReadInstruction(text).noTools &&
       !_otherDomain.hasMatch(text) && !_action.hasMatch(text) && !_general.hasMatch(text) &&
       !_views.hasMatch(text) &&
       RegExp(r'那一[条笔次]|这[一笔条次个]|刚才的|上次的|鱼获|钓鱼|钓上|收竿|一竿|结果').hasMatch(text);
@@ -253,7 +258,7 @@ class GameRecordQuery {
         if (names.isEmpty && users.moveNext()) {
           final topic = users.current;
           final plain = _direct(topic.content);
-          if (!_deny.hasMatch(plain) && !_otherDomain.hasMatch(plain) &&
+          if (!_declined(plain) && !_otherDomain.hasMatch(plain) &&
               !_action.hasMatch(plain) && !cancelledRead(plain) && sources(plain).isNotEmpty) {
             evidence.add(topic);
           }
@@ -306,7 +311,7 @@ class GameRecordQuery {
     final excluded = <GameSource>{};
     final clauses = <String>[];
     for (final part in s.split(ReadInstruction.split)) {
-      if (_deny.hasMatch(part) || ReadInstruction.decline.hasMatch(part)) {
+      if (_declined(part)) {
         final denied = sources(part);
         // A blanket refusal cannot be undone by tools or prior messages.
         if (denied.isEmpty) return null;
@@ -360,7 +365,7 @@ class GameRecordQuery {
     final result = <GameSource>{};
     for (final line in recent.reversed.take(4)) {
       final plain = _direct(line);
-      if (!_deny.hasMatch(plain)) result.addAll(sources(plain).where(allows));
+      if (!_declined(plain)) result.addAll(sources(plain).where(allows));
     }
     return result.toList();
   }

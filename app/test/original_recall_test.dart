@@ -480,6 +480,61 @@ void main(){
       expect(r.text,isEmpty);
       expect(api.rankings,0);
     });
+    test('R29.7.13 拒读旧聊天不打开索引、不发检索或重排请求，允许读取仍可用', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final real = await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(real.closeForTesting);
+      await real.insertMessage(ChatMessage(id:'prior',role:'user',
+          content:'渡轮船票编号是T713',createdAt:DateTime(2025,12,31,9)));
+      var connections = 0, caches = 0;
+      final api = _Fake();
+      Future<String> search(String query, {bool configured=true}) =>
+          OriginalRecall(real,const OriginalRequest.live(),TurnRecallTrace(),
+            cacheDirectory:() async { caches++; return dir; },
+            connect:() async {
+              connections++;
+              if (!configured) throw const RecallFailure('no configuration');
+              return api;
+            }).search(query:query,now:now,recent:[],excluded:{},factSources:{},alreadyQuoted:{});
+      for (final (enabled,configured) in [(false,false),(true,false),(true,true)]) {
+        await RecallSettings(enabled:enabled,cloud:true).save();
+        for (final raw in ['别翻昨天的聊天记录，只聊船票','别翻昨天的记录，听我说']) {
+          expect(await search(raw,configured:configured),isEmpty);
+        }
+        expect(caches,0);
+        expect(connections,0);
+        expect(api.seen,isEmpty);
+        expect(api.rankings,0);
+      }
+      expect(await search('普通船票是哪个编号？'),contains('T713'));
+      expect(connections,greaterThan(0));
+    });
+
+    test('R29.7.13 日期补取与最终正文输入遵循同一本轮限制', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final real=await AppDatabase.createForTesting(databaseFactoryFfi);
+      addTearDown(real.closeForTesting);
+      const marker='LAMP713';
+      await real.insertMessage(ChatMessage(id:'old', role:'user',
+          content:'小夜灯的船票编号是$marker', createdAt:DateTime(2025,12,31,9)));
+      Future<String> build(String raw, {bool automatic=false}) async {
+        final owner=ChatMessage(id:'current',role:'user',content:raw,createdAt:now);
+        final result=await PromptBuilder(real).buildChatPrompt(
+          now:now, latestUserText:raw, recent:[owner], desire:await real.loadDesire(), thoughts:const [],
+          originalRequest:automatic ? const OriginalRequest.live() : null);
+        return result.messages.map((m)=>m['content']).join('\n');
+      }
+      for (final automatic in [false,true]) {
+        final text=await build('别翻昨天的聊天记录，只聊小夜灯',automatic:automatic);
+        expect(text,isNot(contains(marker)));
+        expect(text,contains('只聊小夜灯'));
+      }
+      // The day reader is the only lookup path enabled here.
+      expect(await build('昨天说过的船票编号是什么？'),contains(marker));
+      expect(SpokenScope.resolve('可以看昨天的聊天记录，但不要说出来',now).admit,isTrue);
+      expect(SpokenScope.resolve('不用工具，只聊聊天',now).admit,isTrue);
+    });
+
     test('live consent off by default, quota failure keeps local lexical recall',()async{
       FlutterSecureStorage.setMockInitialValues({});
       final real=await AppDatabase.createForTesting(databaseFactoryFfi);

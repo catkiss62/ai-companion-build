@@ -2,6 +2,15 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## R29.7.13 读取范围和工具选择
+
+~~~sh
+flutter test --timeout 150s test/r2973_read_policy_test.dart test/r2973_read_runner_test.dart test/r2973_room_policy_test.dart test/r2973_workspace_test.dart test/web_prompt_history_v042109_test.dart
+flutter test --timeout 150s test/original_recall_test.dart test/qq_group_recall_v580_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart test/valley_fishing_test.dart
+~~~
+
+用合成标记区分目录、原话、摘要、网页和不同群的回执。对照明确拒读、改口授权、旁人引用、只问能力和获准的独立来源。检查模型初判错误、主动补查和重试时的实际调用次数，还要查自动召回与正文输入。分项入口见[工具](AGENT.md)、[房间](ROOMS.md)、[记忆](MEMORY.md)、[游戏记录](CEDAR.md)、[QQ](QQ.md)。
+
 ## R29.7.12 执行前的授权与撤回
 
 ~~~sh

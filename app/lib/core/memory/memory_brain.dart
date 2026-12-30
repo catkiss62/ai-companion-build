@@ -6,6 +6,7 @@ import 'turn_recall_trace.dart';
 import 'spoken_scope.dart';
 import '../database/qq_context_evidence.dart';
 import '../models/chat_message.dart';
+import '../models/conversation_summary.dart';
 import '../database/app_database.dart';
 import '../models/memory_item.dart';
 import 'memory_admission_policy.dart';
@@ -102,7 +103,9 @@ class MemoryBrain {
                 enforceCooldown: false).strongEvidence).toList(),
             before: cutoff, notBefore: window?.from, excluded: excludedAssistantSources,
             requireStoredSeed: true, valleyTopic: valleyTopic);
-    final summaryCandidates = retrievalMode == 'proactive'
+    final summaryCandidates = !spoken.admit
+        ? const <ConversationSummary>[]
+        : retrievalMode == 'proactive'
         ? (await db.recentConversationSummaries(limit: 8))
             .where((s) => (summaryBefore == null || s.toAt.isBefore(summaryBefore)) &&
                 MemoryRetrievalPolicy.hasDirectTextEvidence(query, s.summary)).take(2).toList()

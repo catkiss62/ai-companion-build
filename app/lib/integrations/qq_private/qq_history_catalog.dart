@@ -43,7 +43,7 @@ class QqHistoryCatalog {
     r'[「“『"]([^」”』"\n]{1,80})[」”』"]\s*(?=(?:这个|那个|里?的)?群|里的(?:聊天记录|消息|记录))');
   static const _command =
     r'(?:你能不能|你能|你可以|我想|请你|请|帮我|能不能|可以|还是|再|麻烦你)?'
-    r'(?:查看|看看?|查查?|翻翻?|搜搜?|读取?|调取|换成|换到|切换到|改查|改看|换查|换看)(?:到了?|一下|下)?\s*';
+    r'(?:查看|看看?|查查?|翻翻?|搜搜?|检索|核对|读取?|调取|换成|换到|切换到|改查|改看|换查|换看)(?:到了?|一下|下)?\s*';
   static final _directGroup = RegExp(
     r'(?:^|[，,。；;\n])\s*' + _command +
     r'[「“『"]?([^\s，。！？；,;「“『"」”』]{1,60}?群)[」”』"]?'
@@ -106,23 +106,54 @@ class QqHistoryCatalog {
     final clause=_targetClause(query);
     return _explicitGroup(clause)!=null || RegExp(r'这个群|那个群|名为|叫.{1,80}的群').hasMatch(clause);
   }
+
+  // Apply the same source boundary to routing metadata, automatic recall
+  // and tool reads. A denied lookup must end before opening the directory.
+  static RegExpMatch? _denial(String text) =>
+      ReadInstruction.decline.firstMatch(text) ?? ReadInstruction.deniedRead(text);
+
+  static bool restricted(String raw) => _scope(raw).restricted;
+  static String ownerCue(String raw) => _scope(raw).cue;
+
+  Future<List<Map<String,Object?>>> listForTurn(String raw, {int resetAt = 0}) async {
+    final scope = _scope(raw);
+    if (!scope.restricted) return list(resetAt: resetAt);
+    final cue = scope.cue;
+    if (cue.isEmpty) return const [];
+    final kind = kindFor(cue);
+    if (kind == 'private') return list(kind: kind, resetAt: resetAt);
+    if (kind != 'group') return const [];
+    return namedMatches(cue, await list(kind: kind, resetAt: resetAt));
+  }
+
   // Resolve the owner's words before accepting any model query or cursor.
-  static String ownerCue(String raw) {
+  static ({String cue, bool restricted}) _scope(String raw) {
     final instruction = ReadInstruction(raw);
-    if (instruction.noTools) return '';
+    if (instruction.noTools) return (cue: '', restricted: true);
     final text = instruction.text;
-    if (text != raw.trim() && !RegExp(r'查|看|翻|找|搜|读|消息|记录|说了|聊了|什么|谁').hasMatch(text)) return '';
-    final normalized = text.replaceAll(RegExp(r'(?:只|仅)(?=查|看|翻|搜|读)'), '');
-    if (!ReadInstruction.decline.hasMatch(normalized)) return normalized;
+    if (text != raw.trim() && !RegExp(r'查|看|翻|找|搜|检索|核对|读|消息|记录|说了|聊了|什么|谁').hasMatch(text)) {
+      return (cue: '', restricted: _denial(text) != null);
+    }
+    final normalized = text.replaceAll(RegExp(r'(?:只|仅)(?=查|看|翻|搜|检索|核对|读)'), '');
+    if (_denial(normalized) == null) return (cue: normalized, restricted: false);
     final kept = <String>[];
+    var restricted = false;
     for (final clause in normalized.split(ReadInstruction.split)) {
-      final denial = ReadInstruction.decline.firstMatch(clause);
+      final denial = _denial(clause);
       if (denial == null) {
         kept.add(clause);
         continue;
       }
       final object = clause.substring(denial.end);
-      if (RegExp(r'系统|工作区|报告-|天气').hasMatch(object) && !object.contains('群')) continue;
+      // An independent App or room restriction cannot cancel the owner's
+      // QQ lookup. A bare refusal, however, still stops the active lookup.
+      if (!ReadInstruction.stopsLookup(clause) &&
+          !RegExp(r'群|私聊|QQ', caseSensitive: false).hasMatch(clause)) {
+        final limits = ReadInstruction(clause);
+        if (limits.noMemory || limits.noRoom || limits.noWeb ||
+            RegExp(r'系统|工作区|报告-|天气').hasMatch(object)) continue;
+      }
+      restricted = true;
       final denied = _explicitGroup('查$object')?.toLowerCase();
       final allowed = _explicitGroup(_targetClause(kept.join('，')))?.toLowerCase();
       // Before resolving directory IDs, either label may have the spoken
@@ -132,7 +163,11 @@ class QqHistoryCatalog {
       kept.clear();
     }
     final cue = kept.join('，').trim();
-    return _explicitGroup(cue) != null || kindFor(cue)=='private' ? cue : '';
+    // After a refusal, merely mentioning another group is not a new grant.
+    final allowed = !restricted || kept.any((part) =>
+        RegExp('^' + _command).hasMatch(part.trimLeft()) &&
+        (_explicitGroup(part) != null || kindFor(part) == 'private'));
+    return (cue: allowed ? cue : '', restricted: restricted);
   }
 
   static bool request(String query) {
@@ -140,7 +175,7 @@ class QqHistoryCatalog {
     if(RegExp(r'^(?:请|先|你)?(?:不要|不用|别|无需)|^(?:如果|假如|假设|比如|[>“「"])').hasMatch(text)) return false;
     if(RegExp(r'开发|实现|设计|新增功能|修改代码|接口怎么|怎么接入|如何接入').hasMatch(text)) return false;
     return (kindFor(text)!='all' || RegExp(r'QQ.{0,10}(历史|记录|说过|聊过)',caseSensitive:false).hasMatch(text)) &&
-      (RegExp(r'看|查|读|找|翻|记得|记录|内容|说了|聊了|说过|聊过|哪些群|什么群|群列表').hasMatch(text) ||
+      (RegExp(r'看|查|读|找|翻|检索|核对|记得|记录|内容|说了|聊了|说过|聊过|哪些群|什么群|群列表').hasMatch(text) ||
        _switch.hasMatch(text));
   }
   static Map<String,Object?> entry(Map<String,Object?> row)=>{

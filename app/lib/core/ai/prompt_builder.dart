@@ -2,6 +2,7 @@ import '../memory/valley_memory_origin.dart';
 import '../memory/turn_recall_trace.dart';
 import '../memory/original_recall.dart';
 import '../memory/spoken_scope.dart';
+import '../agent/read_instruction.dart';
 import '../fishbowl/island_service.dart';
 import '../fishbowl/island_notebook.dart';
 import '../rules/user_address_policy.dart';
@@ -221,6 +222,10 @@ class PromptBuilder {
     final wake = await DailyWakeStore.read(await db.database, instant);
     final weatherContext = await WeatherContext.forPrompt(db, instant);
     final baseQuery = (retrievalQuery ?? latestUserText).trim();
+    // Instructions come from the owner, never OCR, an attachment description
+    // or a planner's rewritten search query.
+    final ownerText = responseUserText ?? latestUserText;
+    final limits = mode == PromptGenerationMode.userTurn ? ReadInstruction(ownerText) : null;
     var latestUserMessageId = '';
     if (mode == PromptGenerationMode.userTurn) {
       for (final message in recent.reversed) {
@@ -246,7 +251,7 @@ class PromptBuilder {
         : await memoryBrain.buildContext(
             memoryQuery,
             relevantLimit: memoryLimit,
-            ownerText: latestUserText,
+            ownerText: ownerText,
             qqHistory: mode == PromptGenerationMode.userTurn &&
                     retrievalQuery == null
                 ? recent.reversed.where((m) => m.id != latestUserMessageId)
@@ -303,12 +308,13 @@ class PromptBuilder {
         : baseQuery;
     final spokenScope = SpokenScope.resolve(historyQuery, instant,
         qqLookup: memoryContext?.qqLookup ?? false);
-    final requestedHistoryDay = mode == PromptGenerationMode.userTurn &&
+    final allowHistory = limits?.noMemory != true;
+    final requestedHistoryDay = allowHistory && mode == PromptGenerationMode.userTurn &&
             retrievalQuery == null && !freshTopicSourceOnly && !worldBookContext.hasRoleplay
         ? spokenScope.window?.from
         : null;
     var originals='';
-    if(spokenScope.admit && originalRequest!=null && recallTrace!=null && memoryContext!=null &&
+    if(allowHistory && spokenScope.admit && originalRequest!=null && recallTrace!=null && memoryContext!=null &&
         !worldBookContext.hasRoleplay && !freshTopicSourceOnly && retrievalQuery==null &&
         nsfwActive!=true && nsfwReferenceActive!=true && originalQuery!=null){
       originals=await OriginalRecall(db,originalRequest,recallTrace).search(
@@ -376,7 +382,7 @@ class PromptBuilder {
       latestUserText: responseUserText ?? latestUserText,
       proactive: mode == PromptGenerationMode.proactive,
     );
-    final backgroundRecall = !freshTopicSourceOnly && !worldBookContext.hasRoleplay && nsfwActive != true &&
+    final backgroundRecall = allowHistory && !freshTopicSourceOnly && !worldBookContext.hasRoleplay && nsfwActive != true &&
         dialogueExpressionPlan.mode == DialogueResponseMode.casual
         ? await BackgroundRecallStore(db).select(now: instant) : null;
     final dreamContext = await DreamStore(db).prompt(
@@ -490,6 +496,7 @@ class PromptBuilder {
       selectedShareCandidateId: mode == PromptGenerationMode.proactive
           ? selectedPublicWebCandidateId : null,
       selectedShareThoughtId: selectedPublicWebThoughtId,
+      allowRefresh: limits?.noWeb != true && limits?.noTools != true,
       query: query, cancellation: webCancellationToken,
       onActivity: onWebReadActivity,
     );

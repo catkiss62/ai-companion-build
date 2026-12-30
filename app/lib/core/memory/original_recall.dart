@@ -156,6 +156,8 @@ class OriginalRecall {
       required List<ChatMessage> recent,required Set<String> excluded,
       required Set<String> factSources, required Set<String> alreadyQuoted}) async {
     if(_exam!=db.isSimulation || query.trim().isEmpty) return '';
+    final spoken = SpokenScope.resolve(query, now);
+    if (spoken.kind == SpokenScopeKind.declined) return '';
     _clock.start();
     OriginalIndexLease? lease;
     var discard = false;
@@ -180,7 +182,7 @@ class OriginalRecall {
       });
       open = true;
       try{
-        return await _retrieve(query,now,recent,excluded,factSources,alreadyQuoted);
+        return await _retrieve(query,now,recent,excluded,factSources,alreadyQuoted,spoken);
       }finally{
         await _cache.close();
         open = false;
@@ -674,8 +676,7 @@ class OriginalRecall {
   }
 
   Future<String> _retrieve(String query,DateTime now,List<ChatMessage> recent,
-      Set<String> excluded,Set<String> facts,Set<String> quoted) async{
-    final scope=SpokenScope.resolve(query,now);
+      Set<String> excluded,Set<String> facts,Set<String> quoted,SpokenScope scope) async{
     if(!scope.admit){
       _stats['route']=scope.kind.name;
       return '';

@@ -10,13 +10,14 @@ class OrdinaryReadRoute {
       {bool workspaceContinuation = false}) {
     final limits = ReadInstruction(raw);
     final text = limits.instructionText;
-    if (limits.noTools || (limits.discussion || text.isEmpty) &&
-        const {'workspace','memory','room'}.contains(hint.kind)) {
-      return const SemanticToolRoute(available:true);
-    }
-    if (text.isEmpty || limits.discussion || text.startsWith(InspectionSections.command)) return null;
     final workspace = WorkHistoryLookup.explicit(raw) ||
         workspaceContinuation && WorkHistoryLookup.followup(raw);
+    final discussion = limits.discussion && !limits.roomRequest;
+    if (limits.noTools || ((discussion && !workspace || text.isEmpty) &&
+        const {'workspace','memory','room'}.contains(hint.kind))) {
+      return const SemanticToolRoute(available:true);
+    }
+    if (text.isEmpty || discussion && !workspace || text.startsWith(InspectionSections.command)) return null;
     final parsed = RoomHistoryRequest.parse(text);
     final view = limits.roomView;
     final dialogue = RegExp(r'对谈|模型对话室|两个模型').hasMatch(text) ||
@@ -28,7 +29,7 @@ class OrdinaryReadRoute {
     final command = RegExp(r'查阅|查看|查一下|翻看|回顾|回看|读取?|找一下|贴出|核对|比较|对比').hasMatch(text);
     final recall = command || view != null &&
         RegExp(r'给我|告诉我|是什么|怎么说|说了什么|我要|想看|只要|[？?]').hasMatch(text);
-    final room = !limits.noRoom &&
+    final room = !discussion && !limits.noRoom &&
         !RegExp(r'创建|新建|新增|开发|实现|改成|修改|界面|设置|能不能看到|是否应该').hasMatch(text) &&
         (parsed != null && (!hint.available || hint.kind == 'room' || command || view != null) ||
         (dialogue || immersive) && recall ||
@@ -40,7 +41,8 @@ class OrdinaryReadRoute {
       if (room) 'room',
     };
     if (kinds.isEmpty) {
-      if (hint.kind == 'room' && limits.noRoom || hint.kind == 'memory' && limits.noMemory) {
+      if (hint.kind == 'room' && limits.noRoom || hint.kind == 'memory' && limits.noMemory ||
+          hint.kind == 'web' && limits.noWeb) {
         return const SemanticToolRoute(available:true);
       }
       return null;

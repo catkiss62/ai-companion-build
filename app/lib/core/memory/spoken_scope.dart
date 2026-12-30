@@ -1,7 +1,8 @@
+import '../agent/read_instruction.dart';
 import '../database/qq_context_evidence.dart';
 import 'original_policy.dart';
 
-enum SpokenScopeKind { ordinary, dated, externalArchive, invalidDate }
+enum SpokenScopeKind { ordinary, dated, externalArchive, invalidDate, declined }
 
 /// A null calendar window can mean several different things. Only an ordinary
 /// question without a time constraint may search all eligible App history.
@@ -45,6 +46,9 @@ class SpokenScope {
   }
 
   static SpokenScope resolve(String raw, DateTime now, {bool qqLookup=false}) {
+    // Apply the owner's refusal before resolving any date. An empty window
+    // alone would mean an unrestricted query to some callers.
+    if (ReadInstruction(raw).noMemory) return const SpokenScope._(SpokenScopeKind.declined);
     final q = raw.trim();
     final outside = qqLookup || QqContextEvidence.archiveRequest(q) ||
         SpokenWindow.outside(q) ||

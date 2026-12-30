@@ -56,6 +56,28 @@ void main() {
   });
   tearDown(() async => db.closeForTesting());
 
+  test('R29.7.13 no new web access during prompt assembly, including a stale selected page', () async {
+    final thought = (await db.thoughtById('selected-web-thought'))!;
+    final builder = PromptBuilder(db, webReader: (page, _, __) async {
+      reads++;
+      return page.copyWith(pageBody: 'unexpected-network-739 $body', readAt: DateTime.now());
+    });
+    Future<String> prompt(String raw) async {
+      final built = await builder.buildChatPrompt(latestUserText:raw, recent:const [],
+          desire:await db.loadDesire(), thoughts:[thought], historicalWebIds:[id],
+          selectedPublicWebCandidateId:id);
+      return built.messages.map((m)=>m['content']).join('\n');
+    }
+    for (final raw in ['不要联网，只查聊天记录', '不用任何工具，只聊聊天']) {
+      expect(await prompt(raw), isNot(contains(body)));
+      expect(reads, 0);
+    }
+    expect(await prompt('这次可以上网查座头鲸的歌声'), contains('unexpected-network-739'));
+    expect(reads, 1);
+    expect(await prompt('不要联网，只用已有资料'), contains('unexpected-network-739'));
+    expect(reads, 1);
+  });
+
   test('actual ordinary prompt includes selected history body and specific expression evidence', () async {
     final thought = (await db.thoughtById('selected-web-thought'))!;
     final built = await PromptBuilder(db, webReader: (page, _, __) async {

@@ -162,7 +162,11 @@ class NsfwContextRouter {
       state: await CedarToyActivityStore(db).loadState(),
       works: creativeTargets ?? await CreativeStore(db).conversationTargets(recent),
       catalog: await CedarToyActivityStore(db).loadCatalog());
-    final toolQuestions = await SemanticToolQuestions.load(db);
+    // Attachment descriptions help classify the topic but cannot authorize
+    // a broader directory than the owner requested.
+    final owner = recent.where((m) => m.isUser && m.id == turnId).lastOrNull;
+    final toolQuestions = await SemanticToolQuestions.load(db,
+        latestUserText: owner?.content ?? latestUserText);
     final videoTimes = videoReviewCandidates(latestUserText);
     final details = <String, JevChoiceDecision>{};
     final jev = await jevGateway.chooseMany(

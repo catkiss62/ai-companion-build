@@ -57,13 +57,15 @@ class RoomHistoryReader {
   }
   static String hash(Object value)=>sha256.convert(utf8.encode(jsonEncode(value))).toString();
 
-  Future<RoomHistoryRecord?> _room(DatabaseExecutor tx,String kind,String id,{bool messages=true,bool timeMetadata=false}) async {
+  Future<RoomHistoryRecord?> _room(DatabaseExecutor tx,String kind,String id,{bool messages=true,bool timeMetadata=false,bool summaryOnly=false}) async {
     if(kind=='model_dialogue') {
       final room=ModelDialogueRoom.decode(await SqliteSettingsReader.read(tx,'${ModelDialogueRepository.roomPrefix}$id'));
       if(room==null||room.deleted)return null;
       final list=<Map<String,Object?>>[];
       final messageTimes=<int>[];
-      if(messages || timeMetadata) {
+      if (!messages && timeMetadata && summaryOnly) {
+        messageTimes.addAll(await ModelDialogueRepository.messageTimes(tx, id));
+      } else if (messages || timeMetadata) {
         final prefix='${ModelDialogueRepository.messagePrefix}$id:';
         final rows=await tx.query('settings',columns:['key'],where:'key >= ? AND key < ?',whereArgs:[prefix,'$prefix\uffff'],orderBy:'key');
         for(final row in rows) {
@@ -137,7 +139,7 @@ class RoomHistoryReader {
       final rows=await tx.query('settings',columns:['key'],where:'key >= ? AND key < ?',whereArgs:[p,'$p\uffff']);
       for(final row in rows) {
         final id=(row['key'] as String).substring(p.length);
-        final r=await _room(tx,'model_dialogue',id,messages:false,timeMetadata:true);if(r!=null)candidates.add(r);
+        final r=await _room(tx,'model_dialogue',id,messages:false,timeMetadata:true,summaryOnly:summaryOnly);if(r!=null)candidates.add(r);
       }
     }
     if(kind=='all'||kind=='immersive') {
@@ -214,7 +216,7 @@ class RoomHistoryReader {
     // A paused or not-yet-archived dialogue normally previews recent lines.
     // Explicit summary requests must never inherit those lines, even on retry.
     Future<RoomHistoryRecord?> snapshot(DatabaseExecutor tx) =>
-        _room(tx,kind,id,messages:!summaryOnly,timeMetadata:summaryOnly);
+        _room(tx,kind,id,messages:!summaryOnly,timeMetadata:summaryOnly,summaryOnly:summaryOnly);
     final room=await db.readSourceSnapshot(workFence:fence,read:snapshot);
     if(room==null)return _empty(tool,'房间不存在或已删除');
     cancellation?.throwIfCancelled();

@@ -69,6 +69,24 @@ class ModelDialogueRepository {
   Future<ModelDialogueRoom?> roomById(String id) async {
     final room=await _room(await db.database,id);return room?.deleted==true?null:room;
   }
+  // A summary-only lookup needs dates, never the text in the same JSON row.
+  // Older SQLite builds without JSON functions must not fall back to loading
+  // messages for this purpose. A missing date stays unknown.
+  static Future<List<int>> messageTimes(DatabaseExecutor sql, String id) async {
+    final prefix = '$messagePrefix$id:';
+    try {
+      final rows = await sql.rawQuery(
+        "SELECT CASE WHEN json_valid(value) THEN CASE WHEN json_extract(value,'\$.room_id')=? "
+        "THEN json_extract(value,'\$.created_at') END END AS said_at "
+        "FROM settings WHERE key >= ? AND key < ? ORDER BY key",
+        [id, prefix, '$prefix\uffff']);
+      return [for (final row in rows) if (row['said_at'] is num) (row['said_at'] as num).toInt()];
+    } on DatabaseException catch (error) {
+      if (!error.toString().toLowerCase().contains('no such function: json_')) rethrow;
+      return const [];
+    }
+  }
+
   Future<List<ModelDialogueMessage>> messagesForRoom(String id) async =>
       (await db.database).transaction((txn)=>_messages(txn,id));
 

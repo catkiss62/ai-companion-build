@@ -23,6 +23,17 @@ bool _canFinish(SemanticToolRoute route) => route.canFinishAfterSummary(
 void main() {
   const original = '读刚结束的模型对谈，给我原话';
 
+  test('R29.7.13 话题中的功能不撤销用户指定的摘要上限', () {
+    const raw = '查看昨天讨论拍照功能的模型对谈，只要摘要，不要读原文';
+    final wrong = SemanticToolRoute.decode({..._summary.toJson(), 'view': 'transcript'});
+    final resolved = _effective(raw, wrong);
+    expect(resolved.directPlan!.calls.single.arguments['view'], 'summary');
+    expect(_effective(raw, const SemanticToolRoute(available:true)).discoveryPlan, isNotNull);
+    expect(ReadInstruction('查看模型对谈，不要只读摘要，给我原话').roomView, 'transcript');
+    expect(_effective('如果查看拍照功能的模型对谈，只要摘要呢？',
+        const SemanticToolRoute(available:true)).needsTools, isFalse);
+  });
+
   test('R29.7.7 排除原文不能把摘要升级成逐字稿，也不能反向排除用户要的原话', () {
     final wrong = SemanticToolRoute.decode({..._summary.toJson(), 'view': 'transcript'});
     for (final text in [

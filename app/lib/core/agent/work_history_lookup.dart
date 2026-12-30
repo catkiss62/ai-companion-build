@@ -23,7 +23,7 @@ class WorkHistoryLookup {
   static String _scope(String raw) {
     final instruction = ReadInstruction(raw);
     final command = instruction.instructionText;
-    if (instruction.noTools || RegExp(r'假设|假如|如果|举例|开玩笑|比如|能否实现|功能|误判|进入工作模式|设计成|转述|转告|带话').hasMatch(command) ||
+    if (instruction.noTools || RegExp(r'假设|假如|如果|举例|开玩笑|比如|能否实现|误判|进入工作模式|设计成|转述|转告|带话').hasMatch(command) ||
         RegExp(r'(?:别|不要|不用|不必|先不|停止|取消)(?:再)?(?:继续|接着|往下|续)读|(?:^|[，。！？,])\s*算了[。！!\s]*$').hasMatch(command)) return '';
     final parts = <String>[];
     for (final clause in instruction.text.split(ReadInstruction.split)) {
@@ -47,6 +47,17 @@ class WorkHistoryLookup {
       if (RegExp(r'改(?:读|看|查|为)|换成').hasMatch(masked) && _filename.hasMatch(clause)) parts.clear();
       parts.add(clause);
     }
+    // A question about a feature cannot grant a read. A separate, explicit
+    // file request still stands after applying all refusals and corrections.
+    if (command.contains('功能') && !parts.any((part) {
+      if (!_filename.hasMatch(part)) return false;
+      final masked = ReadInstruction.maskWorkspaceNames(part);
+      if (masked.contains('功能')) return false;
+      final request = masked.trimLeft().replaceFirst(
+          RegExp(r'^(?:请你?|帮我|给我|麻烦你?|在工作区(?:里)?|先|再|\s)*'), '');
+      return RegExp(r'^(?:读|查|看|打开|念)').hasMatch(request) ||
+          RegExp(r'^(?:把|将)').hasMatch(request) && _aloud.hasMatch(request);
+    })) return '';
     return parts.join('，').trim();
   }
 

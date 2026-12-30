@@ -35,7 +35,9 @@ void main() {
   sqfliteFfiInit();
 
   const island = SemanticToolRoute(kind: 'island', available: true, multiStep: true);
+  const withdrawn = '别核对山谷最近一竿';
   for (final (question, route) in const [
+    (withdrawn, SemanticToolRoute(kind: 'game_record', available: true)),
     ('好，再去查查', island),
     ('我说的是山谷，不是鱼缸岛', island),
     ('查错了，不是鱼缸岛，是山谷', island),
@@ -45,7 +47,9 @@ void main() {
     ('是查山谷的', SemanticToolRoute(available: true)),
     ('好，再去查查', SemanticToolRoute()),
   ]) {
-    test('R29.7.2 山谷续问 $question 预判 ${route.available ? route.kind : "缺失"} 歧义=${route.uncertain} 只读原来源', () async {
+    final declined = question == withdrawn;
+    test(declined ? 'R29.7.13 已有上轮山谷话题，本轮拒绝优先于记录预判' :
+        'R29.7.2 山谷续问 $question 预判 ${route.available ? route.kind : "缺失"} 歧义=${route.uncertain} 只读原来源', () async {
       final root = await Directory.systemTemp.createTemp('game-route-');
       final previousPaths = PathProviderPlatform.instance;
       PathProviderPlatform.instance = _Paths(root.path);
@@ -77,7 +81,10 @@ void main() {
           final unbound = jsonEncode(body['messages'])
               .contains(const FishingFailure('unbound').message);
           sawUnbound = sawUnbound || unbound;
-          final delta = {'content': unbound ? '「要先确认绑定，我还没查到。」' : '{}'};
+          final helper = (body['tools'] as List? ?? const []).isEmpty &&
+              (body.containsKey('max_tokens') || body.containsKey('max_completion_tokens'));
+          final delta = {'content': unbound ? '「要先确认绑定，我还没查到。」' :
+              declined && !helper ? '「好，那就不看了。」' : '{}'};
           final frame = jsonEncode({'choices': [{'delta': delta, 'finish_reason': 'stop'}]});
           return http.Response.bytes(
             utf8.encode('data: $frame\n\ndata: [DONE]\n\n'), 200,
@@ -138,10 +145,16 @@ void main() {
       expect(replayed?.available, route.available);
       expect(replayed?.multiStep, route.multiStep);
       expect(replayed?.uncertain, route.uncertain);
-      expect(await (await db.database).query('agent_tool_outcomes', columns: ['tool_id', 'status']),
-          [{'tool_id': 'valley.latest_fishing', 'status': 'no_result'}]);
-      expect(offered, isEmpty, reason: '有明确来源，不应另开岛上行动或游戏选择');
-      expect(sawUnbound, isTrue, reason: '正文必须收到本轮未绑定的真实结果');
+      final outcomes = await (await db.database).query('agent_tool_outcomes', columns: ['tool_id', 'status']);
+      if (declined) {
+        expect(outcomes, isEmpty);
+        expect(offered, isNot(contains('valley_latest_fishing')));
+        expect(sawUnbound, isFalse, reason: '拒读不应生成或注入山谷未绑定回执');
+      } else {
+        expect(outcomes, [{'tool_id': 'valley.latest_fishing', 'status': 'no_result'}]);
+        expect(offered, isEmpty, reason: '有明确来源，不应另开岛上行动或游戏选择');
+        expect(sawUnbound, isTrue, reason: '正文必须收到本轮未绑定的真实结果');
+      }
       expect((await db.messageById('u'))?.content, question);
     });
   }
