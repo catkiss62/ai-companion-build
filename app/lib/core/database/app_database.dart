@@ -9164,6 +9164,7 @@ class AppDatabase {
     CreativeShare? creativeShare,
     QqShareOffer? qqShare,
     String? proactiveTriggerReason,
+    String? autonomousBehaviorEventId,
     bool enforceProactiveBudget = false,
     bool proactiveGameShare = false,
     bool directVideoShare = false,
@@ -9364,6 +9365,27 @@ class AppDatabase {
         if (!await _markPublicWebShareOutcomeTxn(txn, expectedPublicWebShare.candidateId,
             outcome: 'shared', instant: sentAt, messageId: message.id)) throw StateError('public_web_commit_lost');
         await _commitPublicWebThoughtTxn(txn, expectedPublicWebShare, message.id, sentAt);
+      }
+      // The chat, quota and selected action share the same commit boundary.
+      // A page staged during this heartbeat did not have a reliable topic
+      // when selected. Only the verified delivery can supply that identity.
+      if (autonomousBehaviorEventId != null) {
+        final topic = (feedback?['topic_key'] as String? ?? '').trim().toLowerCase();
+        final verifiedWeb = expectedPublicWebShare != null &&
+            topic == 'public_web_candidate:${expectedPublicWebShare.candidateId.toLowerCase()}' &&
+            feedback?['thought_id'] == expectedPublicWebShare.thoughtId;
+        final finished = await txn.update('autonomous_behavior_events', {
+          'status': 'completed',
+          'reason_tag': 'delivered',
+          'finished_at': sentAt.millisecondsSinceEpoch,
+        }, where: "id = ? AND status = 'selected'", whereArgs: [autonomousBehaviorEventId]);
+        if (finished == 1 && verifiedWeb) {
+          await txn.update('autonomous_behavior_events', {
+            'topic_hash': sha256.convert(utf8.encode(topic)).toString(),
+            'intent_kind': message.proactiveIntent,
+          }, where: "id = ? AND behavior_kind = 'public_web_share'",
+              whereArgs: [autonomousBehaviorEventId]);
+        }
       }
       return null;
     });
@@ -12361,6 +12383,7 @@ class AppDatabase {
 
   Future<bool> applyThoughtResponseOutcomeAtomic({
     required String thoughtId,
+    String? expectedOutboundMessageId,
     required String outcome,
     required double resolution,
     required String responseMessageId,
@@ -12382,6 +12405,8 @@ class AppDatabase {
       final rows = await txn.query('thoughts', where: 'id = ?', whereArgs: [thoughtId], limit: 1);
       if (rows.isEmpty) return false;
       final thought = CompanionThought.fromDb(rows.first);
+      if (expectedOutboundMessageId != null &&
+          thought.lastOutboundMessageId != expectedOutboundMessageId) return false;
       final now = DateTime.now();
       final r = resolution.clamp(0.0, 1.0).toDouble();
       final base = max(thought.residualStrength, thought.strength);
@@ -19526,23 +19551,46 @@ class AppDatabase {
     return rows.isEmpty ? null : ProactiveFeedback.fromDb(rows.first);
   }
 
-  Future<void> resolveProactiveFeedback({
+  // Keep the first observed return while leaving authorship unassigned.
+  // A later explicit answer can still bind this or an earlier delivery.
+  Future<void> recordProactiveReturn({
+    required String id, required int latencySeconds, required String responseBucket,
+  }) async {
+    final db = await database;
+    await db.update('proactive_feedback', {
+      'response_latency_seconds': latencySeconds,
+      'response_bucket': responseBucket,
+      'outcome': 'returned',
+    }, where: "id = ? AND response_bucket = 'pending' AND user_response_message_id IS NULL "
+        "AND processed_at IS NULL", whereArgs: [id]);
+  }
+
+  Future<bool> resolveProactiveFeedback({
     required String id,
     required String userResponseMessageId,
     required int latencySeconds,
     required String responseBucket,
     required int userTextLength,
     required double responseQuality,
+    TurnContextSource? evidence,
   }) async {
     final db = await database;
-    await db.update('proactive_feedback', {
-      'user_response_message_id': userResponseMessageId,
-      'response_latency_seconds': latencySeconds,
-      'response_bucket': responseBucket,
-      'user_text_length': userTextLength,
-      'response_quality': responseQuality.clamp(0.0, 1.0),
-      'outcome': 'response_received',
-    }, where: 'id = ?', whereArgs: [id]);
+    return db.transaction((tx) async {
+      if (evidence != null && !await evidence.current(tx)) return false;
+      // An explicit reply can follow the user's initial return. Keep the
+      // original timing sample and bind the later message only as evidence.
+      final changed = await tx.rawUpdate('''
+        UPDATE proactive_feedback SET user_response_message_id = ?,
+          response_latency_seconds = COALESCE(response_latency_seconds, ?),
+          response_bucket = CASE WHEN response_bucket = 'pending' THEN ? ELSE response_bucket END,
+          user_text_length = ?, response_quality = ?, outcome = 'response_received'
+        WHERE id = ? AND processed_at IS NULL AND user_response_message_id IS NULL
+          AND outcome IN ('pending','returned') AND NOT EXISTS (
+            SELECT 1 FROM proactive_feedback WHERE user_response_message_id = ?)
+      ''', [userResponseMessageId, latencySeconds, responseBucket, userTextLength,
+          responseQuality.clamp(0.0, 1.0), id, userResponseMessageId]);
+      return changed == 1;
+    });
   }
 
   Future<ProactiveFeedback?> proactiveFeedbackForUserResponse(String messageId) async {

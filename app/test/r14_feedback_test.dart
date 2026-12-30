@@ -4,6 +4,9 @@ import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/memory_extractor.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
+import 'package:ai_companion_localfirst/core/desire/proactive_rhythm_engine.dart';
+import 'package:ai_companion_localfirst/core/desire/thought_lifecycle_engine.dart';
+import 'package:ai_companion_localfirst/core/models/desire_state.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,6 +85,132 @@ void main() {
           .extractFromTurn(user:user,assistant:reply);
     } finally { client.close(); }
   }
+
+  for (final scenario in ['island', 'gift', 'old', 'other', 'missing_target',
+      'wrong_quote', 'newer', 'older_tracked', 'two_messages', 'repeat', 'stale', 'settled', 'removed']) {
+    test('R29.7.16 return timing alone cannot satisfy a topic: $scenario', () async {
+      final at = DateTime.now().subtract(const Duration(hours: 2));
+      final rhythm = ProactiveRhythmEngine(db: db, lifecycle: ThoughtLifecycleEngine(db: db));
+      final secondTracked = const {'newer','two_messages','older_tracked'}.contains(scenario);
+      final oldReply = const {'old','repeat','stale','settled','older_tracked'}.contains(scenario);
+      final first = ChatMessage(id:'ask',role:'assistant',content:'山里的雪景你喜欢吗？',
+          isProactive:true,createdAt:at);
+      final second = ChatMessage(id:scenario == 'gift' ? 'gift' : 'fishbowl:orchid',
+          role:'assistant',content:'给你带了朵兰花。',isProactive:true,
+          createdAt:at.add(const Duration(hours:1)));
+      for (final item in [first, second]) {
+        await db.insertMessage(item);
+        if (item == second && !secondTracked) continue;
+        await db.upsertThought(id:item.id, text:item.content, drive:DriveKey.curiosity,
+            kind:'flit',strength:.8,lifecycleState:'acted',lastActedAt:item.createdAt,
+            lastOutboundMessageId:item.id,topicKey:'test.' + item.id);
+        await rhythm.registerSent(message:item, thoughtId:item.id, topicKey:'test.' + item.id,
+            context:const ProactiveRhythmContext(hourBucket:'day',activityContext:'unknown',busyScore:0));
+      }
+      final text = oldReply ? '刚问的山里雪景我也很喜欢' :
+          scenario == 'other' ? '明天看看天气吧' : '岛上这朵兰花真好看';
+      final user = ChatMessage(id:'u',role:'user',content:text,
+          createdAt:at.add(const Duration(minutes:65)));
+      final reply = ChatMessage(id:'a',role:'assistant',content:'知道啦。',
+          createdAt:user.createdAt.add(const Duration(seconds:2)));
+      await db.insertMessage(user);
+      await rhythm.captureUserResponse(user);
+      await rhythm.captureUserResponse(user);
+      if (scenario == 'two_messages') {
+        final next = ChatMessage(id:'u2',role:'user',content:'等会我再来。',
+            createdAt:user.createdAt.add(const Duration(seconds:1)));
+        await db.insertMessage(next);
+        await rhythm.captureUserResponse(next);
+      }
+      await db.insertMessage(reply);
+      final rows = await db.recentProactiveFeedback();
+      expect(rows.first.responseLatencySeconds, secondTracked ? 300 : 3900);
+      expect(rows.first.outcome, 'returned');
+      expect(rows.every((f) => !f.responded && f.topicFit == null && f.timingFit == null), isTrue);
+      expect((await db.thoughtById('ask'))!.lastOutboundMessageId, 'ask');
+      if (secondTracked) expect(rows.last.responseLatencySeconds, isNull);
+      final prompts = <String>[];
+      final client = DeepSeekClient(client:MockClient((request) async {
+        prompts.add(utf8.decode(request.bodyBytes));
+        if (scenario == 'removed') {
+          await sql.delete('messages',where:'id=?',whereArgs:['ask']);
+        }
+        if (scenario == 'stale' || scenario == 'settled') {
+          await sql.update('thoughts', {'last_outbound_message_id':scenario == 'stale' ? 'new-outbound' : null},
+              where:'id=?',whereArgs:['ask']);
+        }
+        final result = {'proactive_followup': {
+          'outcome': const {'island','gift','other'}.contains(scenario) ? 'none' : 'engaged',
+          if (scenario != 'missing_target' && !(scenario == 'two_messages' && prompts.length > 1))
+            'feedback_id': oldReply ? rows.last.id : rows.first.id,
+          'user_evidence_quote': scenario == 'wrong_quote' ? '没有说过的原话' :
+              (scenario == 'two_messages' && prompts.length > 1 ? '等会我再来。' : text),
+          'resolution': .65,
+        }};
+        return http.Response(jsonEncode({
+          'choices':[{'message':{'content':jsonEncode(result)},'finish_reason':'stop'}],
+        }), 200,headers:{'content-type':'application/json; charset=utf-8'});
+      }));
+      addTearDown(client.close);
+      Future<void> run() async {
+        await MemoryExtractor(db:db,client:client,desireEngine:DesireEngine(db))
+            .extractFromTurn(user:user,assistant:reply);
+      }
+      await run();
+      expect(prompts, hasLength(1));
+      expect(prompts.single, contains(rows.last.id));
+      if (!secondTracked) {
+        expect(prompts.single, contains(scenario == 'gift' ? '没有反馈编号的其他主动消息' : '没有反馈编号的岛上分享'));
+      }
+      final response = await db.proactiveFeedbackForUserResponse(user.id);
+      if (scenario == 'repeat') await run();
+      if (scenario == 'two_messages') {
+        final again = ChatMessage(id:'a2',role:'assistant',content:'一会儿见。',
+            createdAt:reply.createdAt.add(const Duration(seconds:1)));
+        await db.insertMessage(again);
+        await MemoryExtractor(db:db,client:client,desireEngine:DesireEngine(db))
+            .extractFromTurn(user:(await db.messageById('u2'))!,assistant:again);
+        expect(prompts, hasLength(2));
+      }
+      final thought = (await db.thoughtById('ask'))!;
+      if (secondTracked && !oldReply) {
+        expect(response?.proactiveMessageId, second.id);
+        expect((await db.thoughtById(second.id))!.lastOutboundMessageId, isNull);
+        expect(await db.proactiveFeedbackForUserResponse('u2'), isNull);
+      } else if (oldReply) {
+        expect(response?.proactiveMessageId, first.id);
+        expect(response?.outcome, 'engaged');
+        if (secondTracked) expect((await db.thoughtById(second.id))!.lastOutboundMessageId, second.id);
+      } else {
+        expect(response, isNull);
+      }
+      final accepted = oldReply && scenario != 'stale' && scenario != 'settled';
+      expect(thought.lastOutboundMessageId, accepted || scenario == 'settled' ? isNull :
+          equals(scenario == 'stale' ? 'new-outbound' : 'ask'));
+      if (!accepted) expect(thought.strength, .8);
+      expect(await sql.query('thought_lifecycle_events',where:"thought_id='ask' AND event_type LIKE 'response_%'"),
+          hasLength(accepted ? 1 : 0));
+    });
+  }
+
+  test('R29.7.16 first return time survives later explicit attribution', () async {
+    final at = DateTime.now().subtract(const Duration(hours: 1));
+    final rhythm = ProactiveRhythmEngine(db: db, lifecycle: ThoughtLifecycleEngine(db: db));
+    final ask = ChatMessage(id:'ask',role:'assistant',content:'喜欢雪景吗？',isProactive:true,createdAt:at);
+    final first = ChatMessage(id:'one',role:'user',content:'我回来了',createdAt:at.add(const Duration(minutes:5)));
+    final answer = ChatMessage(id:'two',role:'user',content:'喜欢雪景',createdAt:at.add(const Duration(minutes:45)));
+    for (final item in [ask, first, answer]) { await db.insertMessage(item); }
+    await db.createProactiveFeedback(proactiveMessageId:'ask',sentAt:at);
+    await rhythm.captureUserResponse(first);
+    await rhythm.captureUserResponse(answer);
+    final entry = (await db.recentProactiveFeedback()).single;
+    expect(await ProactiveRhythmEngine.bindResponse(db, entry, ask, answer), isTrue);
+    expect(await ProactiveRhythmEngine.bindResponse(db, entry, ask, first), isFalse);
+    final assigned = (await db.proactiveFeedbackForUserResponse(answer.id))!;
+    expect(assigned.responseLatencySeconds, 300);
+    expect(assigned.responseBucket, 'quick');
+    expect(await db.proactiveFeedbackForUserResponse(first.id), isNull);
+  });
 
   Future<void> unchanged() async {
     final ticket = (await db.unfinishedThreadById('ticket'))!;

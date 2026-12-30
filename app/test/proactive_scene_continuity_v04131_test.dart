@@ -20,6 +20,30 @@ ChatMessage message({
 void main() {
   final now = DateTime(2026, 9, 4, 0, 40);
 
+  for (final (user, reply, closure) in [
+    ('明天见客户，今天得做什么？', '「明天见客户前先整理好报价单。」', false),
+    ('我明天见导师', '明天见导师记得带论文。', false),
+    ('我明天拜访客户', '先把报价准备好。', false),
+    ('“晚安”', '「他说的是“晚安”。」', false),
+    ('你不是才说晚安？', '「说了晚安就不能聊天了吗？」', false),
+    ('我先睡了', '（她翻了翻晚安故事）\n「先等一下。」', false),
+    ('晚安。还有一件事。', '「晚安。你接着讲。」', false),
+    ('好，明天见。', '「嗯，明天见！」', true),
+    ('我先睡了，晚安～', '「晚安。」\n（把灯关了）', true),
+  ]) {
+    test('R29.7.16 distinguish the spoken farewell from its mention: $user', () {
+      for (final age in [9, 10, 45, 90, 91]) {
+        final at = now.subtract(Duration(minutes: age));
+        final result = ProactiveSceneContinuityPolicy.evaluate(now: now, recent: [
+          message(id: 'u', role: 'user', content: user, at: at.subtract(const Duration(seconds: 2))),
+          message(id: 'a', role: 'assistant', content: reply, at: at),
+        ]);
+        expect(result.hold, age < 10 || (closure && age <= 90), reason: 'minute $age');
+        if (age < 10) expect(result.reason, 'recent_active_conversation');
+      }
+    });
+  }
+
   test('mutual goodnight holds unrelated proactive curiosity for 90 minutes', () {
     final result = ProactiveSceneContinuityPolicy.evaluate(
       now: now,

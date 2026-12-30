@@ -297,6 +297,7 @@ class ThoughtLifecycleEngine {
   /// context to distinguish “继续聊”“晚点说”“已经解决”“别再提”等结果。
   Future<void> applyResponseOutcome({
     required String thoughtId,
+    String? expectedOutboundMessageId,
     required String outcome,
     required double resolution,
     String? responseMessageId,
@@ -304,6 +305,7 @@ class ThoughtLifecycleEngine {
     if (responseMessageId != null && responseMessageId.isNotEmpty) {
       await db.applyThoughtResponseOutcomeAtomic(
         thoughtId: thoughtId,
+        expectedOutboundMessageId: expectedOutboundMessageId,
         outcome: outcome,
         resolution: resolution,
         responseMessageId: responseMessageId,

@@ -72,6 +72,13 @@ class ProactiveSelectionResult {
   final double freshnessBalanceBoost;
   final double oldContextPenalty;
   final double opportunityBoost;
+
+  // A re-ranked or reclassified candidate should never inherit another
+  // candidate's repetition history. Similar intent need not mean same topic.
+  String repetitionHintFor(String finalIntentKind) {
+    if (intentKind != finalIntentKind || repeatDepth == 0) return '';
+    return '近期已有 $repeatDepth 次连续主动联系与本次意图同类，未必是同一件事。结合具体内容决定是否想说，也可以等一等。';
+  }
 }
 
 class _ScoredIntent {
@@ -152,11 +159,16 @@ class ProactiveSelectionPolicy {
         .where((value) => value.isNotEmpty)
         .take(8)
         .toList(growable: false);
-    final visibleFreshCount = recentSources.where(_isFreshSource).length;
+    final balanceSources = recentSources.map(_balanceSource).toList(growable: false);
+    final visibleFreshCount = balanceSources.where(_isFreshSource).length;
     final visibleFreshTarget = (recentSources.length / 2).ceil();
     final visibleFreshShortfall =
         (visibleFreshTarget - visibleFreshCount).clamp(0, 4).toInt();
-    final rawWinner = candidates.first;
+    // External offers can be appended after the sorted drive candidates.
+    // Protect rest when it actually leads, including ties, before boosts.
+    final rawWinner = candidates.reduce((best, next) =>
+        next.score > best.score || next.score == best.score && _isRest(next)
+            ? next : best);
 
     List<_ScoredIntent> score({
       required bool repetition,
@@ -251,13 +263,13 @@ class ProactiveSelectionPolicy {
         final repeatedNewestDepth = recent.isEmpty
             ? 0
             : _repeatDepth(recent, recent.first);
-        final repeatedSourceDepth = recentSources.isEmpty
+        final repeatedSourceDepth = balanceSources.isEmpty
             ? 0
-            : _repeatDepth(recentSources, recentSources.first);
+            : _repeatDepth(balanceSources, balanceSources.first);
         final diversityBoost = repetition && !night &&
                 ((repeatedNewestDepth >= 2 && intentKind != recent.first) ||
                     (repeatedSourceDepth >= 2 &&
-                        sourceType != recentSources.first) ||
+                        _balanceSource(sourceType) != balanceSources.first) ||
                     (repeatedNewestTopicDepth >= 2 &&
                         topicKey.isNotEmpty &&
                         topicKey != recentTopics.first))
@@ -348,6 +360,9 @@ class ProactiveSelectionPolicy {
       values.sort((a, b) {
         final byScore = b.adjusted.score.compareTo(a.adjusted.score);
         if (byScore != 0) return byScore;
+        if (_isRest(a.adjusted) != _isRest(b.adjusted)) {
+          return _isRest(a.adjusted) ? -1 : 1;
+        }
         return candidates.indexOf(a.original).compareTo(
               candidates.indexOf(b.original),
             );
@@ -358,19 +373,16 @@ class ProactiveSelectionPolicy {
     final repetitionOnly = score(repetition: true, waiting: false).first;
     final waitingOnly = score(repetition: false, waiting: true).first;
     final scored = score(repetition: true, waiting: true);
-    final rawRestWinner = rawWinner.drive == DriveKey.fatigue ||
-        rawWinner.wantAction == 'rest';
+    final rawRestWinner = _isRest(rawWinner);
     final top = rawRestWinner
         ? scored.firstWhere((value) => identical(value.original, rawWinner))
         : scored.first;
-    var samplePool = night || top.adjusted.drive == DriveKey.fatigue ||
-            top.adjusted.wantAction == 'rest'
+    var samplePool = night || _isRest(top.adjusted)
         ? <_ScoredIntent>[top]
         : scored
             .where(
               (value) =>
-                  value.adjusted.drive != DriveKey.fatigue &&
-                  value.adjusted.wantAction != 'rest' &&
+                  !_isRest(value.adjusted) &&
                   value.adjusted.score >= 0.52 &&
                   top.adjusted.score - value.adjusted.score <= 0.08,
             )
@@ -390,17 +402,10 @@ class ProactiveSelectionPolicy {
       repetitionPenalty: selected.repetitionPenalty,
       waitingBoost: selected.waitingBoost,
       adjustmentBucket: selected.adjustmentBucket,
-      changedRawWinner: selected.original.thoughtId != rawWinner.thoughtId ||
-          selected.original.wantAction != rawWinner.wantAction ||
-          selected.original.drive != rawWinner.drive,
-      repetitionChangedWinner:
-          repetitionOnly.original.thoughtId != rawWinner.thoughtId ||
-              repetitionOnly.original.wantAction != rawWinner.wantAction ||
-              repetitionOnly.original.drive != rawWinner.drive,
-      waitingChangedWinner:
-          waitingOnly.original.thoughtId != rawWinner.thoughtId ||
-              waitingOnly.original.wantAction != rawWinner.wantAction ||
-              waitingOnly.original.drive != rawWinner.drive,
+      // Different offers can share an action and drive without a thought id.
+      changedRawWinner: !identical(selected.original, rawWinner),
+      repetitionChangedWinner: !identical(repetitionOnly.original, rawWinner),
+      waitingChangedWinner: !identical(waitingOnly.original, rawWinner),
       rawSourceType: raw.sourceType,
       rawIntentKind: raw.intentKind,
       rawRepeatDepth: raw.repeatDepth,
@@ -423,6 +428,9 @@ class ProactiveSelectionPolicy {
       opportunityBoost: selected.opportunityBoost,
     );
   }
+
+  static bool _isRest(DesireIntent intent) =>
+      intent.drive == DriveKey.fatigue || intent.wantAction == 'rest';
 
   static String behaviorKindFor(
     DesireIntent intent, {
@@ -628,6 +636,10 @@ class ProactiveSelectionPolicy {
     required String reasonSource,
   }) {
     final source = (thought?.source ?? reasonSource).trim().toLowerCase();
+    if (thought == null) {
+      if (source.startsWith('creative_share:')) return 'creative_share';
+      if (source.startsWith('qq_group_share:')) return 'qq_group_share';
+    }
     if (source.startsWith('public_web_candidate:') ||
         source.startsWith('public_web_pending:')) {
       return 'public_web';
@@ -652,6 +664,11 @@ class ProactiveSelectionPolicy {
     };
   }
 
+  // The fine-grained source is used for same-source friction. Keep existing
+  // diversity and freshness balances so a new label grants no extra boost.
+  static String _balanceSource(String source) =>
+      source == 'creative_share' || source == 'qq_group_share' ? 'internal' : source;
+
   static bool _isFreshSource(String sourceType) => const {
         'public_web',
         'awareness',
@@ -670,7 +687,7 @@ class ProactiveSelectionPolicy {
         candidate.wantAction == 'prepare_public_web_share') {
       return true;
     }
-    return _isFreshSource(sourceType);
+    return _isFreshSource(_balanceSource(sourceType));
   }
 
   static int _repeatDepth(List<String> recent, String intentKind) {

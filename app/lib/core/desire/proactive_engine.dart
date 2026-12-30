@@ -147,6 +147,21 @@ class ProactiveDecision {
   final ProactiveDeliveryStyle? deliveryStyle;
 }
 
+/// Only inspect complete drafts. Metadata alone is not a choice to stay
+/// silent, and a sticker can stand alone only when it was actually offered.
+class ProactiveDraftContent {
+  ProactiveDraftContent(String raw)
+      : emotion = EmotionEnvelope.parse(raw),
+        sticker = StickerReplyChoice.parse(raw);
+
+  final EmotionEnvelopeData emotion;
+  final StickerReplyChoice sticker;
+  String get text => emotion.visibleText;
+  bool get isWait => text == 'WAIT';
+  bool hasExpression(Iterable<String> offeredStickerIds) =>
+      !isWait && (text.isNotEmpty || sticker.stickerOnly && offeredStickerIds.contains(sticker.id));
+}
+
 class _ProactiveGenerationCandidate {
   final Map<String, Object?>? submittedRecall;
   const _ProactiveGenerationCandidate({
@@ -695,7 +710,8 @@ class ProactiveEngine {
           );
         }
         final recentScene = await db.recentMessagesForPrompt(limit: 8);
-        final sceneContinuity = ProactiveSceneContinuityPolicy.evaluate(
+        final sceneContinuity = await ProactiveSceneContinuityPolicy.evaluateRecent(
+          sql: await db.database,
           recent: recentScene,
           now: evaluationStartedAt,
         );
@@ -731,7 +747,7 @@ class ProactiveEngine {
           );
           return const ProactiveDecision(
             sent: false,
-            reason: '刚刚已经互道晚安并结束场景，短时间内保持休息连续性',
+            reason: '近期对话可能已收尾，暂缓主动打扰',
           );
         }
         final queuedCedarShares = (await CedarToyActivityStore(db).pendingDirectShares()).toSet();
@@ -1473,11 +1489,11 @@ class ProactiveEngine {
             adjustmentBucket: selection?.adjustmentBucket ?? 'none',
           ),
         );
+      // Delivery was settled in the chat transaction.
+      if (outcome == 'sent') return;
       await db.finishAutonomousBehavior(
         autonomousBehaviorEventId,
-        status: outcome == 'sent'
-            ? 'completed'
-            : outcome.contains('wait') || reasonTag == 'delivery_gate'
+        status: outcome.contains('wait') || reasonTag == 'delivery_gate'
                 ? 'wait'
                 : outcome == 'failed'
                     ? 'failed'
@@ -2069,7 +2085,7 @@ $pendingGameThreadContract
 $nightContactContract
 ${nightContact ? '【夜间当前候选·宿主状态资料】${jsonEncode({'drive': intent.drive.name, 'value': snapshot.drives[intent.drive], 'usual_baseline': snapshot.baselines[intent.drive], 'motive_score': intent.score, 'rest_score': nightRestScore, 'source_event_at': nightEvidence(intentThought)?.toIso8601String()})}' : ''}
 $selectedThoughtData
-${selection != null && selection.rawRepetitionPenalty > 0 ? '近期同类主动主题已连续出现 ${selection.rawRepeatDepth} 次，本轮已经在本地选择阶段降权；若当前最终意图不是该主题，不要擅自绕回重复的亲密联系。' : ''}
+${selection?.repetitionHintFor(intentKind.key) ?? ''}
 过去主动消息样本：${rhythmProfile.sampleCount}；当前主题历史样本：${rhythmProfile.topicSampleCount}；同类主动意图样本：${rhythmProfile.intentSampleCount}。当前粗粒度时间段=${rhythmProfile.currentHourBucket}，活动情境=${rhythmProfile.currentActivityContext}。这些只作为轻量节奏参考，不要向用户提及统计。
 真实时间间隔：距离最近用户消息约 $idleMinutes 分钟；距离上一条主动消息${proactiveGap == null ? '没有可用记录' : '约 ${max(0, proactiveGap.inMinutes)} 分钟'}。这是程序计算的事实：不得把 2 分钟说成睡醒、把 10 分钟说成半小时，也不得用文学夸张改写短时间间隔。
 ${ProactivePresentationPolicy.promptHint(intentKind, deliveryStyle)}
@@ -2382,48 +2398,57 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
       }
     }
 
-    bool isWait(_ProactiveGenerationCandidate value) =>
-        value.content.isEmpty || value.content == 'WAIT';
-
-    // Proactive generation does not use DurableGenerationRunner, so it must
-    // explicitly share the same machine-only envelope normalization before
-    // guards, SQLite, notification, overlay and TTS can see the content.
-    var stickerChoice = StickerReplyChoice.parse(candidate.content);
-    var emotionEnvelope = EmotionEnvelope.parse(candidate.content);
-    candidate = candidate.copyWith(content: emotionEnvelope.visibleText);
-
-    if (isWait(candidate) && !(stickerChoice.stickerOnly &&
-        stickerCandidates.any((c)=>c.id==stickerChoice.id))) {
-      if (continuation != null && candidate.content == 'WAIT') {
-        await continuation.defer(db, wishDeliveryFence, evaluationStartedAt);
+    final trigger = '${intent.drive.name}:${intent.reason}';
+    // The first complete draft and a factual correction have identical
+    // authority. Interruptions and empty output leave an unsent claim for
+    // the normal recovery path in finally, without a forced rewrite.
+    Future<ProactiveDecision?> settleSilentDraft(ProactiveDraftContent draft,
+        {bool corrected = false}) async {
+      if (draft.hasExpression(stickerCandidates.map((c) => c.id))) return null;
+      if (!draft.isWait) {
+        await noteGeneration('failed', reasonTag: 'reply_empty');
+        await db.addProactiveHistory(triggerReason: trigger, decision: 'reply_empty');
+        return ProactiveDecision(
+          sent: false, reason: '主动消息没有可见正文或有效纯表情，本次未发送',
+          gateScore: gateScore, intentKind: intentKind, deliveryStyle: deliveryStyle,
+        );
       }
-      if(qqShare!=null) {
-        await (await db.database).transaction((txn)=>qqShare.settleUnsentApp(txn,declined:true,now:DateTime.now()));
+
+      var current = await proactiveRequestAllowed();
+      if (current && qqShare != null) {
+        current = await (await db.database).transaction((txn) async {
+          if (!await wishDeliveryFence.matches(txn) || !await qqShare.matches(txn)) return false;
+          return qqShare.settleUnsentApp(txn, declined: true, now: DateTime.now());
+        });
       }
-      if (webShareCandidateId != null) {
-        await publicWebSharing.markDeclined(promptBuild.expectedPublicWebShare!,
+      if (current && webShareCandidateId != null) {
+        current = await publicWebSharing.markDeclined(promptBuild.expectedPublicWebShare!,
             workFence: wishDeliveryFence);
       }
+      if (!current) {
+        await noteGeneration('preempted', reasonTag: 'draft_stale');
+        return const ProactiveDecision(sent: false, reason: '主动消息的来源或对话已变化');
+      }
+      if (continuation != null) {
+        await continuation.defer(db, wishDeliveryFence, evaluationStartedAt);
+      }
       await noteGeneration(
-        webShareCandidateId != null
-            ? 'model_wait_declined'
-            : 'model_wait',
-        reasonTag: webShareCandidateId != null
-            ? 'public_web_declined'
-            : 'internal_wait',
+        webShareCandidateId != null ? 'model_wait_declined' : 'model_wait',
+        reasonTag: webShareCandidateId != null ? 'public_web_declined' : 'internal_wait',
       );
       await db.addProactiveHistory(
-        triggerReason: '${intent.drive.name}:${intent.reason}',
-        decision: 'model_wait',
+        triggerReason: trigger, decision: corrected ? 'grounding_retry_wait' : 'model_wait',
       );
       return ProactiveDecision(
-        sent: false,
-        reason: '模型选择 WAIT',
-        gateScore: gateScore,
-        intentKind: intentKind,
-        deliveryStyle: deliveryStyle,
+        sent: false, reason: corrected ? 'Reality Grounding 纠正后模型选择 WAIT' : '模型选择 WAIT',
+        gateScore: gateScore, intentKind: intentKind, deliveryStyle: deliveryStyle,
       );
     }
+
+    var draft = ProactiveDraftContent(candidate.content);
+    final unsent = await settleSilentDraft(draft);
+    if (unsent != null) return unsent;
+    candidate = candidate.copyWith(content: draft.text);
 
     var textGuard = ProactiveGroundingGuard.evaluate(
       grounding: proactiveGrounding,
@@ -2574,39 +2599,11 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
           deliveryStyle: deliveryStyle,
         );
       }
-      stickerChoice = StickerReplyChoice.parse(retried.content);
-      emotionEnvelope = EmotionEnvelope.parse(retried.content);
-      candidate = retried.copyWith(content: emotionEnvelope.visibleText);
+      draft = ProactiveDraftContent(retried.content);
+      final unsentRetry = await settleSilentDraft(draft, corrected: true);
+      if (unsentRetry != null) return unsentRetry;
+      candidate = retried.copyWith(content: draft.text);
       groundingRepairApplied = true;
-      if (isWait(candidate) && !(candidate.content.isEmpty && stickerChoice.stickerOnly &&
-          stickerCandidates.any((c) => c.id == stickerChoice.id))) {
-        if (continuation != null && candidate.content == 'WAIT') {
-          await continuation.defer(db, wishDeliveryFence, evaluationStartedAt);
-        }
-        if (webShareCandidateId != null) {
-          await publicWebSharing.markDeclined(promptBuild.expectedPublicWebShare!,
-            workFence: wishDeliveryFence);
-        }
-        await noteGeneration(
-          webShareCandidateId != null
-              ? 'model_wait_declined'
-              : 'model_wait',
-          reasonTag: webShareCandidateId != null
-              ? 'public_web_declined'
-              : 'internal_wait',
-        );
-        await db.addProactiveHistory(
-          triggerReason: '${intent.drive.name}:${intent.reason}',
-          decision: 'grounding_retry_wait',
-        );
-        return ProactiveDecision(
-          sent: false,
-          reason: 'Reality Grounding 纠正后模型选择 WAIT',
-          gateScore: gateScore,
-          intentKind: intentKind,
-          deliveryStyle: deliveryStyle,
-        );
-      }
       textGuard = ProactiveGroundingGuard.evaluate(
         grounding: proactiveGrounding,
         sharedVideoNote: directVideo ? (selectedVideo?['note'] as String? ?? '') : null,
@@ -2719,9 +2716,9 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       }
     }
     final companionEmotion = await EmotionClassifierService.instance.resolve(
-      rawTag: emotionEnvelope.rawTag,
+      rawTag: draft.emotion.rawTag,
       visibleText: text,
-      envelopeStatus: emotionEnvelope.status,
+      envelopeStatus: draft.emotion.status,
     );
 
     if (isCedarGameShare) {
@@ -2782,7 +2779,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
     SelectedStickerAttachment? selectedSticker;
     try {
       selectedSticker = await stickerService.prepareReplyChoice(
-        messageId: messageId, choice: stickerChoice, candidates: stickerCandidates,
+        messageId: messageId, choice: draft.sticker, candidates: stickerCandidates,
         pendingOwner: mediaOwner);
       if (selectedSticker != null) proactiveAttachments.add(selectedSticker.attachment);
     } catch (_) { /* Preserve generated text if an image cannot be prepared. */ }
@@ -2791,7 +2788,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       await noteGeneration('failed',reasonTag:'sticker_asset_unavailable');
       return const ProactiveDecision(sent:false,reason:'表情包未能准备，本次未发送');
     }
-    final visibleText = selectedSticker != null && stickerChoice.stickerOnly ? '' : text;
+    final visibleText = selectedSticker != null && draft.sticker.stickerOnly ? '' : text;
     final message = ChatMessage(
       id: messageId,
       role: 'assistant',
@@ -2837,6 +2834,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       intent: drawingCue, context: message.content, requiresAutonomy: true,
     );
     final commitBlock = await db.commitProactiveMessageIfCurrent(
+      autonomousBehaviorEventId: autonomousBehaviorEventId,
       submittedRecall: candidate.submittedRecall,
       memoryThoughtGuard: memoryProof?.matches,
       message: message,
@@ -2906,6 +2904,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
         deliveryStyle: deliveryStyle,
       );
     }
+    await noteGeneration('sent', reasonTag: 'delivered');
     if (illustration != null) IllustrationWorker(db).start();
     if (cedarCandidates.isNotEmpty && cedarDeliveries.verified.length != cedarCandidates.length) {
       // Optional verifier failure may keep the first natural message. It is
@@ -2970,52 +2969,70 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
         fatigueCost.toStringAsFixed(4),
       );
     }
-    await android.incrementMessageUnread(message.id);
-    final notificationPrivacy = ProactiveNotificationPrivacy.fromKey(
-      await db.getSetting('proactive_notification_privacy'),
-    );
-    final sensitiveSession =
-        activeSession?.kind.toLowerCase().contains('intimacy') ?? false;
-    final sensitiveIntent = intent.drive == DriveKey.libido;
-    final notificationBody = ProactivePresentationPolicy.notificationBody(
-      kind: intentKind,
-      fullText: text,
-      privacy: notificationPrivacy,
-      sensitiveContext: sensitiveSession || sensitiveIntent,
-    );
-    final popupMode = ProactivePopupMode.fromSetting(
-      await db.getSetting('proactive_popup_mode'),
-    );
-    final notificationSound = ProactiveNotificationSound.fromSetting(
-      await db.getSetting('proactive_notification_sound'),
-    );
-    final effectiveNotificationDelivery = popupMode.effectiveDeliveryStyle(
-      deliveryStyle.key,
-    );
-    await db.setSetting(
-      'last_proactive_notification_presentation',
-      jsonEncode({
-        'popupMode': popupMode.key,
-        'suggestedDelivery': deliveryStyle.key,
-        'effectiveDelivery': effectiveNotificationDelivery,
-        'sound': notificationSound.key,
-        'at': DateTime.now().millisecondsSinceEpoch,
-      }),
-    );
+    // The platform may suppress a notification even on a successful
+    // MethodChannel return. Never turn that into a second chat delivery.
+    Future<void> notificationEvent(String outcome) async {
+      await db.recordProactivePolicyEvent(ProactivePolicyEvent(
+        lane: 'notification', sourceType: selectedSourceType,
+        intentKind: intentKind.key, outcome: outcome,
+      ));
+    }
     try {
-      await android.postCompanionNotification(
-        replyScope: await db.notificationReplyScope(message.id, origin: wishDeliveryFence),
-        title: intentKind.notificationTitle,
-        body: notificationBody,
-        messageId: message.id,
-        intentKind: intentKind.key,
-        deliveryStyle: effectiveNotificationDelivery,
-        soundKey: notificationSound.key,
-      );
-      await noteGeneration('sent', reasonTag: 'delivered');
+      await android.incrementMessageUnread(message.id);
     } catch (_) {
-      await noteGeneration('failed', reasonTag: 'device_state');
-      rethrow;
+      await notificationEvent('unread_failed');
+    }
+    var bridgeStarted = false;
+    try {
+      final notificationPrivacy = ProactiveNotificationPrivacy.fromKey(
+        await db.getSetting('proactive_notification_privacy'),
+      );
+      final sensitiveSession =
+          activeSession?.kind.toLowerCase().contains('intimacy') ?? false;
+      final sensitiveIntent = intent.drive == DriveKey.libido;
+      final notificationBody = ProactivePresentationPolicy.notificationBody(
+        kind: intentKind,
+        fullText: text,
+        privacy: notificationPrivacy,
+        sensitiveContext: sensitiveSession || sensitiveIntent,
+      );
+      final popupMode = ProactivePopupMode.fromSetting(
+        await db.getSetting('proactive_popup_mode'),
+      );
+      final notificationSound = ProactiveNotificationSound.fromSetting(
+        await db.getSetting('proactive_notification_sound'),
+      );
+      final effectiveNotificationDelivery = popupMode.effectiveDeliveryStyle(
+        deliveryStyle.key,
+      );
+      await db.setSetting(
+        'last_proactive_notification_presentation',
+        jsonEncode({
+          'popupMode': popupMode.key,
+          'suggestedDelivery': deliveryStyle.key,
+          'effectiveDelivery': effectiveNotificationDelivery,
+          'sound': notificationSound.key,
+          'at': DateTime.now().millisecondsSinceEpoch,
+        }),
+      );
+      final replyScope = await db.notificationReplyScope(message.id, origin: wishDeliveryFence);
+      if (replyScope == null) {
+        await notificationEvent('scope_unavailable');
+      } else {
+        bridgeStarted = true;
+        await android.postCompanionNotification(
+          replyScope: replyScope,
+          title: intentKind.notificationTitle,
+          body: notificationBody,
+          messageId: message.id,
+          intentKind: intentKind.key,
+          deliveryStyle: effectiveNotificationDelivery,
+          soundKey: notificationSound.key,
+        );
+        await notificationEvent('bridge_returned');
+      }
+    } catch (_) {
+      await notificationEvent(bridgeStarted ? 'bridge_failed' : 'setup_failed');
     }
 
     final voicePolicy = ProactiveTtsPolicy.fromSetting(

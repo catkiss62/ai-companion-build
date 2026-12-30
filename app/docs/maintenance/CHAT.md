@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.16 对话结束与系统通知
+
+只在已有后台整理请求中按需询问 `scene_closure`。重答或来源变化后，旧判断不能决定当前场景。详见[主动消息](AUTONOMY.md)。入聊后 Android 未读计数和通知各自容错。诊断中 `bridge_returned` 只表示调用返回，`scope_unavailable` 表示没有有效的通知回复范围，`setup_failed`、`bridge_failed`、`unread_failed` 分别指准备、桥接和未读计数异常。均不重新发起生成。
+
 ## R29.7.15 正文所见的事项与约定
 
 [正文提示](../../lib/core/ai/prompt_builder.dart)只用本人输入提供事项线索，保留整句和上下文判断条件、结果与对象的空间。[关系摘要](../../lib/core/relationship/relationship_context.dart)按用户原话时间区分同一约定的更正和另一场活动，原话时间不能当履约时间。提取与撤回对照见 [关系测试](../../test/r13_relationship_test.dart)。

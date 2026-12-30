@@ -2,6 +2,13 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.16 主动消息、沉默与送达
+
+- [防打扰](../../lib/core/desire/proactive_scene_continuity_policy.dart)保留最近普通对话 10 分钟的安静窗口。双方有休息线索才读取同一对话已完成的整理结果，核对来源和修订。没有可靠判断时按双方对白末尾明确道别处理。长保护从回复时起算，最多 90 分钟。新用户发言按新场景处理。独立夜间保护不变。
+- [排序](../../lib/core/desire/proactive_selection_policy.dart)在全部候选中查原分最高项，休息领先或同分仍受保护。作品和 QQ 见闻区分来源，保留同意图、总体节奏和原多样性分组。重复提示只描述最终入选的同类意图。R29.7.11 仍要求主题和时间证据，核验后才知道确切来源的网页在同一提交中补记最终意图与主题哈希。
+- [起草和送达](../../lib/core/desire/proactive_engine.dart)区分无候选、明确 WAIT、无可见输出、断流与被抢占。纯表情要有本轮可用候选和实际素材。私聊、额度和行为完成同事务，未读计数和通知另报。通知桥正常返回只表示调用完成。查看 [通知与生成诊断](../../lib/core/diagnostics/proactive_policy_telemetry.dart) 的 notification、delivery、generation。
+- [首次回来](../../lib/core/desire/proactive_rhythm_engine.dart)只记时延。当前一组主动消息由[原有整理请求](../../lib/core/ai/memory_extractor.dart)判定回应归属，跨消息需编号和本人引文。无匹配时不逐条消耗更早的问题。见[验证导航](VERIFICATION.md)。
+
 ## R29.7.15 停催与完成
 
 [今日原话候选](../../lib/core/memory/original_policy.dart)按明确对象和日期处理停催，未取也能停催。候选变化不结清事项、不删除历史、不改系统日程。[追问核验](../../lib/core/ai/memory_extractor.dart)复用既有提案，口语短答仍需真实前问、唯一对象与结果依据。反悔、转述、问句或不可靠引文不结清。对照 [日期](../../test/r12_date_test.dart)和[追问](../../test/r14_feedback_test.dart)。

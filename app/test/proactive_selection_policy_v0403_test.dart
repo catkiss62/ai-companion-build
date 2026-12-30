@@ -47,6 +47,109 @@ DesireIntent intent({
 void main() {
   final now = DateTime.utc(2026, 8, 29, 8);
 
+  test('R29.7.16 no offer is not a decision to wait', () {
+    expect(ProactiveSelectionPolicy.select(candidates: const [], thoughtsById: const {}, now: now), isNull);
+    final waiting = ProactiveSelectionPolicy.select(
+        candidates: [intent(drive: DriveKey.curiosity, score: .75, action: 'wait')],
+        thoughtsById: const {}, now: now);
+    expect(waiting?.behaviorKind, 'wait');
+  });
+
+  test('R29.7.16 rest compares against all offers in either order', () {
+    for (final source in ['fishbowl_share', 'creative_share:w']) {
+      final offer = DesireIntent(drive: source == 'fishbowl_share' ? DriveKey.social : DriveKey.curiosity,
+          score: .76, reason: '候选', wantAction: 'share_thought', reasonSource: source);
+      for (final score in [.573, .76, .80]) {
+        final rest = intent(drive: DriveKey.fatigue, action: 'rest', score: score);
+        for (final candidates in [[rest, offer], [offer, rest]]) {
+          final result = ProactiveSelectionPolicy.select(
+              candidates: candidates, thoughtsById: const {}, samplingUnit: .999, now: now)!;
+          expect(result.intent.reasonSource, score < .76 ? source : 'drive_state');
+          expect(result.rawSourceType, result.sourceType);
+          expect(result.changedRawWinner, isFalse);
+          expect(result.samplingCandidateCount, 1);
+        }
+      }
+    }
+  });
+
+  test('R29.7.16 a stronger offer can still lose to rest after the existing cooldown', () {
+    final rest = intent(drive: DriveKey.fatigue, action: 'rest', score: .573);
+    const offer = DesireIntent(drive: DriveKey.social, score: .76,
+        reason: '岛上经历', wantAction: 'share_thought', reasonSource: 'fishbowl_share');
+    for (final candidates in [[rest, offer], [offer, rest]]) {
+      final result = ProactiveSelectionPolicy.select(
+          candidates: candidates, thoughtsById: const {}, now: now, recentIntentKinds: const ['social_share'],
+          recentBehaviors: [{
+            'behavior_kind': 'play_game', 'status': 'completed', 'intent_kind': 'social_share',
+            'started_at': now.subtract(const Duration(minutes: 12)).millisecondsSinceEpoch,
+          }])!;
+      expect(result.intent.wantAction, 'rest');
+      expect(result.rawIntentKind, 'social_share');
+      expect(result.changedRawWinner, isTrue);
+      expect(result.repetitionHintFor(result.intentKind), isEmpty);
+      expect(result.samplingCandidateCount, 1);
+    }
+  });
+
+  test('R29.7.16 works and group experiences share general pacing but have distinct origins', () {
+    DesireIntent offer(String source) => DesireIntent(drive: DriveKey.curiosity, score: .54,
+        reason: '已核对的分享', wantAction: 'share_thought', reasonSource: source);
+    const work = 'creative_share:first';
+    const group = 'qq_group_share:item';
+    final previous = ProactiveSelectionPolicy.sourceTypeFor(reasonSource: work);
+    expect(previous, 'creative_share');
+    expect(ProactivePolicyTelemetry.safeSourceType(previous), previous);
+    expect(ProactivePolicyTelemetry.safeSourceType(group), 'none');
+    ProactiveSelectionResult rank(List<String> sources, {int minutes = 40,
+        String status = 'completed', int count = 1}) => ProactiveSelectionPolicy.select(
+          candidates: sources.map(offer).toList(), thoughtsById: const {}, now: now,
+          recentIntentKinds: status == 'completed' ? List.filled(count, 'curiosity') : const [],
+          recentSourceTypes: status == 'completed' ? List.filled(count, previous) : const [],
+          recentBehaviors: [{
+            'behavior_kind': 'proactive_message', 'status': status, 'intent_kind': 'curiosity',
+            'source_type': previous,
+            'started_at': now.subtract(Duration(minutes: minutes)).millisecondsSinceEpoch,
+          }],
+        )!;
+    final qq = rank([group]);
+    expect(qq.sourceType, 'qq_group_share');
+    expect(ProactivePolicyTelemetry.safeSourceType(qq.sourceType), qq.sourceType);
+    expect(qq.repeatDepth, 1);
+    expect(qq.sourceRepeatDepth, 0);
+    expect(qq.sourceRepetitionPenalty, 0);
+    expect(qq.repetitionPenalty, closeTo(.10, .0001));
+    expect(qq.cooldownPenalty, closeTo(.18, .0001));
+    expect(qq.intent.score, closeTo(.26, .0001));
+    expect(qq.repetitionHintFor(qq.intentKind), contains('1 次'));
+    expect(qq.repetitionHintFor('followup'), isEmpty);
+    expect(rank([group], minutes: 120).intent.score, closeTo(.44, .0001));
+    expect(rank([group], count: 2).intent.score, closeTo(.18, .0001));
+    for (final source in [work, 'creative_share:another']) {
+      final sameSource = rank([source]);
+      expect(sameSource.sourceRepeatDepth, 1);
+      expect(sameSource.intent.score, closeTo(.22, .0001));
+    }
+    final changed = rank([work, group]);
+    expect(changed.intent.reasonSource, group);
+    expect(changed.changedRawWinner, isTrue);
+    final afterWeb = ProactiveSelectionPolicy.select(
+        candidates: [offer(group)], thoughtsById: const {}, now: now,
+        recentSourceTypes: const ['public_web'], recentIntentKinds: const ['social_share'],
+        recentBehaviors: [{
+          'behavior_kind': 'public_web_share', 'status': 'completed',
+          'source_type': 'public_web', 'intent_kind': 'social_share',
+          'started_at': now.subtract(const Duration(minutes: 40)).millisecondsSinceEpoch,
+        }])!;
+    expect(afterWeb.intent.score, closeTo(.54, .0001));
+    expect(afterWeb.repetitionHintFor(afterWeb.intentKind), isEmpty);
+    for (final status in ['selected', 'wait', 'blocked', 'failed']) {
+      final untouched = rank([group], status: status);
+      expect(untouched.intent.score, closeTo(.54, .0001));
+      expect(untouched.repetitionHintFor(untouched.intentKind), isEmpty);
+    }
+  });
+
   test('consecutive miss-you is downranked but a real share may win', () {
     final attachment = thought(
       id: 'attachment',
@@ -84,6 +187,7 @@ void main() {
 
     expect(result, isNotNull);
     expect(result!.intent.thoughtId, reflection.id);
+    expect(result.repetitionHintFor(result.intentKind), isEmpty);
     expect(result.sourceType, 'memory');
     expect(result.intentKind, 'followup');
     expect(result.repetitionChangedWinner, isTrue);

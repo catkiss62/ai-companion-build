@@ -2,6 +2,16 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## R29.7.16 主动消息、沉默与送达
+
+~~~sh
+flutter test --timeout 150s test/proactive_scene_continuity_v04131_test.dart test/r13_order_test.dart test/proactive_selection_policy_v0403_test.dart test/island_share_quality_v595_test.dart
+flutter test --timeout 150s test/proactive_feedback_v10_test.dart test/proactive_rhythm_v16_test.dart test/r14_feedback_test.dart test/proactive_outcome_v610_test.dart
+flutter test --timeout 150s test/proactive_source_fence_g3_test.dart test/proactive_final_reply_retry_test.dart test/r10_delivery_test.dart
+~~~
+
+[主动消息](AUTONOMY.md)核对 9、10、45、90、91 分钟、对调候选、作品与 QQ、网页准备前后及一次投递。对比无候选、初稿或纠偏稿 WAIT、只有标签、纯表情资格、未收完整流及领取变化。模拟通知桥正常返回、抛错、无回复范围和未读异常。核对先回到聊天再明确回应、只回岛侧、旧反馈晚到。真机另查系统实际展示、点击回到对应私聊和后台恢复。
+
 ## R29.7.15 记忆、偏好与事项状态
 
 ~~~sh

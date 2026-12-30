@@ -3,6 +3,7 @@ import 'daily_wake_schedule.dart';
 import 'dart:math';
 
 import '../database/app_database.dart';
+import '../database/turn_context_source.dart';
 import '../models/chat_message.dart';
 import '../models/proactive_feedback.dart';
 import 'proactive_outcome_fit_policy.dart';
@@ -175,38 +176,37 @@ class ProactiveRhythmEngine {
   }
 
   Future<void> captureUserResponse(ChatMessage user) async {
-    // The adaptation switch only disables learned timing changes. The response
-    // still has to bind to the proactive message so Thought/thread semantics and
-    // post-turn outcome extraction continue to work normally.
-    final pending = await db.latestPendingProactiveFeedback();
-    if (pending == null || !user.createdAt.isAfter(pending.sentAt)) return;
-    final rawLatency = user.createdAt.difference(pending.sentAt);
-    final expiryHours = int.tryParse(await db.getSetting('proactive_feedback_expiry_hours') ?? '') ?? 10;
-    if (rawLatency > Duration(hours: expiryHours.clamp(4, 36).toInt())) {
-      await db.expireProactiveFeedback(before: user.createdAt);
+    if (!user.isUser) return;
+    // A return is a timing observation, not a response to a specific bid.
+    // Look at the latest delivery even if already seen. A second user bubble
+    // must not pop the next older pending question off the stack.
+    final latest = (await db.recentProactiveFeedback(limit: 1)).firstOrNull;
+    if (latest == null || latest.responseBucket != 'pending' ||
+        !user.createdAt.isAfter(latest.sentAt)) return;
+    final elapsed = user.createdAt.difference(latest.sentAt);
+    final expiry = await feedbackWindow(db);
+    if (elapsed > expiry) {
+      await db.expireProactiveFeedback(before: user.createdAt.subtract(expiry));
       return;
     }
-    final latency = rawLatency.inSeconds.clamp(0, 7 * 86400).toInt();
-    final bucket = _bucket(latency);
-    // This immediate placeholder knows only timing. Message length is retained
-    // as a redacted aggregate for diagnostics, never as evidence of coldness or
-    // satisfaction; the post-turn semantic outcome owns that judgment.
-    final quality = _responseQuality(latency);
-    await db.resolveProactiveFeedback(
-      id: pending.id,
-      userResponseMessageId: user.id,
-      latencySeconds: latency,
-      responseBucket: bucket,
-      userTextLength: user.content.trim().length,
-      responseQuality: quality,
+    await db.recordProactiveReturn(id: latest.id, latencySeconds: elapsed.inSeconds,
+        responseBucket: _bucket(elapsed.inSeconds));
+  }
+
+  static Future<Duration> feedbackWindow(AppDatabase db) async {
+    final hours = int.tryParse(await db.getSetting('proactive_feedback_expiry_hours') ?? '') ?? 10;
+    return Duration(hours: hours.clamp(4, 36).toInt());
+  }
+
+  static Future<bool> bindResponse(AppDatabase db, ProactiveFeedback feedback,
+      ChatMessage outbound, ChatMessage user) async {
+    final latency = user.createdAt.difference(feedback.sentAt).inSeconds;
+    return db.resolveProactiveFeedback(
+      id: feedback.id, userResponseMessageId: user.id,
+      latencySeconds: latency, responseBucket: _bucket(latency),
+      userTextLength: user.content.trim().length, responseQuality: _responseQuality(latency),
+      evidence: TurnContextSource(user, outbound),
     );
-    if (pending.thoughtId != null && pending.thoughtId!.isNotEmpty) {
-      await lifecycle.markResponseReceived(
-        thoughtId: pending.thoughtId!,
-        responseQuality: quality,
-        responseMessageId: user.id,
-      );
-    }
   }
 
   Future<ProactiveRhythmProfile> profile({
@@ -224,10 +224,7 @@ class ProactiveRhythmEngine {
       );
     }
 
-    final expiryHours = int.tryParse(await db.getSetting('proactive_feedback_expiry_hours') ?? '') ?? 10;
-    await db.expireProactiveFeedback(
-      before: instant.subtract(Duration(hours: expiryHours.clamp(4, 36).toInt())),
-    );
+    await db.expireProactiveFeedback(before: instant.subtract(await feedbackWindow(db)));
     // A year of feedback is retained on disk, but profile() needs only a bounded
     // recent window. Exponential decay below makes old habits fade naturally.
     final rows = await db.recentProactiveFeedback(limit: 180);
@@ -398,14 +395,14 @@ class ProactiveRhythmEngine {
     );
   }
 
-  String _bucket(int seconds) {
+  static String _bucket(int seconds) {
     if (seconds <= 20 * 60) return 'quick';
     if (seconds <= 2 * 3600) return 'normal';
     if (seconds <= 6 * 3600) return 'late';
     return 'very_late';
   }
 
-  double _responseQuality(int seconds) {
+  static double _responseQuality(int seconds) {
     var q = 0.38;
     if (seconds <= 30 * 60) {
       q += 0.28;

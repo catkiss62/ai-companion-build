@@ -29,7 +29,9 @@ import '../continuity/daily_continuity_engine.dart';
 import '../desire/desire_core_policy.dart';
 import '../desire/desire_engine.dart';
 import '../desire/ordinary_desire_response.dart';
+import '../desire/proactive_scene_continuity_policy.dart';
 import '../desire/proactive_outcome_fit_policy.dart';
+import '../desire/proactive_rhythm_engine.dart';
 import '../desire/thought_lifecycle_engine.dart';
 import '../diagnostics/conversation_initiative_telemetry.dart';
 import '../models/chat_message.dart';
@@ -383,19 +385,14 @@ class MemoryExtractor {
           .map((t) => {'drive': t.driveKey, 'topic_key': t.topicKey,
             if (t.isDormant) 'prior_only': true,
             'text': t.text.length > 400 ? t.text.substring(0, 400) : t.text}).toList());
-      final proactiveFeedback = await db.proactiveFeedbackForUserResponse(user.id);
-      final threadId = proactiveFeedback?.threadId;
-      final proactiveThread = threadId == null || threadId.isEmpty
-          ? null : await db.unfinishedThreadById(threadId);
-      final outbound = proactiveFeedback == null
-          ? null : await db.messageById(proactiveFeedback.proactiveMessageId);
-      final proactiveContext = await _buildProactiveContext(proactiveFeedback, proactiveThread, outbound);
-      final previous = proactiveFeedback == null
-          ? await db.messagesBefore(user.createdAt, limit: 8,
-              notBefore: await db.conversationContextResetAt())
-          : const <ChatMessage>[];
-      final previousAssistant = previous.reversed
-          .where((m) => m.isAssistant && !m.isProactive).firstOrNull;
+      final previous = await db.messagesBefore(user.createdAt, limit: 8,
+          notBefore: await db.conversationContextResetAt());
+      final lastAssistant = previous.reversed.where((m) => m.isAssistant).firstOrNull;
+      final outbound = previous.lastOrNull?.isProactive == true ? previous.last : null;
+      final boundFeedback = await db.proactiveFeedbackForUserResponse(user.id);
+      final candidates = await _feedbackCandidates(user, previous, boundFeedback);
+      final proactiveContext = await _buildProactiveContext(candidates, lastAssistant);
+      final previousAssistant = boundFeedback == null && lastAssistant?.isProactive != true ? lastAssistant : null;
       final previousConversationPlan = previousAssistant == null
           ? null
           : await ConversationInitiativeTelemetry.planForAssistant(
@@ -542,6 +539,8 @@ ${previousAssistant.content}
                 user.id, assistant.id)) throw StateError('post_turn_checkpoint_source_changed');
           });
         }
+        final reviewClosure = job != null && !usedQqReference &&
+            ProactiveSceneContinuityPolicy.shouldReview(user, assistant);
         result = await client.jsonCompletion(
           apiKey: apiKey,
           model: extractionModel,
@@ -609,7 +608,7 @@ ${CedarGameArrangementStore.instruction}
    - spontaneous_salience：0~1，表示适不适合由 AI 自己想起并主动提到，不等于重要性。普通工作、维护和系统优化通常应接近 0；大事、感动或愤怒的经历、双方爱好、值得纪念的共同经历才可较高。
    - 已完成的 Live2D、呆毛等共同制作经历可以作为历史被自然回忆，但不能继续冒充待办或催收。
 14. 系统 Prompt 可能带有【近日连续性】一类由旧记录压缩出来的短期桥梁。AI 单方面复述旧事、自然回忆或提到其中旧内容，不等于今天又发生了一次。除非用户在本轮明确新增、确认、改变了事实，或本轮互动本身真的形成了新关系事件，否则不要仅因为 AI 复述旧连续性就新建 memory / relationship_event / unfinished_thread。
-15. 如果“本轮回应的主动消息”存在，请额外判断 proactive_followup。outcome 只能是 engaged / acknowledged / deferred / resolved / dismissed / redirected。resolution 表示原主动念头/话题被解决的程度 0~1。还必须分别判断 timing_fit 与 topic_fit，范围都是 -1~1：
+15. 对照“近期主动消息候选”判断 proactive_followup。用户回来不等于回应了某个话题。只接另一条消息、单纯换题、没有接话或无法归属就填 outcome=none，不要求每份礼物都有回应。若确实回应其中一条，给出对应 feedback_id 和本轮本人逐字 user_evidence_quote。跨过其他消息要有明确回指。outcome 可为 engaged / acknowledged / deferred / resolved / dismissed / redirected。resolution 表示原主动念头/话题被解决的程度 0~1。还必须分别判断 timing_fit 与 topic_fit，范围都是 -1~1：
    - timing_fit：只表示“这次联系的时机是否合适”。用户明确说现在忙、晚点、在做事时应偏负；自然及时接话可偏正。不要因为“不喜欢这个话题”就判时机差。
    - topic_fit：只表示“这个主动话题/靠近方式是否受欢迎”。明确不要再提/拒绝主题时偏负；愿意继续、主动展开时偏正。单纯没空或晚点再说不应把 topic_fit 判负。
    - 两者都拿不准就靠近 0，不要强行归因。
@@ -648,6 +647,7 @@ ${CedarGameArrangementStore.instruction}
    - 单轮最多三条。不要创建“AI 应当永远怎样说话”的规则，不要学习客服腔、模型礼貌惯性，也不要把当前 Desire/Moe 数值解释成用户偏好。
    - 已作为 learning_signals 返回的互动表达偏好/关系许可，不要再同时返回 preference memory 或仅复述该偏好的 relationship_event；Phase 1 必须保持观察层与旧 Memory 回复链隔离。
 
+${reviewClosure ? '另填 scene_closure。结合刚发生的双方原话判断，确实互相道别或说好休息填 rest，仍在聊、讨论计划、引用或反问填 open，拿不准填 unclear。只供短时防打扰。' : ''}
 允许的 memory kind：user_profile / shared_experience / ai_self / preference。
 允许的 drive：attachment / curiosity / reflection / duty / social / libido / stress / fatigue。
 thread action：open / update / resolve / dismiss。update/resolve/dismiss 必须复用已有事项的 thread_id，resolve/dismiss 可省略 title 和 detail；open 时 thread_id 留空。dismiss 表示用户明确不希望继续该事项。
@@ -660,7 +660,7 @@ thread action：open / update / resolve / dismiss。update/resolve/dismiss 必�
   "threads":[{"action":"open","thread_id":"","topic_key":"user.return_tonight","title":"等用户今晚回来","detail":"用户说晚些时候会回来继续聊","importance":0.66}],
   "relationship_events":[{"kind":"promise","topic_key":"user.return_tonight","promise_revision":false,"user_evidence_quote":"","summary":"用户说晚些时候会回来继续聊天","intensity":0.55,"valence":0.35}],
   "session_update":{"action":"none","kind":"roleplay","title":"","premise":"","boundaries":[],"continuity_note":""},
-  "proactive_followup":{"outcome":"none","user_evidence_quote":"","resolution":0.0,"timing_fit":0.0,"topic_fit":0.0,"followup_after_hours":0},
+  "proactive_followup":{"feedback_id":"","outcome":"none","user_evidence_quote":"","resolution":0.0,"timing_fit":0.0,"topic_fit":0.0,"followup_after_hours":0},
   "ordinary_desire_response":{"had_ai_bid":false,"drive":"attachment","action":"reach_out","outcome":"none","resolution":0.0},
   "learning_signals":[{"target_id":"","scope":"user_preference","subject_key":"user.preference.communication.less_formal","proposition":"用户偏好更少客气、更自然直接的交流","polarity":"support","evidence_kind":"explicit_preference","evidence_quote":"你也不用跟我说话真的客气","assistant_expression_quote":"","confidence":0.94}],
   "desire_pulses":{"curiosity":0.01,"reflection":0.01}
@@ -704,7 +704,7 @@ $thoughtContext$priorPromises
 【相关既有长期记忆】
 $memoryCandidateContext${islandOrigin.hint}${valleyOrigin.hint}
 
-【本轮回应的主动消息】
+【近期主动消息候选】
 $proactiveContext
 
 【上一条普通 AI 回复】
@@ -734,6 +734,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         );
         // Replace any model-supplied value: this authority belongs exclusively
         // to the pre-request local read, including on durable worker replay.
+        if (!reviewClosure) result.remove('scene_closure');
         result.remove(PostTurnReextract.requestKey);
         result.remove(ValleyMemoryOrigin.checkpointKey);
         final valleyMatches = valleyOrigin.confirmed(result['memories']);
@@ -741,7 +742,12 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         result.remove(IslandMemoryOrigin.checkpointKey);
         final islandMatches = islandOrigin.confirmed(result['memories']);
         if (islandMatches.isNotEmpty) result[IslandMemoryOrigin.checkpointKey] = islandMatches;
-        result['_local_followup_version_v1'] = AppDatabase.proactiveThreadVersion(proactiveThread);
+        result['_local_followup_targets_v2'] = {
+          for (final c in candidates) c.feedback.id: {
+            'outbound': c.message.id, 'revision': c.message.sourceRevision,
+            'thread': AppDatabase.proactiveThreadVersion(c.thread),
+          },
+        };
         result['_local_video_discussion'] = video;
         result['_local_wish_ids'] = openWishes.map((w) => w['id']).toList();
         result['_local_game_arrangements_v1'] = gameArrangements?.toJson() ?? const {};
@@ -774,6 +780,9 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
       // A quoted completion or refusal is not the owner's answer. For a
       // mixed turn resolve only on independent explicit owner evidence.
       final ownerOnly = personalText != user.content;
+      final selectedFeedback = _selectedFeedback(candidates, boundFeedback,
+          previous.lastOrNull, result, personalText);
+      final proactiveFeedback = selectedFeedback?.feedback;
       final proactiveOutcome = await _parseProactiveOutcome(
         proactiveFeedback,
         ownerOnly ? null : result['proactive_followup'],
@@ -829,7 +838,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           result['memories'],
           assistant.id,
           userMessageId: user.id,
-          proactiveReply: proactiveFeedback != null,
+          proactiveReply: candidates.isNotEmpty,
           localSnapshots: result['_local_memory_revision_snapshots_v1'],
           localIslandProposals: result[IslandMemoryOrigin.checkpointKey],
           localValleyProposals: result[ValleyMemoryOrigin.checkpointKey],
@@ -853,6 +862,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           user.id,
           turnSource,
           proactiveFeedback: proactiveFeedback,
+          candidateThreadIds: candidates.map((c) => c.feedback.threadId).nonNulls.toSet(),
           userText:personalText,qqReference:usedQqReference,
         );
         await _guardPostTurnJob(job);
@@ -881,8 +891,16 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           );
           await _guardPostTurnJob(job);
         }
-        await _applyProactiveFollowup(proactiveFeedback, proactiveOutcome, user,
-            result['_local_followup_version_v1'] as String?);
+        if (selectedFeedback != null && proactiveFeedback != null &&
+            proactiveOutcome != null && proactiveOutcome != _ProactiveOutcomeData.unconfirmed) {
+          final snapshots = result['_local_followup_targets_v2'];
+          final version = snapshots is Map ? snapshots[proactiveFeedback.id]['thread'] as String?
+              : result['_local_followup_version_v1'] as String?;
+          if (boundFeedback != null || await ProactiveRhythmEngine.bindResponse(
+              db, proactiveFeedback, selectedFeedback.message, user)) {
+            await _applyProactiveFollowup(proactiveFeedback, proactiveOutcome, user, version);
+          }
+        }
       }
       await _guardPostTurnJob(job);
       if (job == null) {
@@ -1307,20 +1325,86 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
     );
   }
 
-  Future<String> _buildProactiveContext(
-      ProactiveFeedback? feedback, UnfinishedThread? thread, ChatMessage? outbound) async {
-    if (feedback == null) return '无。本轮不是对 AI 主动消息的回应。';
-    final thought = feedback.thoughtId == null ? null : await db.thoughtById(feedback.thoughtId!);
-    return '''
+  // Include the current run of proactive deliveries, not a stack that
+  // successive user bubbles consume. Only a live, visible source is eligible.
+  Future<List<_FeedbackCandidate>> _feedbackCandidates(ChatMessage user,
+      List<ChatMessage> previous, ProactiveFeedback? bound) async {
+    final recent = previous.reversed.where((m) => m.isAssistant)
+        .takeWhile((m) => m.isProactive).take(4);
+    if (bound == null && recent.isEmpty) return const [];
+    final sources = {for (final message in (bound == null ? recent : previous)) message.id: message};
+    final expiry = await ProactiveRhythmEngine.feedbackWindow(db);
+    final List<ProactiveFeedback> rows = bound == null ? await db.recentProactiveFeedback(limit: 8) : [bound];
+    final result = <_FeedbackCandidate>[];
+    for (final feedback in rows) {
+      final message = sources[feedback.proactiveMessageId];
+      if (message == null || !message.isAssistant || !message.isProactive ||
+          !user.createdAt.isAfter(feedback.sentAt) || user.createdAt.difference(feedback.sentAt) > expiry ||
+          (bound == null && (feedback.responded || feedback.outcomeProcessed ||
+              !const {'pending','returned'}.contains(feedback.outcome)))) continue;
+      final threadId = feedback.threadId;
+      final thread = threadId == null || threadId.isEmpty
+          ? null : await db.unfinishedThreadById(threadId);
+      result.add((feedback:feedback, message:message, thread:thread));
+    }
+    return result;
+  }
+
+  Future<String> _buildProactiveContext(List<_FeedbackCandidate> candidates,
+      ChatMessage? outbound) async {
+    if (candidates.isEmpty) return '无待判断的主动消息。';
+    final blocks = <String>[];
+    if (outbound != null && outbound.isProactive && !candidates.any((c) => c.message.id == outbound.id)) {
+      // Keep other surfaces out of the feedback evidence. Only the source
+      // category is needed to explain why there may be no matching target.
+      final kind = outbound.id.startsWith('fishbowl:') ? '岛上分享' : '其他主动消息';
+      blocks.add('最新一条是没有反馈编号的$kind。只接那条时填 none，不能算给前面的消息。');
+    }
+    for (final entry in candidates) {
+      final feedback = entry.feedback;
+      final thread = entry.thread;
+      final thought = feedback.thoughtId == null ? null : await db.thoughtById(feedback.thoughtId!);
+      blocks.add('''
 feedback_id=${feedback.id}
 topic_key=${feedback.topicKey}
-AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
+AI 主动消息：${entry.message.content}
 来源念头：${thought?.text ?? '(无绑定念头)'}
 关联未完成话题：${thread == null ? '(无)' : '${thread.title}：${thread.detail}'}
 发送时间段：${feedback.contextHourBucket.isEmpty ? 'unknown' : feedback.contextHourBucket}
 发送时活动情境：${feedback.contextActivity}
 发送时忙碌度：${feedback.contextBusy.toStringAsFixed(2)}
-'''.trim();
+'''.trim());
+    }
+    return blocks.join('\n\n');
+  }
+
+  _FeedbackCandidate? _selectedFeedback(List<_FeedbackCandidate> entries,
+      ProactiveFeedback? bound, ChatMessage? prior, Map<String, dynamic> result, String personalText) {
+    if (entries.isEmpty) return null;
+    final raw = result['proactive_followup'];
+    final checkpoint = result['_local_followup_targets_v2'];
+    // v1 jobs already had a bound response ID. They cannot pick a new target.
+    if (checkpoint is! Map) {
+      return bound != null && prior?.id == bound.proactiveMessageId ? entries.single : null;
+    }
+    if (raw is! Map || !const {'engaged','acknowledged','deferred','resolved','dismissed','redirected'}
+        .contains(raw['outcome'])) return null;
+    final targetId = raw['feedback_id'];
+    final selected = entries.where((entry) => entry.feedback.id == targetId).firstOrNull;
+    final hasId = targetId != null && targetId != '';
+    final entry = hasId ? selected : (entries.length == 1 ? entries.single : null);
+    if (entry == null) return null;
+    final snapshot = checkpoint[entry.feedback.id];
+    if (snapshot is! Map || snapshot['outbound'] != entry.message.id ||
+        snapshot['revision'] != entry.message.sourceRevision) return null;
+    final adjacent = entry.message.id == prior?.id;
+    // A direct, single candidate still accepts old-format short replies.
+    // Crossing another message requires a targeted decision and owner quote.
+    final quote = raw['user_evidence_quote'];
+    if (!adjacent && (!hasId || quote is! String || !_personalQuote(personalText, quote.trim()))) return null;
+    if (bound == null && quote != null && (quote is! String ||
+        quote.trim().isNotEmpty && !personalText.contains(quote.trim()))) return null;
+    return entry;
   }
 
   Future<IslandMemoryOrigin> _islandOrigin(ChatMessage user, ChatMessage assistant,
@@ -1672,6 +1756,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
         feedback.thoughtId != null && feedback.thoughtId!.isNotEmpty) {
       await thoughtLifecycle.applyResponseOutcome(
         thoughtId: feedback.thoughtId!,
+        expectedOutboundMessageId: feedback.proactiveMessageId,
         outcome: outcome,
         resolution: resolution,
         responseMessageId: responseMessageId,
@@ -2041,6 +2126,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
     String sourceMessageId,
     TurnContextSource turnSource, {
     ProactiveFeedback? proactiveFeedback,
+    Set<String> candidateThreadIds = const {},
     String userText='',bool qqReference=false,
   }) async {
     final settledTopics = <String>{};
@@ -2084,7 +2170,7 @@ AI 主动消息：${outbound?.content ?? '(消息正文不可用)'}
 
       // One writer owns the originating task. A second proposal must not
       // close it, reopen it or erase its schedule on an unrelated reply.
-      if (sameProtectedThread) continue;
+      if (sameProtectedThread || candidateThreadIds.contains(incomingId)) continue;
       if (target != null) {
         final done = MemoryLifecyclePolicy.isExplicitCompletion(userText);
         final cancelled = MemoryLifecyclePolicy.isExplicitCancellation(userText);
@@ -2526,6 +2612,8 @@ class _PersonalityLearningSemanticReview {
     );
   }
 }
+
+typedef _FeedbackCandidate = ({ProactiveFeedback feedback, ChatMessage message, UnfinishedThread? thread});
 
 class _ProactiveOutcomeData {
   static const unconfirmed = _ProactiveOutcomeData(

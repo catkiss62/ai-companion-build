@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +444。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.16 将群内见闻分享至 App
+
+[主动消息](AUTONOMY.md)初稿和事实纠偏稿明确选择 WAIT 时，都只跳过当前有效领取的这一条。空标签和断流按既有技术恢复流程处理，不强制补写。旧领取不得改写新领取。群内见闻与作品分开统计来源，共用的一般频率控制仍有效。回归见[主动分享测试](../../test/proactive_source_fence_g3_test.dart)。
+
 ## R29.7.12 群聊当轮生图撤回
 
 [群聊运行时](../../lib/integrations/qq_private/qq_runtime.dart)按实际回复对象核对同批改口，包括夜间被叫醒的场景。[生图服务](../../lib/integrations/qq_private/qq_illustration.dart)在提示整理完、请求发出前，按原消息定位发言人。[撤回核对](../../lib/integrations/qq_private/qq_drawing_policy.dart)只查同群、同身份与策略下该发言人之后的外层消息，沿用已有的停止生图判断。已检查游标可能前移，不能只查待处理消息。引用、旁人和明确发给其他人的话不代撤。

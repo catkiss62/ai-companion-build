@@ -5,6 +5,7 @@ import 'package:ai_companion_localfirst/core/ai/memory_extractor.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/conversation_source_store.dart';
 import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
+import 'package:ai_companion_localfirst/core/desire/proactive_scene_continuity_policy.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,6 +30,8 @@ void main() {
   late AppDatabase db;
   late DeepSeekClient client;
   late int calls;
+  String? scene;
+  String requestBody = '';
 
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'test-only'});
@@ -37,10 +40,13 @@ void main() {
     await db.setSettingsAtomically({'auto_memory':'1','memory_consolidation_enabled':'0',
         'daily_continuity_enabled':'0','personality_learning_enabled':'0'});
     calls = 0;
+    scene = null;
+    requestBody = '';
     client = DeepSeekClient(client: MockClient((request) async {
       calls++;
+      requestBody = utf8.decode(request.bodyBytes);
       return http.Response(jsonEncode({'choices': [
-        {'message': {'content': jsonEncode(proposal)}, 'finish_reason': 'stop'}
+        {'message': {'content': jsonEncode(scene == null ? proposal : {'scene_closure': scene})}, 'finish_reason': 'stop'}
       ]}), 200, headers: {'content-type': 'application/json; charset=utf-8'});
     }));
   });
@@ -50,15 +56,15 @@ void main() {
     await db.closeForTesting();
   });
 
-  Future<void> turn(int n) async {
+  Future<void> turn(int n, {String text = '我的书桌是橡木做的', String reply = '橡木书桌。'}) async {
     final at = DateTime.now().subtract(Duration(minutes: 10 - n));
     final created = await db.createGenerationTurn(
-      user: ChatMessage(id: 'u$n', role: 'user', content: '我的书桌是橡木做的', createdAt: at),
+      user: ChatMessage(id: 'u$n', role: 'user', content: text, createdAt: at),
       assistantMessageId: 'a$n', model: 'deepseek-v4-flash', reasoningEffort: 'high');
     final running = (await db.claimGenerationJob(created.id))!;
     expect(await db.completeGenerationJobIfCurrent(
       jobId: running.id, runToken: running.runToken,
-      assistant: ChatMessage(id: 'a$n', role: 'assistant', content: '橡木书桌。',
+      assistant: ChatMessage(id: 'a$n', role: 'assistant', content: reply,
           createdAt: at.add(const Duration(seconds: 1))),
     ), isTrue);
     await (await db.database).update('post_turn_jobs',
@@ -79,6 +85,31 @@ void main() {
         .drainPending(retryIfBusy: false, maxJobs: maxJobs, trackMaintenance: pending.add);
     await Future.wait(pending);
     if (suspended) expect(pending, isEmpty);
+  }
+
+  for (final judgment in ['rest', 'open', 'unclear']) {
+    test('R29.7.16 use only the finished scene judgment for this exact pair: $judgment', () async {
+      scene = judgment;
+      final open = judgment == 'open';
+      await turn(1, text: open ? '再练一次台词，晚安。' : '我要睡了，今天先到这里。',
+          reply: open ? '「嗯，晚安。」' : '「嗯，做个好梦。」');
+      final sql = await db.database;
+      final pair = await db.recentMessagesForPrompt(limit: 8);
+      final at = pair.last.createdAt;
+      Future<ProactiveSceneContinuityDecision> check(int minutes) =>
+          ProactiveSceneContinuityPolicy.evaluateRecent(sql: sql, recent: pair,
+              now: at.add(Duration(minutes: minutes)));
+      expect((await check(20)).hold, open);
+      await drain();
+      expect(calls, 1);
+      expect(requestBody, contains('scene_closure'));
+      expect((await row(1))['status'], 'done');
+      expect((await check(9)).hold, isTrue);
+      expect((await check(20)).hold, judgment == 'rest');
+      expect((await check(91)).hold, isFalse);
+      await sql.rawUpdate("UPDATE messages SET source_revision = source_revision + 1 WHERE id = 'a1'");
+      expect((await check(20)).hold, open, reason: 'a stale result must not decide this pair');
+    });
   }
 
   Future<void> restore() async {

@@ -13,6 +13,7 @@ import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/creative/creative_store.dart';
 import 'package:ai_companion_localfirst/core/desire/desire_engine.dart';
 import 'package:ai_companion_localfirst/core/desire/proactive_engine.dart';
+import 'package:ai_companion_localfirst/core/desire/proactive_selection_policy.dart';
 import 'package:ai_companion_localfirst/core/models/desire_state.dart';
 import 'package:ai_companion_localfirst/core/platform/android_bridge.dart';
 import 'package:ai_companion_localfirst/core/phone/calendar_reminder_state.dart';
@@ -289,7 +290,27 @@ void main() {
     });
   }
 
-  for (final mode in ['WAIT', 'preempt', 'exception', 'sent']) {
+  test('R29.7.16 only an offered sticker can stand alone, and WAIT stays explicit', () {
+    const only = '<sticker_choice>only:s1</sticker_choice>';
+    final sticker = ProactiveDraftContent('<emotion>开心</emotion>\n$only');
+    expect(sticker.text, isEmpty);
+    expect(sticker.isWait, isFalse);
+    expect(sticker.hasExpression(['s1']), isTrue);
+    expect(sticker.hasExpression(['s2']), isFalse);
+    for (final raw in ['<emotion>开心</emotion>', '$only$only',
+        '<sticker_choice>none</sticker_choice>', '<sticker_choice>with_text:s1</sticker_choice>']) {
+      final draft = ProactiveDraftContent(raw);
+      expect(draft.hasExpression(['s1']), isFalse, reason: raw);
+      expect(draft.isWait, isFalse, reason: raw);
+    }
+    final wait = ProactiveDraftContent('WAIT\n$only');
+    expect(wait.isWait, isTrue);
+    expect(wait.hasExpression(['s1']), isFalse);
+    expect(ProactiveDraftContent('「WAIT 这个词怎么读？」').hasExpression([]), isTrue);
+  });
+
+  for (final mode in ['WAIT', 'retry_WAIT', 'empty', 'retry_empty', 'stream_cut',
+      'newer_claim_WAIT', 'preempt_WAIT', 'preempt', 'exception', 'sent']) {
     test('real proactive QQ story $mode settles the App claim',() async {
       const c=QqPrivateConfig(appId:'12345',secret:'fixture-only',namespace:'proactive153',owner:'owner',replyChannel:'first');
       await c.save(); await QqPrivateConfig.bind(c.namespace,c.owner);
@@ -304,20 +325,46 @@ void main() {
       for(final row in rows) {await reader.render(row,stamp:stamps);}
       expect(await store.saveNote(fence,cid,rows,stamps,await AutomaticMemoryPermit.capture(sql,'auto_memory'),
         '群友讨论周末看珊瑚','群里聊到周末去看珊瑚',at.millisecondsSinceEpoch),true);
-      var entered=false;
+      var calls=0;
+      int? replacementClaim;
       final e=engine(writer:(_) async {
-        entered=true;expect((await sql.query('qq_shares')).single['state'],'claimed');
+        calls++;
+        final claim = (await sql.query('qq_shares')).single;
+        expect(claim['state'],'claimed');
+        if (mode.startsWith('retry_') && calls == 1) return _answer('「我刚刚创建了闹钟。」');
+        if (mode == 'stream_cut') {
+          // Even a buffer spelling WAIT is not authoritative before the terminal event.
+          return http.Response('data: {"choices":[{"delta":{"content":"WAIT"}}]}\n\n', 200,
+              headers: {'content-type':'text/event-stream; charset=utf-8'});
+        }
         if(mode=='exception') throw http.ClientException('synthetic transport failure');
-        if(mode=='preempt') { await db.insertMessage(ChatMessage(id:'new-user153',role:'user',content:'新的消息',
+        if(mode.startsWith('preempt')) { await db.insertMessage(ChatMessage(id:'new-user153',role:'user',content:'新的消息',
           createdAt:DateTime.now().add(const Duration(seconds:1)))); }
-        return _answer(mode=='WAIT'?'WAIT':'「群里聊到珊瑚了，我也有点想看。」');
+        if (mode == 'newer_claim_WAIT') {
+          replacementClaim = (claim['updated_at'] as int) + 1;
+          await sql.update('qq_shares', {'updated_at':replacementClaim}, where:'id=?', whereArgs:[claim['id']]);
+        }
+        if (mode.endsWith('empty')) return _answer('<emotion>开心</emotion>');
+        if (mode.endsWith('WAIT')) return _answer('WAIT');
+        return _answer('<emotion>开心</emotion>\n「群里聊到珊瑚了，我也有点想看。」');
       });
       ProactiveDecision? result;
       try {result=await e.evaluate(forceForDebug:true);}
       catch(_) {if(mode!='exception') rethrow;}
-      expect(entered,true,reason:result?.reason);
+      expect(calls, greaterThan(0), reason:result?.reason);
+      if (mode != 'exception') {
+        expect(calls, mode.startsWith('retry_') || mode == 'stream_cut' ? 2 : 1, reason: result?.reason);
+      }
       final share=(await sql.query('qq_shares')).single;
-      expect(share['state'],mode=='sent'?'sent':mode=='WAIT'?'skipped':'pending');
+      final declined = mode == 'WAIT' || mode == 'retry_WAIT';
+      expect(share['state'], mode == 'sent' ? 'sent' : declined ? 'skipped'
+          : replacementClaim != null ? 'claimed' : 'pending', reason:result?.reason);
+      if (replacementClaim != null) expect(share['updated_at'], replacementClaim);
+      final decisions = (await sql.query('proactive_history')).map((row) => row['decision']);
+      expect(decisions.where(['model_wait','grounding_retry_wait'].contains), hasLength(declined ? 1 : 0));
+      if (mode.endsWith('empty')) expect(decisions, contains('reply_empty'));
+      if (mode == 'stream_cut') expect(decisions, contains('reply_incomplete'));
+      if (mode == 'sent') expect(result?.message?.content,'「群里聊到珊瑚了，我也有点想看。」');
       expect((await sql.query('messages',where:"role='assistant'")).length,mode=='sent'?1:0);
     });
   }
@@ -496,6 +543,58 @@ void main() {
     expect(result.state, 'disabled');
   });
 
+  for (final mode in ['bridge_returned', 'bridge_failed', 'scope_unavailable', 'unread_failed']) {
+    test('R29.7.16 chat is committed once before device presentation: $mode', () async {
+      final (id, thoughtId) = await seedReady();
+      final sql = await db.database;
+      var requests = 0, posts = 0, unread = 0;
+      String? statusBeforePresentation;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'incrementOverlayUnread') {
+          unread++;
+          final events = await sql.query('autonomous_behavior_events',
+              where: "reason_tag = 'delivered'");
+          statusBeforePresentation = events.single['status'] as String;
+          if (mode == 'unread_failed') throw PlatformException(code: 'overlay');
+          if (mode == 'scope_unavailable') {
+            // The chat was saved before a context reset. Its old publisher
+            // may not create a reply binding in the new context.
+            await db.setSetting('conversation_context_reset_at',
+                DateTime.now().add(const Duration(seconds: 1)).millisecondsSinceEpoch.toString());
+          }
+        }
+        if (call.method == 'postCompanionNotification') {
+          posts++;
+          if (mode == 'bridge_failed') throw PlatformException(code: 'notify');
+        }
+        return null;
+      });
+      final e = engine(writer: (request) async { requests++; return _answer(_reply); });
+      final sent = await e.evaluate(forceForDebug: true, forcedThoughtIdForDebug: thoughtId);
+      expect(sent.sent, isTrue, reason: sent.reason);
+      expect(statusBeforePresentation, 'completed');
+      expect(unread, 1);
+      expect(posts, mode == 'scope_unavailable' ? 0 : 1);
+      final events = await sql.query('proactive_policy_events');
+      expect(events.where((e) => e['lane'] == 'delivery' && e['outcome'] == 'sent'), hasLength(1));
+      expect(events.where((e) => e['lane'] == 'generation' && e['outcome'] == 'failed'), isEmpty);
+      final notifications = events.where((e) => e['lane'] == 'notification').map((e) => e['outcome']);
+      expect(notifications, contains(mode));
+      if (mode == 'unread_failed') expect(notifications, contains('bridge_returned'));
+      final page = (await sql.query('public_web_candidates', where: 'id = ?', whereArgs: [id])).single;
+      expect(page['shared_message_id'], sent.message!.id);
+      if (mode == 'bridge_failed') {
+        await e.evaluate(forceForDebug: true, forcedThoughtIdForDebug: thoughtId);
+      }
+      expect(requests, 1);
+      expect(await sql.query('messages', where: 'is_proactive = 1'), hasLength(1));
+      expect(await sql.query('proactive_history', where: "decision = 'sent'"), hasLength(1));
+      expect(await sql.query('proactive_feedback'), hasLength(1));
+      expect((await db.thoughtById(thoughtId))!.actionCount, 1);
+    });
+  }
+
   test('real evaluate commits a current ready page and its thought once', () async {
     final (id, thoughtId) = await seedReady();
     var calls = 0;
@@ -517,6 +616,73 @@ void main() {
     expect(await sql.query('messages', where: 'is_proactive = 1'), hasLength(1));
     expect(calls, 1);
   });
+
+  for (final phase in ['ready', 'pending-social', 'pending-curiosity']) {
+    test('R29.7.16 verified web delivery counts once towards island sharing: $phase', () async {
+      final sql = await db.database;
+      final String id;
+      String? readyThought;
+      if (phase == 'ready') {
+        final ready = await seedReady();
+        id = ready.$1;
+        readyThought = ready.$2;
+      } else {
+        id = await db.seedDiagnosticPublicWebShareCandidate();
+        await sql.update('public_web_candidates', {
+          'page_body': _body, 'drive_key': phase == 'pending-social' ? 'social' : 'curiosity',
+          'discovered_at': DateTime.now().subtract(const Duration(hours: 12)).millisecondsSinceEpoch,
+          'last_viewed_at': DateTime.now().subtract(const Duration(minutes: 10)).millisecondsSinceEpoch,
+        }, where: 'id = ?', whereArgs: [id]);
+        expect(await db.thoughtBySource(PublicWebSharePolicy.source(id)), isNull);
+      }
+      final sent = await engine(writer: (_) async => _answer(_reply))
+          .evaluate(forceForDebug: true, forcedThoughtIdForDebug: readyThought);
+      expect(sent.sent, isTrue, reason: sent.reason);
+      final later = DateTime.now().add(const Duration(minutes: 40));
+      final feedback = await db.recentProactiveFeedback();
+      final behaviors = await db.recentAutonomousBehaviors(now: later);
+      expect(behaviors.single['behavior_kind'], 'public_web_share');
+      expect(behaviors.single['status'], 'completed');
+      expect(behaviors.single['intent_kind'], 'social_share');
+      expect(feedback.single.topicKey, PublicWebSharePolicy.source(id));
+      expect(feedback.single.intentKind, 'social_share');
+      final page = (await sql.query('public_web_candidates', where: 'id = ?', whereArgs: [id])).single;
+      expect(page['shared_message_id'], feedback.single.proactiveMessageId);
+      final island = ProactiveSelectionPolicy.select(
+        candidates: const [DesireIntent(drive: DriveKey.social, score: .76,
+            reason: '岛上经历', wantAction: 'share_thought', reasonSource: 'fishbowl_share')],
+        thoughtsById: const {}, now: later, recentFeedback: feedback, recentBehaviors: behaviors,
+        recentSourceTypes: await db.recentDeliveredProactiveSourceTypes(now: later),
+      )!;
+      expect(island.repetitionPenalty, closeTo(.10, .0001));
+      expect(island.cooldownPenalty, closeTo(.08, .0001));
+      expect(island.intent.score, closeTo(.58, .0001));
+    });
+  }
+
+  for (final declines in [false, true]) {
+    test('R29.7.16 web source becomes dormant only after explicit WAIT: $declines', () async {
+      final (id, thoughtId) = await seedReady();
+      var calls = 0;
+      final result = await engine(writer: (_) async {
+        calls++;
+        return _answer(declines ? '<emotion>平静</emotion>\nWAIT' : '<emotion>开心</emotion>');
+      }).evaluate(forceForDebug: true, forcedThoughtIdForDebug: thoughtId);
+      expect(result.sent, isFalse);
+      expect(calls, 1);
+      final sql = await db.database;
+      final page = (await sql.query('public_web_candidates', where: 'id = ?', whereArgs: [id])).single;
+      expect(page['lifecycle_state'], declines ? 'declined' : 'share_ready', reason: result.reason);
+      final thought = (await db.thoughtById(thoughtId))!;
+      expect(thought.isDormant, declines);
+      expect(thought.actionCount, 0);
+      expect(await sql.query('messages', where: 'is_proactive = 1'), isEmpty);
+      expect(await sql.query('proactive_feedback'), isEmpty);
+      final event = (await sql.query('proactive_policy_events', where: "lane='generation'")).single;
+      expect(event['outcome'], declines ? 'model_wait_declined' : 'failed');
+      expect(event['reason_tag'], declines ? 'public_web_declined' : 'reply_empty');
+    });
+  }
 
   test('real evaluate can select its only expired staging candidate and invoke the stage reader', () async {
     final id = await db.seedDiagnosticPublicWebShareCandidate();

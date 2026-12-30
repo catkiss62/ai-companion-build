@@ -33,12 +33,15 @@ class ProactivePolicyTelemetry {
     'selection',
     'generation',
     'delivery',
+    'notification',
   };
   static const sourceTypes = <String>{
     'none',
     'drive_state',
     'user_history',
     'internal',
+    'creative_share',
+    'qq_group_share',
     'memory',
     'self_experience',
     'awareness',
@@ -78,6 +81,11 @@ class ProactivePolicyTelemetry {
     'guard_blocked',
     'preempted',
     'sent',
+    'bridge_returned',
+    'bridge_failed',
+    'setup_failed',
+    'scope_unavailable',
+    'unread_failed',
     'failed',
     'gate_blocked',
   };
@@ -101,6 +109,10 @@ class ProactivePolicyTelemetry {
     'missing_config',
     'public_web_declined',
     'internal_wait',
+    'reply_empty',
+    'reply_incomplete',
+    'sticker_asset_unavailable',
+    'draft_stale',
     'delivered',
     'delivery_gate',
   };
