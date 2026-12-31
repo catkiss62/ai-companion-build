@@ -4,11 +4,15 @@
 
 ## 山谷联动验收
 
-先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.2 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。后续轮次的场景待实现。
+先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。后续轮次的场景待实现。
 
 ```sh
-flutter test test/r2992_valley_decision_test.dart test/r2981_autonomous_play_test.dart test/r2991_*_test.dart test/r2982_cedar_feedback_test.dart test/r2982_valley_sharing_test.dart test/r298_valley_facts_test.dart test/valley_fishing_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart
+flutter test test/r2993_valley_decision_test.dart test/r2993_valley_native_test.dart test/r2992_valley_decision_test.dart test/r2981_autonomous_play_test.dart test/r2991_*_test.dart test/r2982_cedar_feedback_test.dart test/r2982_valley_sharing_test.dart test/r298_valley_facts_test.dart test/valley_fishing_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart
 ```
+
+R29.9.3 在山谷仓库运行 `node checks/decision-grant.mjs`、`node checks/controlled-resident.mjs`、`node checks/lifecycle-android.mjs` 和 `python3 checks/provider.py`。覆盖两端分开授权、模拟与独立模型及混合模式、邻居隔离、晚回、故障恢复、接管、存档操作和通知栏。山谷测试在主控通信处使用替身，主 App 在 HTTP 与平台调用处使用替身。签名双包测试仍须独立执行。
+
+在真机先用临时档对照两端都关、只开一边和两边都开。核对主 App 前台、已就绪后台、切换执行方、强停与重新进入。暂停期间撤权、换档、恢复旧档和切换模型配置。确认普通聊天还能用，未决请求不自动重发，老包不给新权限。分别核对模型平台账单、实际用量、自主日数、疲劳和通知。见[实现范围](../LLM_VALLEY_PLAN.md#r2993-第一通道主控)。
 
 R29.9.2 在山谷仓库另跑 `node checks/decision-bridge.mjs`。两端合成样例 `r2992_exchange.json` 在主 App 的 `test/support/` 和山谷的 `checks/`，修改时比对两份内容。主 App 用模拟 HTTP 检查四次请求、四次用量和失效后零新增。山谷用临时档与独立模拟进程核对夜间手动、自主、手动晚回、前台退出、后台断联续玩、玩家接管。以同一居民、动作类型、结算时刻与保存后读回为准。详见[验证结果和局限](../ledger/AI_Companion_总账_v4.md#r2992-双端决策验证)。
 

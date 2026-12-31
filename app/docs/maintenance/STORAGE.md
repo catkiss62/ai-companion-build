@@ -13,6 +13,12 @@
 | [recovery_orchestrator.dart](../../lib/core/maintenance/recovery_orchestrator.dart) | 恢复调度 |
 | [background_main.dart](../../lib/background_main.dart) | 后台 worker 与命令服务 |
 
+## R29.9.3 居民决策
+
+主 App 的[授权与去重](../../lib/core/valley/valley_decision_grant.dart)使用应用支持目录的 `valley-decision-v1.db`，与主库 schema 67 分开。授权关联本机绑定随机值和当前恢复范围。会话与请求只保留摘要、序号和阶段，不留游戏提示和回复内容，不随伴侣存档迁移。复验绑定、恢复代次、停用、旧会话、重复请求和换机，不能仅凭旧确认继续发包。
+
+山谷端授权、待决标记和存档分开。保存时间更新不能清掉未决请求。另存、改名和回溯不能复制权限或让受保护居民退回原模型。中断只在当前步骤完成后保存，续玩区分已排动作与新模型请求。见[恢复步骤](../LLM_VALLEY_PLAN.md#r2993-第一通道主控)。
+
 ## 状态与边界
 
 替换回复期间，原回合的记忆任务暂停唤醒、调度和领取。取消替换后可继续原任务。认证拒绝保留失败任务，普通网络唤醒不重放。模型与联网配置 v3 在专用导出中纳入百度搜索密钥，旧版导入保留本机值。
