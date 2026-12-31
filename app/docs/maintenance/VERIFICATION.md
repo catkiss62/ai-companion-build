@@ -2,6 +2,14 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## R29.8.1 山谷自主游玩与游戏厅
+
+```sh
+flutter test test/r2981_autonomous_play_test.dart test/r2981_valley_consent_test.dart test/valley_fishing_test.dart test/r298_valley_facts_test.dart
+```
+
+核对明确同意、拒绝、撤权重绑、仅查询无启动、双引擎重复任务、独占与让出、疲劳恢复、暂停续玩及实际进度去重。主包 Android 运行 ValleyFishingChannelTest。山谷端运行真实模拟存档、时钟和中断、配额与原生鉴权检查。手动和真机项目见[山谷方案](../LLM_VALLEY_PLAN.md)。
+
 ## R29.8 同机游戏存档查询
 
 ```sh

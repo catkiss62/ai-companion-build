@@ -20,6 +20,7 @@ import '../creative/creative_release.dart';
 import '../phone/calendar_reminder_state.dart';
 import '../self/dream_engine.dart';
 import '../memory/background_recall_store.dart';
+import '../memory/valley_memory_origin.dart';
 import 'proactive_delivery_budget.dart';
 import 'proactive_final_reply_retry.dart';
 import '../reflection/deep_reflection_engine.dart';
@@ -96,6 +97,7 @@ import '../tts/tts_provider.dart';
 import '../tts/tts_service.dart';
 import '../presentation/chat_visuals.dart';
 import 'cedar_game_thought_policy.dart';
+import 'autonomous_play.dart';
 import 'deferred_followup_engine.dart';
 import 'desire_core_policy.dart';
 import 'desire_satisfaction_ledger.dart';
@@ -292,8 +294,27 @@ class ProactiveEngine {
         reader: webReader,
         ai: ai,
       );
+  late final _play = AutonomousPlay(db);
   late final CedarToyAutonomyEngine cedarToyAutonomy =
-      CedarToyAutonomyEngine(db: db, ai: ai, secureConfig: secureConfig);
+      CedarToyAutonomyEngine(db: db, ai: ai, secureConfig: secureConfig,
+          otherGameBusy: _play.occupied);
+
+  Future<String?> _destination(PlayOffer offer) async {
+    if (!offer.needsChoice || !await _play.current(offer)) return null;
+    final profile = await secureConfig.readFirstProfile();
+    final model = await FirstChannelModel.read(db);
+    if (profile.apiKey.isEmpty || !await _play.current(offer)) return null;
+    final answer = await ai.jsonCompletion(
+      apiKey: profile.apiKey, endpoint: profile.endpoint, model: model,
+      usageLane: 'autonomous_game_choice', thinking: false,
+      requestTimeout: const Duration(seconds: 30), maxTokens: 80,
+      messages: [
+        {'role': 'system', 'content': PlayOffer.instruction},
+        {'role': 'user', 'content': offer.input},
+      ],
+    );
+    return await _play.current(offer) ? offer.resolve(answer) : null;
+  }
 
   static bool canOfferIslandStory({
     required bool forceForDebug,
@@ -680,6 +701,7 @@ class ProactiveEngine {
       late final PublicWebShareCandidate? pendingWebShare;
       ProactiveSelectionResult? selection;
       DesireIntent? intent;
+      var playOffer = const PlayOffer([]);
       IslandStory? islandOffer;
       var nightContact = false;
       var nightRestScore = 0.0;
@@ -905,6 +927,7 @@ class ProactiveEngine {
           );
         }
         final gameSession = await CedarToyActivityStore(db).load();
+        final arcadeOptions = <DesireIntent>[];
         final activeGame = gameSession?.gameId ?? '';
         final attitude = await CedarGameAttitudeStore(db).load();
         final gameBias = attitude?.bonusAt(evaluationStartedAt, activeGame) ?? 0.0;
@@ -916,7 +939,7 @@ class ProactiveEngine {
         if (cedarAvailability.available && !sessionActive) {
           final curiosity = snapshot.drives[DriveKey.curiosity] ?? 0.0;
           final reflection = snapshot.drives[DriveKey.reflection] ?? 0.0;
-          unifiedCandidates.add(DesireIntent(
+          arcadeOptions.add(DesireIntent(
             drive: DriveKey.curiosity,
             score: (max(curiosity, reflection * 0.82) + 0.08 + gameBias)
                 .clamp(0.0, 0.78)
@@ -929,9 +952,12 @@ class ProactiveEngine {
           ));
         }
         var strongestGameThought = 0.0;
+        var valleyInterest = 0.0;
         for (final thought in thoughts) {
           if (thought.source.startsWith('mcp/cedar_game:')) {
             strongestGameThought = max(strongestGameThought, thought.strength);
+          } else if (ValleyMemoryOrigin.topic(thought.topicKey)) {
+            valleyInterest = max(valleyInterest, thought.strength);
           }
         }
         final gameEngagement = await cedarToyAutonomy.engagementSnapshot(
@@ -953,7 +979,7 @@ class ProactiveEngine {
           baseScore: resumeBaseScore,
         );
         for (final option in sessionActive ? <CedarResumeOption>[] : resumeOptions) {
-          unifiedCandidates.add(DesireIntent(
+          arcadeOptions.add(DesireIntent(
             drive: DriveKey.curiosity,
             score: option.score,
             reason: option.action == 'self_reset_and_resume'
@@ -966,6 +992,17 @@ class ProactiveEngine {
                 'mcp/cedar_game:${option.gameId}:episode:${option.reason}',
           ));
         }
+        playOffer = await _play.offer(
+          origin: evaluationFence, arcade: arcadeOptions, session: gameSession,
+          atCheckpoint: !sessionActive && resumeOptions.isNotEmpty,
+          allowNew: !forceForDebug && !nightContact && !sessionActive &&
+              AutonomousPlay.awake(evaluationStartedAt, dailyWake.wakeAt, fatigue, fatigueAffect),
+          now: evaluationStartedAt, fatigue: fatigue, affect: fatigueAffect,
+          interest: max(snapshot.drives[DriveKey.curiosity] ?? 0.0,
+              (snapshot.drives[DriveKey.reflection] ?? 0.0) * .82) + valleyInterest.clamp(0.0, 1.0) * .22,
+          arcadeBias: gameBias,
+        );
+        unifiedCandidates.addAll(playOffer.candidates);
         final recentFeedback = (await db.recentProactiveFeedback(limit: 8))
             .where(
               (item) =>
@@ -1277,14 +1314,28 @@ class ProactiveEngine {
         'self_reset_and_resume',
       }.contains(intent.wantAction)) {
         try {
-          final progress = intent.wantAction == 'play_game_session' || intent.wantAction == 'resume_game_session'
+          final action = playOffer.needsChoice ? await _destination(playOffer) : intent.wantAction;
+          if (action == null || action == 'rest') {
+            await db.finishAutonomousBehavior(autonomousBehaviorEventId,
+              status: action == null ? 'failed' : 'wait',
+              reasonTag: action == null ? 'play_choice_unconfirmed' : 'voluntary_game_rest');
+            return ProactiveDecision(sent: false,
+              reason: action == null ? '游玩选择未能核实' : '这次暂时不玩');
+          }
+          if (action == 'valley') {
+            final outcome = await _play.start(playOffer);
+            await db.finishAutonomousBehavior(autonomousBehaviorEventId,
+              status: outcome.status, reasonTag: outcome.reason);
+            return ProactiveDecision(sent: false, reason: '山谷自主游玩核对结果：${outcome.reason}');
+          }
+          final progress = action == 'play_game_session' || action == 'resume_game_session'
               ? await cedarToyAutonomy.beginPlaySession(now: evaluationStartedAt,
-                  resume: intent.wantAction == 'resume_game_session')
-              : intent.wantAction == 'play_game'
+                  resume: action == 'resume_game_session')
+              : action == 'play_game'
               ? await cedarToyAutonomy.progress(now: evaluationStartedAt)
               : await cedarToyAutonomy.resumeCheckpoint(
                   now: evaluationStartedAt,
-                  selfReset: intent.wantAction == 'self_reset_and_resume',
+                  selfReset: action == 'self_reset_and_resume',
                 );
           await db.finishAutonomousBehavior(
             autonomousBehaviorEventId,
@@ -1299,11 +1350,11 @@ class ProactiveEngine {
           await db.finishAutonomousBehavior(
             autonomousBehaviorEventId,
             status: 'failed',
-            reasonTag: 'cedar_progress_exception',
+            reasonTag: playOffer.needsChoice ? 'play_choice_exception' : 'cedar_progress_exception',
           );
           return const ProactiveDecision(
             sent: false,
-            reason: '本轮想去游戏厅，但远端或判断暂时不可用',
+            reason: '本轮游玩暂时不可用',
           );
         }
       }

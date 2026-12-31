@@ -1,10 +1,17 @@
 package com.aicompanion.localfirst
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import android.os.Message
+import android.os.Messenger
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
@@ -15,10 +22,11 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
-/** Fixed read for foreground and background chat engines. No simulation, paths or credentials. */
+/** Read-only chat queries and a separately permissioned autonomous day endpoint. */
 internal class ValleyFishingChannel(private val app: Context, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "cn.littlewhale.companion/valley")
     private val main = Handler(Looper.getMainLooper())
+    private val pending = mutableSetOf<ValleyPlayConnection>()
     private var reply: MethodChannel.Result? = null
     private var active: CancellationSignal? = null
     private val timeout = Runnable { abort("timeout") }
@@ -27,6 +35,9 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
         channel.setMethodCallHandler { call, result ->
             val topic = call.arguments as? String
             when {
+                call.method == "releaseValleyPlay" && call.arguments == null ->
+                    result.success(ValleyPlayConnection.release())
+                call.method == "playValley" -> play(call.arguments, result)
                 call.method != "latestFishing" && call.method != "savedFacts" -> result.notImplemented()
                 call.method == "latestFishing" && call.arguments != null ->
                     result.error("unsupported_version", null, null)
@@ -37,6 +48,34 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
                 else -> start(result, topic)
             }
         }
+    }
+
+    private fun play(arguments: Any?, result: MethodChannel.Result) {
+        val request = ValleyPlayContract.command(arguments)
+        if (request == null) {
+            result.success(ValleyPlayContract.closed("unknown", "invalid"))
+            return
+        }
+        if (Build.VERSION.SDK_INT < 31) {
+            result.success(ValleyPlayContract.closed("disabled", "unsupported"))
+            return
+        }
+        val connection = ValleyPlayConnection(app.applicationContext, request, result, ::verifyPlay) {
+            pending.remove(it)
+        }
+        pending.add(connection)
+        connection.connect()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyPlay(): Pair<Int, Long> {
+        val peer = verifyProvider()
+        val service = app.packageManager.getServiceInfo(ValleyPlayContract.component(), 0)
+        ValleyPlayContract.checkService(peer.first, service.applicationInfo?.uid, service.packageName,
+            service.name, service.permission, service.exported, service.processName)
+        if (app.checkSelfPermission(ValleyPlayContract.PERMISSION) != PackageManager.PERMISSION_GRANTED)
+            throw ValleyReadFailure("permission_denied")
+        return peer
     }
 
     private fun start(result: MethodChannel.Result, topic: String?) {
@@ -97,6 +136,7 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
     fun dispose() {
         channel.setMethodCallHandler(null)
         abort("unavailable")
+        pending.toList().forEach { it.stop() }
     }
 
     private fun read(signal: CancellationSignal, topic: String?): Map<String, Any?> {
@@ -217,5 +257,238 @@ internal object ValleyFishingContract {
             else -> reject()
         }
         return row
+    }
+}
+
+/** Small typed protocol. Never forward a Dart map or a service Bundle verbatim. */
+internal object ValleyPlayContract {
+    const val PERMISSION = "cn.littlewhale.valley.game.permission.PLAY_DAY"
+    const val SERVICE = "org.llmvalley.preview.PlayService"
+    private val uuid = Regex("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")
+    private val commands = setOf("action", "task", "sequence", "saveId", "branch", "residentId")
+    private val phases = setOf("ready", "starting", "running", "paused", "completed", "failed", "disabled", "unknown")
+
+    fun component() = ComponentName(ValleyFishingContract.PACKAGE, SERVICE)
+
+    fun checkService(
+        uid: Int, serviceUid: Int?, pkg: String?, name: String?, permission: String?,
+        exported: Boolean, process: String?,
+    ) {
+        if (serviceUid != uid || pkg != ValleyFishingContract.PACKAGE || name != SERVICE ||
+            !exported || permission != PERMISSION || process != pkg) throw ValleyReadFailure("untrusted_provider")
+    }
+
+    fun command(raw: Any?): Map<String, Any>? {
+        if (raw !is Map<*, *> || raw.keys != commands) return null
+        val action = raw["action"] as? String ?: return null
+        val task = raw["task"] as? String ?: return null
+        val id = raw["saveId"] as? String ?: return null
+        val branch = raw["branch"] as? String ?: return null
+        val resident = raw["residentId"] as? String ?: return null
+        val sequence = raw["sequence"]
+        if (sequence !is Long && sequence !is Int) return null
+        val number = (sequence as Number).toLong()
+        if (number !in 0L..9007199254740991L ||
+            action !in setOf("status", "start", "pause") ||
+            !(task.isEmpty() && action == "status" || uuid.matches(task)) ||
+            !uuid.matches(id) || !uuid.matches(branch) ||
+            resident.isBlank() || resident.length > 128 || resident.any { it.isISOControl() }) return null
+        return mapOf("action" to action, "task" to task, "sequence" to number,
+            "saveId" to id, "branch" to branch, "residentId" to resident)
+    }
+
+    fun closed(phase: String, reason: String) = mapOf<String, Any>(
+        "version" to 1L, "enabled" to false, "phase" to phase, "task" to "",
+        "sequence" to 0L, "reason" to reason, "blocked" to true,
+    )
+
+    fun response(raw: Map<String, Any?>, request: Map<String, Any>): Map<String, Any> {
+        fun reject(): Nothing = throw ValleyReadFailure("invalid")
+        fun number(key: String, minimum: Long = 0) =
+            (raw[key] as? Long)?.takeIf { it in minimum..9007199254740991L } ?: reject()
+        val phase = raw["phase"] as? String ?: reject()
+        val reason = raw["reason"] as? String ?: reject()
+        val task = raw["task"] as? String ?: reject()
+        val sequence = number("sequence")
+        val enabled = raw["enabled"] as? Boolean ?: reject()
+        val blocked = raw["blocked"] as? Boolean ?: reject()
+        if (raw["version"] != 1L || phase !in phases || !reason.matches(Regex("[a-zA-Z0-9_-]{0,64}"))) reject()
+        if (!enabled) {
+            if (phase !in setOf("unknown", "disabled") || !blocked || raw["accepted"] == true) reject()
+            return closed(phase, reason)
+        }
+        if (phase == "disabled" || !(phase == "ready" && task.isEmpty() || uuid.matches(task))) reject()
+        val accepted = raw["accepted"] == true
+        if (accepted && (request["action"] != "start" || request["task"] != task ||
+                request["sequence"] != sequence || phase != "starting")) reject()
+        val date = raw["date"] as? String ?: reject()
+        if (!date.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))) reject()
+        return mapOf(
+            "version" to 1L, "enabled" to true, "phase" to phase, "task" to task,
+            "sequence" to sequence, "reason" to reason, "blocked" to blocked, "accepted" to accepted,
+            "date" to date, "used" to number("used"), "limit" to number("limit", -1L),
+            "progress" to (raw["progress"] as? Boolean ?: reject()), "day" to number("day"),
+            "minutes" to number("minutes"), "calls" to number("calls"),
+        )
+    }
+}
+
+/** Keep just the application's binding while one accepted day is active.
+ * A background Flutter engine may finish its work before the game settles.
+ * Disconnection is terminal. No background activity or service launches, no retries. */
+private class ValleyPlayConnection(
+    private val app: Context,
+    private val request: Map<String, Any>,
+    private var result: MethodChannel.Result?,
+    private var verify: (() -> Pair<Int, Long>)?,
+    private var finished: ((ValleyPlayConnection) -> Unit)?,
+) : ServiceConnection {
+    companion object {
+        // MethodChannel, binder callbacks and this registry are all on the
+        // main looper. All Flutter engines in the app share a single set.
+        private val starts = mutableSetOf<ValleyPlayConnection>()
+
+        fun release(): Boolean {
+            val active = starts.toList()
+            for (client in active) client.stop()
+            return active.isNotEmpty()
+        }
+    }
+
+    private var remote: Messenger? = null
+    private val timeout = Runnable { stop() }
+    private val main = Handler(Looper.getMainLooper())
+    private var bound = false
+    private var sent = false
+    private var peer: Pair<Int, Long>? = null
+    private val deadline = SystemClock.elapsedRealtime() + 5000L
+    private val inbox = Messenger(Handler(Looper.getMainLooper()) { message ->
+        if (message.sendingUid != peer?.first) return@Handler true
+        if (message.what == 3) {
+            cancel()
+        } else if (message.what == 2 && result != null) {
+            try {
+                val data = message.data
+                @Suppress("DEPRECATION")
+                val row = ValleyPlayContract.response(data.keySet().associateWith { data.get(it) }, request)
+                authenticate { settle(row, row["accepted"] == true) }
+            } catch (_: Exception) {
+                cancel()
+            }
+        }
+        true
+    })
+
+    private fun authenticate(success: () -> Unit) {
+        val check = verify ?: return
+        thread(name = "valley-play-auth", isDaemon = true) {
+            var missing = false
+            val checked = try {
+                check()
+            } catch (_: PackageManager.NameNotFoundException) {
+                missing = true
+                null
+            } catch (_: Exception) {
+                null
+            }
+            main.post {
+                if (result != null) {
+                    if (checked == null && missing && !sent) {
+                        settle(ValleyPlayContract.closed("disabled", "unsupported"))
+                    } else if (checked == null || (peer != null && peer != checked) ||
+                        SystemClock.elapsedRealtime() >= deadline) {
+                        cancel()
+                    } else {
+                        peer = checked
+                        success()
+                    }
+                }
+            }
+        }
+    }
+
+    fun connect() {
+        if (request["action"] == "start") starts.add(this)
+        main.postDelayed(timeout, 5000L)
+        authenticate {
+            try {
+                val intent = Intent().setComponent(ValleyPlayContract.component())
+                bound = app.bindService(intent, this, Context.BIND_AUTO_CREATE)
+                if (!bound) cancel()
+            } catch (_: Exception) {
+                cancel()
+            }
+        }
+    }
+
+    override fun onServiceConnected(name: ComponentName, service: IBinder) {
+        if (!bound || sent || name != ValleyPlayContract.component()) {
+            cancel()
+            return
+        }
+        authenticate {
+            try {
+                val body = Bundle()
+                for ((key, value) in request) {
+                    if (value is Long) body.putLong(key, value) else body.putString(key, value as String)
+                }
+                body.putLong("deadline", deadline)
+                val command = Message.obtain(null, 1)
+                command.data = body
+                command.replyTo = inbox
+                sent = true
+                remote = Messenger(service)
+                remote!!.send(command)
+            } catch (_: Exception) {
+                cancel()
+            }
+        }
+    }
+
+    override fun onServiceDisconnected(name: ComponentName) = cancel()
+    override fun onBindingDied(name: ComponentName) = cancel()
+    override fun onNullBinding(name: ComponentName) = cancel()
+
+    // Stop using the exact accepted task, even if the provider happens to
+    // be updating a save. Disarm in-flight authentication as well.
+    fun stop() {
+        val target = remote
+        if (target != null && request["action"] == "start") {
+            try {
+                val data = Bundle()
+                for ((key, value) in request) {
+                    if (value is Long) data.putLong(key, value) else data.putString(key, value as String)
+                }
+                data.putString("action", "pause")
+                data.putLong("deadline", SystemClock.elapsedRealtime() + 5000L)
+                val pause = Message.obtain(null, 1)
+                pause.data = data
+                pause.replyTo = inbox
+                target.send(pause)
+            } catch (_: Exception) {
+                // Releasing the binding and remote binder death also cancel.
+            }
+        }
+        cancel()
+    }
+
+    fun cancel() = settle(ValleyPlayContract.closed("unknown", "interrupted"))
+
+    private fun settle(row: Map<String, Any>, hold: Boolean = false) {
+        main.removeCallbacks(timeout)
+        if (!hold) {
+            starts.remove(this)
+            remote = null
+        }
+        if (!hold && bound) {
+            bound = false
+            try { app.unbindService(this) } catch (_: IllegalArgumentException) {}
+        }
+        verify = null
+        finished?.invoke(this)
+        finished = null
+        val callback = result
+        result = null
+        callback?.success(row)
     }
 }

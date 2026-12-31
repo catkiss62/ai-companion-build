@@ -205,6 +205,9 @@ class RecoveryOrchestrator {
       }
       if (cedarContinuationState == 'user_chat') {
         cedarDelay = const Duration(seconds: 5);
+      } else if (cedarContinuationState == 'valley_occupied') {
+        // A parked solo game must not keep a zero-delay wake cycle alive.
+        cedarDelay = const Duration(minutes: 2);
       } else if (cedarContinuationState == 'action_in_progress') {
         cedarDelay = const Duration(seconds: 5);
       } else if (cedarContinuationState == 'observe_failed') {
@@ -336,6 +339,7 @@ class RecoveryOrchestrator {
 
       await _guardOrchestratorOwnership();
       if (cedarContinuationState != 'user_chat' &&
+          cedarContinuationState != 'valley_occupied' &&
           cedarContinuationState != 'action_in_progress' &&
           cedarContinuationState != 'observe_failed' &&
           cedarContinuationState != 'failed' &&

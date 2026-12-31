@@ -23,6 +23,7 @@ import '../storage/snapshot_state_decoder.dart';
 import '../storage/portable_companion_storage.dart';
 import 'transfer_identity.dart';
 import 'snapshot_restore_coordinator.dart';
+import '../valley/valley_play.dart';
 import 'snapshot_archive_limits.dart';
 import 'snapshot_space_guard.dart';
 import 'generated_image_snapshot.dart';
@@ -805,6 +806,7 @@ class SnapshotService {
     final outcome = await _restoreCoordinator.install(
       prepare: (id) => _prepareValidatedFiles(validated, legacyMode: legacyMode, transactionId: id),
       commitDatabase: (journalRuntime) async {
+      if (!db.isSimulation) await ValleyPlay.releaseLocal();
       await db.importAll(
         validated.backup,
         preserveFirstModels: await _keepFirstModels(validated.backup),
@@ -938,6 +940,7 @@ class SnapshotService {
       commitDatabase: (journalRuntime) async {
         await onStage?.call('database');
         preparedMs = watch.elapsedMilliseconds;
+        if (!db.isSimulation) await ValleyPlay.releaseLocal();
         await db.importAll(validated.backup,
           preserveFirstModels: await _keepFirstModels(validated.backup),
           runtimeSettingOverrides: {...runtime, ...journalRuntime,...await _localCollectionSettings(validated.backup)},

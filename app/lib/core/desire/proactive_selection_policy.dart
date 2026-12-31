@@ -450,7 +450,7 @@ class ProactiveSelectionPolicy {
     final attempt = _gameAttempts[state];
     if (attempt != null) return attempt;
     if (const {
-      'not_due', 'no_continuation', 'waiting', 'action_in_progress',
+      'not_due', 'no_continuation', 'waiting', 'action_in_progress', 'valley_occupied',
       'resume_checkpoint_missing', 'autonomous_session_already_active',
       'autonomous_session_complete', 'play_clock_changed', 'user_task_active',
     }.contains(state) || state.startsWith('continuation_')) return 'wait';

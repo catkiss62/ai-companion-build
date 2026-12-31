@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 
 import '../../core/database/app_database.dart';
+import '../../core/desire/autonomous_play.dart';
 import '../../core/valley/valley_fishing.dart';
+import '../../core/valley/valley_play.dart';
 
 class ValleyLinkPage extends StatefulWidget {
-  const ValleyLinkPage({super.key, this.link});
+  const ValleyLinkPage({super.key, this.link, this.play});
   final ValleyFishingLink? link;
+  final ValleyPlay? play;
 
   @override
   State<ValleyLinkPage> createState() => _ValleyLinkPageState();
@@ -13,6 +16,10 @@ class ValleyLinkPage extends StatefulWidget {
 
 class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObserver {
   late final _link = widget.link ?? ValleyFishingLink.local(AppDatabase.instance);
+  late final _play = widget.play ?? (widget.link==null ? ValleyPlay(AppDatabase.instance) : null);
+  ValleyPlayState? _progress;
+  bool _armed = false;
+  String? _playNotice;
   String? _identity;
   FishingSnapshot? _snapshot;
   ValleyFactsSnapshot? _facts;
@@ -40,6 +47,8 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     // Access may change while the user is in the game. Don't refresh automatically.
     setState(() {
       _foreground++;
+      _progress = null;
+      _playNotice = null;
       _snapshot = null;
       _facts = null;
       _notice = null;
@@ -49,6 +58,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
   Future<void> _loadBinding() async {
     try {
       _identity = await _link.binding();
+      _armed = await _play?.enabled() ?? false;
     } catch (_) {
       _notice = '无法读取本机绑定，请稍后重试。';
     }
@@ -74,7 +84,13 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
           ],
         ),
       );
-      return mounted && accepted == true;
+      if (!mounted || accepted!=true) return false;
+      if (_identity!=null && _play!=null) {
+        await _play!.disable();
+        _armed=false;
+        _progress=null;
+      }
+      return mounted;
     } finally {
       if (mounted) setState(() => _confirming = false);
     }
@@ -93,6 +109,12 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     });
     try {
       if (disconnect) {
+        final last = await _play?.disable();
+        _armed=false;
+        _progress=null;
+        if (last?.busy==true) {
+          throw const FishingFailure('stopping');
+        }
         await _link.disconnect();
         _identity = null;
         _notice = '已解除小鲸鱼端绑定。山谷里的存档和授权不受影响。';
@@ -112,6 +134,104 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       _notice = '无法完成本次操作，请稍后重试。';
     }
     if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _control(String action) async {
+    final play=_play;
+    if (play==null || _busy) return;
+    final epoch=_foreground;
+    Future<bool> here() async => mounted && epoch==_foreground && ModalRoute.of(context)?.isCurrent==true;
+    setState(() { _busy=true; _playNotice=null; _notice=null; _facts=null; _snapshot=null; });
+    try {
+      if (action=='enable') {
+        setState(() => _confirming=true);
+        final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+          scrollable:true,
+          title:const Text('允许小鲸鱼自主游玩？'),
+          content:const Text('小鲸鱼可以选择山谷、游戏厅或休息。选择山谷后，整座小镇最多推进至次晨。'
+            '在线或混合模式会使用山谷的模型，可能产生费用。每日游戏日上限不能限制费用。建议先用模拟测试档。'),
+          actions:[
+            TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('取消')),
+            FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('确认允许')),
+          ],
+        ));
+        if (ok!=true || !await here()) return;
+        setState(()=>_confirming=false);
+      }
+      final result = switch(action) {
+        'enable'=> await play.enable(current:here),
+        'disable'=> await play.disable(),
+        'pause'=> await play.pause(),
+        'resume'=> await AutonomousPlay(AppDatabase.instance,game:play).resume(_progress!.epoch,here),
+        _=> await play.status(),
+      };
+      final armed=await play.enabled();
+      if (mounted) _armed=armed;
+      if (!await here()) return;
+      _progress=result;
+      if (action=='disable') {
+        _playNotice=result.busy ? '已关闭新任务，正在核对停止结果。请稍后刷新。' : '本机已关闭自主游玩。';
+      } else if (action=='pause' && result.busy) {
+        _playNotice='已请求暂停。保存结果请稍后刷新核对。';
+      }
+    } on FishingFailure catch (e) {
+      if (mounted) { _playNotice=e.message; _progress=null; }
+    } catch (_) {
+      if (mounted) { _playNotice='本次操作未确认，请刷新核对。'; _progress=null; }
+    } finally {
+      if (mounted) setState(() { _busy=false; _confirming=false; });
+    }
+  }
+
+  Widget _playPanel(BuildContext context) {
+    final state=_progress;
+    final label=switch(state?.status) {
+      'disabled'=>'请在新版山谷的「控制台与费用」单独授权。',
+      'starting'=>'已请求开始，尚未确认进度',
+      'running'=>'游玩中',
+      'paused'=>'已暂停。续玩将沿用原任务。',
+      'completed'=>'已经到达次晨并暂停',
+      'unknown'=>'暂时无法确认，请稍后刷新或打开山谷检查。',
+      'failed'=>'已停止，请打开山谷核实存档并重新授权。',
+      'blocked'=>'当前无法续玩，请核对游戏厅占用、休息时间和存档。',
+      'ready'=>'等待小鲸鱼自己选择',
+      _=>_armed?'已在本机允许，刷新查看状态':'默认关闭，普通聊天和查记录都不会开启。',
+    };
+    final busy=state?.busy==true;
+    return Card(
+      margin:const EdgeInsets.only(top:20),
+      child:Padding(padding:const EdgeInsets.all(16),child:Column(
+        crossAxisAlignment:CrossAxisAlignment.start,
+        children:[
+          Text('自主游玩 · 测试',style:Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height:8),
+          Text(label),
+          if (state!=null && state.enabled) ...[
+            Text('北京时间 ${state.date} · 已用 ${state.used} / ${state.limit<0?"不限":state.limit} 游戏日'),
+            if (state.task.isNotEmpty)
+              Text('游戏第 ${state.day} 天 · 本次推进 ${state.minutes} 分钟 · 发起模型调用 ${state.calls} 次'),
+            if (state.exhausted) const Text('今日可用天数已用完。'),
+            if (state.reason=='foreground' || state.reason=='busy') const Text('请先保存并返回山谷标题，再切回小鲸鱼。'),
+          ],
+          if (_playNotice!=null) Text(_playNotice!),
+          const SizedBox(height:10),
+          Wrap(spacing:8,runSpacing:4,children:[
+            if (!_armed && !busy)
+              FilledButton.tonal(onPressed:_busy?null:()=>_control('enable'),child:const Text('允许自主游玩')),
+            if (_armed && busy)
+              OutlinedButton(onPressed:_busy?null:()=>_control('pause'),child:const Text('暂停游玩')),
+            if (_armed && state?.resumable==true)
+              OutlinedButton(onPressed:_busy?null:()=>_control('resume'),child:const Text('续玩这一天')),
+            if (_armed || busy)
+              TextButton(onPressed:_busy?null:()=>_control('refresh'),child:const Text('刷新进度')),
+            if (_armed)
+              TextButton(onPressed:_busy?null:()=>_control('disable'),child:const Text('关闭自主游玩')),
+          ]),
+          const Text('在山谷「控制台与费用」设置每天可玩的游戏日。授权后请保存并返回标题。'
+            '一次最多玩到次晨，手动游玩不占自主额度。'),
+        ],
+      )),
+    );
   }
 
   @override
@@ -209,6 +329,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
                 ),
               ],
             ],
+            if (_identity!=null && _play!=null) _playPanel(context),
             const SizedBox(height: 24),
             Text('怎样联动', style: theme.textTheme.titleMedium),
             const SizedBox(height: 10),

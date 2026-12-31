@@ -744,6 +744,7 @@ class CedarToyAutonomyEngine {
     required this.db,
     required this.ai,
     required this.secureConfig,
+    this.otherGameBusy,
     Future<String?> Function()? tokenReader,
     Future<String?> Function()? apiKeyReader,
     Future<String> Function()? endpointReader,
@@ -760,6 +761,7 @@ class CedarToyAutonomyEngine {
   static const soloEpisodeKey = CedarPlayOutcomeBookkeeper.soloEpisodeKey;
   static const minProgressGap = Duration(minutes: 20);
 
+  final Future<bool> Function()? otherGameBusy;
   final AppDatabase db;
   final DeepSeekClient ai;
   final SecureConfig secureConfig;
@@ -812,7 +814,8 @@ class CedarToyAutonomyEngine {
     }
     final token = await _readToken();
     if (token.isEmpty) return const CedarAutonomyProgress('missing_config');
-    return _runExecution(store: store, gameId: 'catalog', action: '刷新游戏目录', now: now, sourceFence:sourceFence, body: (scope) async {
+    return _runExecution(store: store, gameId: 'catalog', action: '刷新游戏目录', optionalPlay: false,
+      now: now, sourceFence:sourceFence, body: (scope) async {
       scope.throwIfPreempted();
       await db.setSetting(attemptKey, now.millisecondsSinceEpoch.toString());
       final client = _client(token);
@@ -836,6 +839,7 @@ class CedarToyAutonomyEngine {
     required String gameId,
     required String action,
     DateTime? now,
+    bool optionalPlay = true,
     required BrainWorkFence sourceFence,
     required Future<CedarAutonomyProgress> Function(
       _CedarExecutionScope scope,
@@ -852,6 +856,11 @@ class CedarToyAutonomyEngine {
     String executionId = '';
     _CedarExecutionScope? scope;
     try {
+      // Recheck inside the same writer lease used for valley dispatch. An
+      // earlier availability check is not ownership of a play opportunity.
+      if (optionalPlay && otherGameBusy != null && await otherGameBusy!()) {
+        return const CedarAutonomyProgress('valley_occupied');
+      }
       executionId = await store.beginExecution(gameId: gameId, action: action,workFence:sourceFence);
       scope = _CedarExecutionScope(
         db: db,
@@ -1418,7 +1427,7 @@ class CedarToyAutonomyEngine {
       final recovery = await _readFirstProfile();
       final recoveryKey = recovery.apiKey;
       final recoveryEndpoint = recovery.endpoint;
-      return _runExecution(store: recoveryStore, gameId: stalled.gameId,
+      return _runExecution(store: recoveryStore, gameId: stalled.gameId, optionalPlay: false,
         action: '核对等待中的游戏', now: now, sourceFence: clockFence,
         body: (scope) => _advanceSessionLocked(now: now, apiKey: recoveryKey,
           endpoint: recoveryEndpoint, client: recoveryClient, store: recoveryStore,
@@ -1492,6 +1501,10 @@ class CedarToyAutonomyEngine {
     // optional autonomy and competes with fatigue/rest before exactly one
     // model-planned step is allowed.
     final realtimeCommitment = _isRealtimeCommitment(session);
+    final optionalPlay = !realtimeCommitment && acceptedTask == null;
+    if (optionalPlay && otherGameBusy != null && await otherGameBusy!()) {
+      return const CedarAutonomyProgress('valley_occupied');
+    }
     final playPeriods = CedarPlaySessionStore(db);
     var period = await playPeriods.load();
     if (period != null && !period.validAt(now, session.gameId)) {
@@ -1579,6 +1592,7 @@ class CedarToyAutonomyEngine {
     final progress = await _runExecution(
       store: store,
       gameId: session.gameId,
+      optionalPlay: optionalPlay,
       now:now,
       sourceFence:clockFence,
       action: session.companionCanObserve
@@ -1680,7 +1694,7 @@ class CedarToyAutonomyEngine {
     final period=await CedarPlaySessionStore(db).load();
     if(period!=null)await CedarPlaySessionStore(db).save(period.blocked(now),workFence:workFence);
     if(session.continuationWaitScope!='write_reconcile_once' || !session.hasContinuationCall) {
-      final restored=await _runExecution(store:store,gameId:session.gameId,action:'恢复状态核对',now:now,sourceFence:workFence,
+      final restored=await _runExecution(store:store,gameId:session.gameId,action:'恢复状态核对',optionalPlay:false,now:now,sourceFence:workFence,
         body:(scope) async {
           final routable=await store.recoverUnresolvedWrite(gameId:session.gameId,
             executionId:scope.executionId,now:now);

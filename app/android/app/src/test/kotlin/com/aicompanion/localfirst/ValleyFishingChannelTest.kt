@@ -114,6 +114,57 @@ class ValleyFishingChannelTest {
         }
     }
 
+    private val task = "262d4086-2790-4ba3-98cc-69ab506c4978"
+    private val startDay = mapOf<String,Any>(
+        "action" to "start", "task" to task, "sequence" to 4,
+        "saveId" to caught.getValue("saveId")!!, "branch" to caught.getValue("branch")!!,
+        "residentId" to "whale",
+    )
+
+    @Test fun dayCommandAdmitsOnlyKnownVerbsAndBoundIdentity() {
+        assertEquals(startDay + ("sequence" to 4L), ValleyPlayContract.command(startDay))
+        assertNull(ValleyPlayContract.command(startDay + ("task" to "")))
+        assertEquals("status", ValleyPlayContract.command(startDay + mapOf("action" to "status", "task" to ""))?.get("action"))
+        assertEquals("pause", ValleyPlayContract.command(startDay + ("action" to "pause"))?.get("action"))
+        for (patch in listOf(
+            "action" to "resume", "action" to "save", "action" to "play",
+            "sequence" to -1, "sequence" to "1", "sequence" to 2.5, "sequence" to Long.MAX_VALUE,
+            "slot" to "custom", "residentId" to "x\nz", "saveId" to "x", "branch" to "",
+        )) assertNull(ValleyPlayContract.command(startDay + patch))
+    }
+
+    @Test fun dayEndpointRequiresItsOwnPermissionAndApplicationProcess() {
+        val pkg = ValleyFishingContract.PACKAGE
+        fun check(uid: Int = 2, permission: String = ValleyPlayContract.PERMISSION,
+                  process: String = pkg, exported: Boolean = true, name: String = ValleyPlayContract.SERVICE) =
+            ValleyPlayContract.checkService(2, uid, pkg, name, permission, exported, process)
+        check()
+        denied("untrusted_provider") { check(uid=3) }
+        denied("untrusted_provider") { check(permission=ValleyFishingContract.PERMISSION) }
+        denied("untrusted_provider") { check(process="other") }
+        denied("untrusted_provider") { check(exported=false) }
+        denied("untrusted_provider") { check(name="org.llmvalley.preview.Life") }
+    }
+
+    @Test fun dayReceiptsDoNotLeakIdentityOrTreatAcceptanceAsProgress() {
+        val start = ValleyPlayContract.command(startDay)!!
+        val result = mapOf<String,Any>(
+            "version" to 1L,"enabled" to true,"blocked" to true,"accepted" to true,
+            "phase" to "starting","task" to task,"sequence" to 4L,"date" to "2026-12-31",
+            "reason" to "","limit" to -1L,"used" to 0L,"progress" to false,
+            "day" to 4L,"minutes" to 0L,"calls" to 0L,
+        )
+        assertEquals(result, ValleyPlayContract.response(result + ("saveId" to caught["saveId"]),start))
+        for (patch in listOf(
+            "sequence" to 5L,"task" to caught["branch"],"phase" to "completed",
+            "version" to 2L,"limit" to -2L,"minutes" to -2L,"date" to "today",
+            "calls" to "3","enabled" to false,"progress" to 1L,
+        )) denied("invalid") { ValleyPlayContract.response(result+patch,start) }
+        val closed = ValleyPlayContract.closed("disabled","unsupported")
+        assertEquals(closed, ValleyPlayContract.response(closed,start))
+        denied("invalid") { ValleyPlayContract.response(result, start+("action" to "status")) }
+    }
+
     @Test fun noPayloadCanTravelWithUnavailableStatus() {
         for (status in listOf("disabled", "stale", "updating", "unsupported")) {
             val row = read(mapOf("version" to 1L, "status" to status))

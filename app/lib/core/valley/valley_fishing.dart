@@ -190,6 +190,7 @@ class FishingFailure implements Exception {
     'updating' => '存档正在更新或上次保存中断。请稍后重试，持续出现时在山谷重新授权。',
     'stale' || 'invalid' => '这份记录暂时无法核实，请在山谷重新保存并检查授权。',
     'timeout' => '山谷读取超时，请稍后重试。',
+    'stopping' => '已关闭自主游玩，暂未核实停止结果。请打开山谷确认暂停，再解除绑定。',
     'busy' => '上一次查询还在结束，请稍后重试。',
     'changed' => '存档、居民或授权发生变化，请重新核对并确认绑定。',
     'unbound' => '请先在小鲸鱼的「更多 → 能力 → 小鲸鱼山谷」确认绑定。',
@@ -311,6 +312,18 @@ class ValleyFishingLink {
     if (fetch == null) throw const FishingFailure('unsupported_version');
     return _inspect(() => _read(() => fetch(topic),
         (row) => ValleyFactsSnapshot.parse(row, topic)), currentTurn: currentTurn);
+  }
+
+  // Reuse the binding fence without persisting raw IDs in the main app.
+  // This proof is only for the separate, signed local play service.
+  Future<Map<String,String>> playIdentity(Future<bool> Function() current) async {
+    late Map<String,String> identity;
+    await _inspect(() => _read(query, (row) {
+      final snap = FishingSnapshot.parse(row);
+      identity = {for (final key in ['saveId','branch','residentId']) key:row[key]! as String};
+      return snap;
+    }), currentTurn:current);
+    return identity;
   }
 
   Future<T> _inspect<T extends _SavedRecord>(Future<T> Function() read, {
