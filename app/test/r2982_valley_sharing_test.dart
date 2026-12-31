@@ -79,6 +79,34 @@ void main() {
       expect(d.factReads, isEmpty);
     });
 
+    test('a new save after interrupted delivery cannot repeat members of the committed batch', () async {
+      var lines = <String>['第2天 06:45 本人账本收入2G'];
+      d.factOverride = (_) async => {
+        ...factRow('results', lines:lines), 'time':d.row['time'],
+        'savedAt':d.row['savedAt'], 'revision':d.row['revision'],
+      };
+      await enable(results:true);
+      d.row = _advance();
+      lines = [_line];
+      final first = (await sharing.offer(_now))!;
+      expect(await sharing.stageDelivery(first), isTrue);
+      final sent = <String>{};
+      ValleySharing restart() => ValleySharing.inject(d.link, () async => directory,
+          delivered:(id) async => sent.contains(id));
+      // Failure before the transaction commits is still retryable.
+      expect((await restart().offer(_now))!.messageId, first.messageId);
+      sent.add(first.messageId);
+      d.row = {...d.row, 'time':1890, 'revision':_later, 'savedAt':_stamp+1000};
+      const next = '第2天 07:20 本人账本收入8G';
+      lines = [_line, next];
+      final recovered = (await restart().offer(_now))!;
+      expect(recovered.cast, isNull);
+      expect(recovered.details, [next]);
+      await sharing.disable();
+      expect(await sharing.stageDelivery(recovered), isFalse);
+      expect(await restart().offer(_now), isNull);
+    });
+
     test('a pending share that crosses the freshness limit cannot be sent', () async {
       await enable();
       d.row = _advance();

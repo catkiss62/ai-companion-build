@@ -2960,7 +2960,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
             .requestedFeedback(intentThought!.id, intentThought.source));
     final commitBlock = changedGame ? 'game_source_changed' : await db.commitProactiveMessageIfCurrent(
       unsolicitedGameShare: unsolicitedGame,
-      valleyShareGuard: valley == null ? null : (_) => valleySharing.localCurrent(valley),
+      valleyShareGuard: valley == null ? null : (_) => valleySharing.stageDelivery(valley),
       autonomousBehaviorEventId: autonomousBehaviorEventId,
       submittedRecall: candidate.submittedRecall,
       memoryThoughtGuard: memoryProof?.matches,

@@ -63,8 +63,14 @@ class ValleyShareOffer {
 /// cursor for that grant, never the permission or the next grant's cursor.
 class ValleySharing {
   ValleySharing(AppDatabase db)
-      : this.inject(ValleyFishingLink.local(db), getApplicationSupportDirectory);
-  ValleySharing.inject(this._link, this._directory);
+      : this.inject(ValleyFishingLink.local(db), getApplicationSupportDirectory,
+            delivered: (id) async => (await (await db.database).query('messages',
+                columns: ['id'], where: 'id = ? AND is_proactive = 1',
+                whereArgs: [id], limit: 1)).isNotEmpty);
+  ValleySharing.inject(this._link, this._directory, {Future<bool> Function(String)? delivered})
+      : _delivered = delivered;
+  final Future<bool> Function(String)? _delivered;
+  static File _pending(File cursor) => File(cursor.path + '.pending');
   final ValleyFishingLink _link;
   final Future<Directory> Function() _directory;
 
@@ -156,6 +162,8 @@ class ValleySharing {
       final cursor = File(file.path + '.' + id);
       try {
         if (await cursor.exists()) await cursor.delete();
+        final pending = _pending(cursor);
+        if (await pending.exists()) await pending.delete();
       } on FileSystemException {
         // A cursor alone can neither authorize reads nor match a new grant.
       }
@@ -171,11 +179,42 @@ class ValleySharing {
     try { return await _same(offer._grant, offer._before); } catch (_) { return false; }
   }
 
+  // A process can die between SQLite commit and advancing the device
+  // cursor. Keep one content-free intent per grant. Only the matching chat
+  // row proves success, even if the next save contains additional events.
+  // The transaction calls this before INSERT. No nested database access.
+  Future<bool> stageDelivery(ValleyShareOffer offer) async {
+    if (!await localCurrent(offer)) return false;
+    try {
+      final record = [_digest(offer._before), offer.messageId, _position(offer._save)];
+      await _write(_pending(offer._grant.cursor), jsonEncode(record));
+      return await localCurrent(offer);
+    } catch (_) { return false; }
+  }
+
+  Future<String?> _recover(_Grant grant) async {
+    final before = await _read(grant.cursor);
+    final check = _delivered;
+    if (before == null || check == null) return before;
+    final file = _pending(grant.cursor);
+    if (!await file.exists()) return before;
+    if (await file.length() > 384) return null;
+    final record = jsonDecode(await file.readAsString());
+    if (record is! List || record.length != 3 || record.first != _digest(before)) return before;
+    final id = record[1] as String;
+    if (!RegExp(r'^valley-share:[a-f0-9]{64}$').hasMatch(id)) return null;
+    if (!await check(id)) return before;
+    if (!await _same(grant, before)) return null;
+    final after = record[2] as String;
+    await _write(grant.cursor, after);
+    return after;
+  }
+
   Future<ValleyShareOffer?> offer(DateTime now) async {
     try {
       final grant = await _grant();
       if (grant == null) return null;
-      final before = await _read(grant.cursor);
+      final before = await _recover(grant);
       if (before == null) return null;
       final position = jsonDecode(before);
       if (position is! List || position.length != 3 || position[0] is! int) return null;

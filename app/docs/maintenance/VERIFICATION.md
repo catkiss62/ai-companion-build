@@ -2,6 +2,15 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## R29.8.2 主动游戏分享
+
+~~~sh
+flutter test test/r2982_*_test.dart test/island_share_quality_v595_test.dart test/fishbowl_sharing_v588_test.dart test/fishbowl_album_v567_test.dart test/cedar_share_rounds_v04256_test.dart test/r2981_valley_consent_test.dart
+python3 tools/validate_v04280_connection_retirement.py
+~~~
+
+验证同一回合三路竞争、双写争用、间隔和近两小时上限、用户回复、点名结果和共玩、同岛补图。山谷使用模拟档核对两种分享范围、未授权无读取、弹窗换绑、跨时效、旧事不补发、拒绝与技术中断的区别、撤权、存档回溯和重启恢复。待正式包再验设备后台、通知与聊天实际一致性。
+
 ## R29.8.1 山谷自主游玩与游戏厅
 
 ```sh
