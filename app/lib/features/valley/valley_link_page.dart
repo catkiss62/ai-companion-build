@@ -30,6 +30,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
   late final _vision = widget.vision ??
       (widget.link == null ? ValleyVision(AppDatabase.instance, link: _link) : null);
   bool? _visionGranted;
+  bool? _replayGranted;
   String? _visionNotice;
   late final _notebook = widget.notebook ??
       (widget.link == null ? ValleyNotebook(AppDatabase.instance, link: _link) : null);
@@ -180,6 +181,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
   Future<void> _stopVision() async {
     await _vision?.disable();
     _visionGranted = false;
+    _replayGranted = false;
     _visionNotice = null;
   }
 
@@ -272,6 +274,11 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     } catch (_) {
       _visionGranted = null;
     }
+    try {
+      _replayGranted = _visionGranted == true && await _vision?.hasReplayConsent() == true;
+    } catch (_) {
+      _replayGranted = null;
+    }
   }
 
   Widget _visionPanel(BuildContext context) => Card(
@@ -284,6 +291,11 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
           true => '本机有授权记录，取图前还要核对山谷的许可和当前存档。换档或重新授权后请再次确认。',
           false => '本机未授权。请先在山谷开启 AI 识图并授权保存点画面，再允许第一通道识别。',
           null => '暂时无法核对本机授权，可尝试关闭或重新授权。',
+        }),
+        if (_visionGranted == true) Text(switch (_replayGranted) {
+          true => '本机已记录回看许可，使用前还要核对山谷授权。重新授权识图后需再次允许回看。',
+          false => '本机尚未授权经历回看，已保存的当前画面可单独使用。',
+          null => '暂时无法核对本机回看许可。',
         }),
         if (_visionNotice != null) Padding(
           padding: const EdgeInsets.only(top: 8), child: Text(_visionNotice!),
@@ -298,8 +310,8 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
                 child: Text(_visionGranted == false ? '允许山谷识图' : '重新授权识图')),
           if (_identity != null && _visionGranted == true)
             OutlinedButton(onPressed: _busy ? null : () => _manageVision(_VisionAction.allowReplay),
-                child: const Text('允许经历回看')),
-          if (_visionGranted == true)
+                child: Text(_replayGranted == true ? '重新授权回看' : '允许经历回看')),
+          if (_visionGranted == true && _replayGranted != false)
             TextButton(onPressed: _busy ? null : () => _manageVision(_VisionAction.revokeReplay),
                 child: const Text('关闭经历回看')),
           if (_visionGranted != false)

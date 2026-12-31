@@ -5,6 +5,7 @@ import '../agent/read_instruction.dart';
 import '../database/qq_context_evidence.dart';
 import '../models/chat_message.dart';
 import 'valley_decision_grant.dart' show decisionHash;
+import 'valley_fishing.dart' show FishingFailure;
 import 'valley_vision.dart';
 
 /// A view is not a fishing record. Neither a quoted request nor a model tool

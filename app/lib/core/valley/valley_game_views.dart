@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'valley_decision_grant.dart' show decisionHash;
+import 'valley_fishing.dart' show FishingFailure;
 import 'valley_vision.dart';
 
 typedef _Json = Map<String,Object?>;
