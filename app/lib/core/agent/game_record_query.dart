@@ -67,6 +67,8 @@ class GameRecordQuery {
         return _names.values.any((re) => re.firstMatch(inner)?.group(0) == inner)
             ? inner : ' ';
       }));
+  // Use the same quote boundary for private notes as for saved game facts.
+  static String directText(String raw) => _direct(raw);
   static Set<GameSource> sources(String s) => {
     for (final e in _names.entries) if (e.value.hasMatch(s)) e.key,
   };

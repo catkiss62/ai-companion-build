@@ -96,17 +96,18 @@ void main() {
   test('no provider reads on unrelated, quoted requests or refusal, bounded adjacent follow-up', () async {
     final p = await plantNote(db, book);
     final count = device.reads;
-    for (final s in ['吃饭了吗', '别查拉拉米山谷的记事本', '她说“看看拉拉米山谷记事本”',
+    for (final s in ['吃饭了吗', '别查拉拉米山谷的记事本', '不许查山谷的记事本', '请勿读取山谷的建议', '她说“看看拉拉米山谷记事本”',
+        '请把“拉拉米山谷的约定”翻译成英文', '她说“拉拉米山谷的计划”', '别记这次拉拉米山谷的建议',
         '不用工具，聊聊拉拉米山谷', '鱼缸岛和拉拉米山谷', '那条龙呢']) {
       expect(await book.forChat(ask(s), []), isNull, reason: s);
     }
     expect(device.reads, count);
     expect((await book.forChat(ask('聊聊拉拉米山谷的向日葵'), []))!.items, isEmpty);
     expect((await book.forChat(ask('拉拉米山谷的约定'), []))!.items.single.text, suggestion);
-    final next = await commitNoteTurn(db, book, key: '2', question: '那条巨龙先不看了',
+    final next = await commitNoteTurn(db, book, key: '2', question: '那条巨龙的建议我收回了',
         history: [p.user, p.assistant]);
     final id = next.ticket.items.single.id;
-    final change = ValleyChange(op: 'withdraw', kind: '', text: '', quote: '先不看了', targetId: id);
+    final change = ValleyChange(op: 'withdraw', kind: '', text: '', quote: '我收回了', targetId: id);
     await apply(next, change, allow: false);
     expect((await read()).items, hasLength(1));
     await apply(next, change);

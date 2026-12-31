@@ -3,11 +3,13 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
+import '../agent/game_record_query.dart';
 import '../agent/read_instruction.dart';
 import '../database/app_database.dart';
 import '../database/automatic_memory_permit.dart';
 import '../database/brain_work_fence.dart';
 import '../database/conversation_source_store.dart';
+import '../database/qq_context_evidence.dart';
 import '../memory/valley_memory_origin.dart';
 import '../models/chat_message.dart';
 import 'valley_decision_grant.dart' show decisionHash;
@@ -113,7 +115,7 @@ class _Book {
 
   ValleyNotebookSnapshot? stamped(ChatMessage user, ChatMessage assistant) {
     // Never expand the model's view during delayed extraction or replay.
-    final query = ReadInstruction.unquoted(user.content);
+    final query = GameRecordQuery.directText(user.content);
     final seen = select(query, limit: 3, matchingOnly: !ValleyNotebook._book.hasMatch(query));
     if (seen._belongs(user, assistant)) return seen;
     final empty = select('', limit: 0);
@@ -246,30 +248,32 @@ class ValleyNotebook {
   static bool _explicit(String s) => ValleyMemoryOrigin.topic(s) || _book.hasMatch(s) ||
       RegExp(r'山谷里|去山谷|玩山谷|山谷游戏').hasMatch(s);
   static bool _blocked(String raw) {
-    final instruction = ReadInstruction(raw);
-    final s = instruction.text;
-    return instruction.noTools || _other.hasMatch(s) || ReadInstruction.decline.hasMatch(s) ||
-        ReadInstruction.split.split(s).any(ReadInstruction.deniesRead) ||
-        RegExp(r'别提|不想聊|别再说|不想听|不要提|不用回忆|不聊|(?:不要|别|不用|不许|不准)(?:再)?(?:用|记下|记录|记住|回忆|参考)').hasMatch(s);
+    final s = GameRecordQuery.directText(raw).replaceAll(RegExp(r'不许|请勿|勿'), '禁止');
+    final instruction = ReadInstruction(s);
+    return instruction.noTools || QqContextEvidence.personalText(raw) != raw ||
+        GameRecordQuery.cancelledRead(raw) || _other.hasMatch(s) || ReadInstruction.decline.hasMatch(s) ||
+        s.split(ReadInstruction.split).any(ReadInstruction.deniesRead) ||
+        RegExp(r'别提|不想聊|别再说|不想听|不要提|不用回忆|不聊|(?:不要|别|不用|禁止|不准)(?:再)?(?:用|记|回忆|参考)').hasMatch(s);
   }
 
-  Future<ValleyNotebookSnapshot?> forChat(ChatMessage user, List<ChatMessage> previous,
-      {bool includeNotes = true}) async {
-    if (!user.isUser || user.hasAttachments || _blocked(user.content)) return null;
-    final query = ReadInstruction.unquoted(user.content);
+  Future<ValleyNotebookSnapshot?> forChat(ChatMessage user, List<ChatMessage> previous) async {
+    if (!user.isUser || user.hasAttachments || db.isSimulation) return null;
+    final query = GameRecordQuery.directText(user.content);
     final direct = _explicit(query);
     if (!direct) {
       // Only one adjacent follow-up can inherit a topic, and only from
       // a previously stamped, explicit turn in this exact binding.
-      if (previous.length < 2 || !_explicit(ReadInstruction.unquoted(previous[previous.length-2].content)) ||
+      if (previous.length < 2 || !_explicit(GameRecordQuery.directText(previous[previous.length-2].content)) ||
           _markOf(previous.last) == null || !previous.last.isAssistant || !previous[previous.length-2].isUser ||
           user.createdAt.difference(previous.last.createdAt) > const Duration(minutes: 15) ||
           !RegExp(r'那(?:条|个|里|边|只|件|次|片)|刚才|之前说的|上次说的|这件事|那个约定').hasMatch(query)) return null;
     }
+    if (_blocked(user.content)) return null;
     try {
+      if (await db.getSetting('auto_memory') == '0') return null;
       final book = await _open();
       if (!book.permit.enabled) return null;
-      final snapshot = book.select(query, limit: includeNotes ? 3 : 0,
+      final snapshot = book.select(query, limit: 3,
           matchingOnly: !_book.hasMatch(query));
       if (!direct && book.stamped(previous[previous.length-2], previous.last) == null) return null;
       return snapshot;

@@ -1060,9 +1060,9 @@ class DurableGenerationRunner {
       generationWorldBook = promptBuild.worldBookContext.encode();
       // A narrowly requested game record has its own evidence and scope.
       // Notes are for ordinary dialogue only, never tool planning.
-      final turnBook = canAskGame && !islandDirect && !islandFollowUp && !cedarSessionActive &&
+      final turnBook = canAskGame && gameQuery == null && !islandDirect && !islandFollowUp && !cedarSessionActive &&
           !promptBuild.worldBookContext.hasRoleplay && promptBuild.worldBookContext.knowledgeSources.isEmpty
-          ? await notebook.forChat(user, previous, includeNotes: gameQuery == null) : null;
+          ? await notebook.forChat(user, previous) : null;
       if (!await db.captureGenerationFormContext(job.id,
           runToken: job.runToken, snapshot: generationFormContext)) {
         return const GenerationRunResult(status: 'suspended');

@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
 import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
+import 'package:ai_companion_localfirst/core/ai/model_profile.dart';
+import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/diagnostics/daily_spend.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
@@ -112,6 +114,28 @@ void main() {
     await dir.delete(recursive: true);
     await db.closeForTesting();
     FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  test('R29.9.5 deleted notes cannot be posted again on JSON repair', () async {
+    final book = ValleyNotebook(db, link: console.d.link);
+    await plantNote(db, book);
+    final snapshot = await book.read(current: () async => true);
+    final client = DeepSeekClient(secureConfig: secure, client: wire(), retryMalformedJson: true);
+    addTearDown(client.close);
+    answer = () async {
+      expect(await book.delete(snapshot, snapshot.items.single, current: () async => true), isTrue);
+      return http.Response('{"choices":[{"message":{"content":"broken"}}]}', 200);
+    };
+    var checks = 0;
+    final pending = client.jsonCompletion(apiKey: 'official-fixture', model: DeepSeekModelProfile.flash,
+        firstChannelSession: SourceCheckedSession(() async {
+          checks++;
+          return book.current(snapshot);
+        }),
+        usageLane: 'memory_extraction', messages: [{'role':'user', 'content': snapshot.prompt}]);
+    await expectLater(pending, throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
+    expect(posts, hasLength(1));
+    expect(checks, 2);
   });
 
   test('R29.9.5 only decision model sees the short note and a late deletion blocks return', () async {
