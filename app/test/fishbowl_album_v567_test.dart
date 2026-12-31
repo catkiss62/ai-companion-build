@@ -136,7 +136,9 @@ void main() {
       ),
     );
     final store = IslandStore(open: () async => local);
-    now = DateTime.now();
+    // Delivery cases require a daytime offer, even on a pre-wake CI host.
+    // island_share_quality_v595_test covers a change to before-wake at commit.
+    now = DateTime.now().copyWith(hour: 12, minute: 0, second: 0);
     events = [];
     items = [entry];
     files = [];

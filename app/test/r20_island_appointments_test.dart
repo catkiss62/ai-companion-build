@@ -219,19 +219,19 @@ void main() {
     expect(await service.appointmentCue('fish', 'A', epoch, {}), isEmpty);
   });
 
-  for (final (what, when) in [
+  for (final (what, timeHint) in [
     ('下雨也不取消，在海边见面', ''),
     ('在海边见面，我带上书店买的明信片', '今天中午，不会改期'),
     ('不在书店见面，约在海边见面', ''),
   ]) {
     test('R29.7.18 one chance to consider the original promise: $what', () async {
       meets = [];
-      ties = [{...promise('甲', what), 'when_zh': when}];
+      ties = [{...promise('甲', what), 'when_zh': timeHint}];
       busy = true;
       await check();
       final cue = await service.appointmentCue('fish', 'A', epoch, {});
       expect(cue, contains(what));
-      if (when.isNotEmpty) expect(cue, contains(when));
+      if (timeHint.isNotEmpty) expect(cue, contains(timeHint));
       expect(cue, contains('否定和改口'));
       expect(host.wakes, 0);
       busy = false;
