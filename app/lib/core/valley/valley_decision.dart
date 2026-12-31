@@ -12,12 +12,39 @@ import '../ai/first_channel_route.dart';
 import '../ai/generation_cancellation.dart';
 import '../database/app_database.dart';
 import '../diagnostics/model_usage_telemetry.dart';
+import '../personality/personality_catalog.dart';
 import '../storage/secure_config.dart';
 import 'valley_decision_grant.dart';
 import 'valley_fishing.dart';
 import 'valley_play.dart';
 
 typedef _Json = Map<String, Object?>;
+
+// Only adopted, catalogued traits cross into this model request. The game
+// receives the reply, never a copy of the app's settings or conversations.
+List<_Json> _residentTurn(List<_Json> messages, Map<String, String> settings, bool automatic) {
+  final base = PersonalityCatalog.base(settings['personality_base_key'] ?? '');
+  final posture = PersonalityCatalog.posture(settings['personality_posture_key'] ?? '');
+  final identity = [
+    '你是小鲸鱼，知道自己是 AI，和主 App 里陪伴用户的你是同一个人。镇里的姓名和外观属于你在山谷中的角色。',
+    if (base.key == PersonalityCatalog.noneKey)
+      '你有自己的主见和好恶，可以好奇、开玩笑，也会有只想安静待着的时候。'
+    else
+      base.description,
+    '自然地说话，按眼前的见闻、偏好和山谷里的记忆选择行动，也可以不行动。',
+    '玩家是与你长期相伴的用户。仅对玩家的亲昵称呼和相处方式不套给镇民，和他们按各自关系来往。',
+    if (posture.key != PersonalityCatalog.noneKey) '与玩家相处时，${posture.description}',
+    automatic ? '这段游戏由你自主发起。' : '这段游戏由用户推进，你决定角色怎么做。',
+    '游戏里的事件和约定留在游戏情境中。按实际回执区分计划和经历。',
+  ].join('');
+  // Keep a single leading system instruction and preserve every game tool
+  // call/result pair unchanged, including second and later turns.
+  final system = messages.first['role'] == 'system';
+  return [
+    {'role': 'system', 'content': system ? '$identity\n${messages.first["content"]}' : identity},
+    ...messages.skip(system ? 1 : 0),
+  ];
+}
 final _uuid = RegExp(r'^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$');
 final _function = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
 
@@ -118,6 +145,7 @@ class ValleyDecision {
     if (token == null || db.isSimulation) return denied();
     final fence = await db.captureBrainWorkFence(settingKeys: const [
       'deepseek_model', 'deepseek_reasoning_effort', 'model', 'reasoning_effort',
+      'personality_base_key', 'personality_posture_key',
     ]);
     if (fence == null) return denied();
     final profile = await secure.readFirstProfile();
@@ -185,7 +213,8 @@ class ValleyDecision {
       await for (final delta in client.streamChat(
         apiKey: profile.apiKey, endpoint: profile.endpoint, requestProvider: ChatApiProvider.deepSeek,
         model: await FirstChannelModel.read(db), effort: await FirstChannelModel.readEffort(db),
-        firstChannelSession: route, messages: messages, tools: tools, sourceCurrent: beforeSend,
+        firstChannelSession: route, messages: _residentTurn(messages, fence.expectedSettings, automatic),
+        tools: tools, sourceCurrent: beforeSend,
         cancellationToken: cancellation, requestTimeout: Duration(milliseconds: remaining()),
         usageLane: 'valley_decision', usageExecutionId: request,
       )) {

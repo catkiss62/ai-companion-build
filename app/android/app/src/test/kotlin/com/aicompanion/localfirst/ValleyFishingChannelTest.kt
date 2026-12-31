@@ -60,6 +60,52 @@ class ValleyFishingChannelTest {
         assertEquals(18, row.size)
     }
 
+    @Test fun downgradeOnlyOnExplicitLegacyUriRejection() {
+        val attempts = mutableListOf<String>()
+        fun query(failure: Exception? = null, topic: String? = null) =
+            ValleyFishingContract.open(topic) { endpoint ->
+                attempts.add(endpoint)
+                if (failure != null && endpoint != "v1/latest") throw failure
+                endpoint
+            }
+        assertEquals(true to "v3/latest", query())
+        assertEquals(false to "v2/diary", query(topic = "diary"))
+        assertEquals(false to "v1/latest", query(IllegalArgumentException("Fixed query only")))
+        assertEquals(listOf("v3/latest", "v2/diary", "v3/latest", "v1/latest"), attempts)
+        attempts.clear()
+        assertThrows(SecurityException::class.java) { query(SecurityException()) }
+        assertThrows(IllegalArgumentException::class.java) { query(IllegalArgumentException("bad row")) }
+        assertThrows(IllegalArgumentException::class.java) {
+            query(IllegalArgumentException("Fixed query only"), "chat")
+        }
+        val empty = ValleyFishingContract.open(null) { attempts.add(it); null }
+        assertEquals(true to null, empty)
+        assertEquals(listOf("v3/latest","v3/latest","v2/chat","v3/latest"), attempts)
+    }
+
+    @Test fun castOriginIsOptionalButNeverSplitOrInferredFromTheSave() {
+        val names = columns + arrayOf("origin","occurredAt")
+        fun projected(values: Map<String,Any?>) =
+            ValleyFishingContract.row(1,names,withOrigin = true) { values[names[it]] }
+        val old = caught + ("version" to 3L)
+        assertEquals(caught, projected(old))
+        val at = 1800000000000L
+        for (origin in listOf("manual","auto","takeover")) {
+            val pair = mapOf("origin" to origin,"occurredAt" to at)
+            assertEquals(caught + pair, projected(old + pair))
+        }
+        val sample = old + mapOf("origin" to "auto","occurredAt" to at)
+        for (change in listOf(
+            "origin" to "unknown", "origin" to null, "origin" to 1L,
+            "occurredAt" to 0L, "occurredAt" to null,"occurredAt" to at+1001L,
+            "status" to "stale","status" to "empty", "version" to 1L,
+        )) denied("unsupported_version") { projected(sample + change) }
+        denied("unsupported_version") { read(sample, names) }
+        denied("unsupported_version") {
+            ValleyFishingContract.row(1,columns,withOrigin = true) { old[columns[it]] }
+        }
+    }
+
     @Test fun rejectsInvalidShapeProtocolAndTypesBeforeReturningData() {
         denied("unsupported_version") { read(caught, count = 0) }
         denied("unsupported_version") { read(caught, count = 2) }
@@ -163,6 +209,13 @@ class ValleyFishingChannelTest {
         val closed = ValleyPlayContract.closed("disabled","unsupported")
         assertEquals(closed, ValleyPlayContract.response(closed,start))
         denied("invalid") { ValleyPlayContract.response(result, start+("action" to "status")) }
+        val status = start + ("action" to "status")
+        val receipt = result + mapOf("accepted" to false, "phase" to "failed", "reason" to "player_saved",
+            "progress" to true, "minutes" to 4L)
+        assertEquals(receipt, ValleyPlayContract.response(receipt, status))
+        for (change in listOf("progress" to false, "minutes" to 0L, "blocked" to false, "phase" to "paused")) {
+            denied("invalid") { ValleyPlayContract.response(receipt + change, status) }
+        }
     }
 
     @Test fun noPayloadCanTravelWithUnavailableStatus() {

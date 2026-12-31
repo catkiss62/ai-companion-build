@@ -120,12 +120,14 @@ class GameRecordQuery {
   // hints must all respect the same refusal to read a particular source.
   static bool _declined(String clause) => ReadInstruction.deniesRead(clause) ||
       ReadInstruction.decline.hasMatch(clause) || _exclude.hasMatch(clause);
-  // These scopes mirror the five bounded projections, not an action list.
+  // Progress is a narrower view of results. No additional provider access.
   // Ask for a record, not instructions, a feature or a new game operation.
   static final _factSubjects = <String,RegExp>{
     'commitments':RegExp(r'约定|约好|约了|有约|承诺|答应|约[的在]|约会'),
     'chat':RegExp(r'聊天|聊[过到的了]|对话|说了什么|说了啥|说过什么|讲了什么|交谈'),
     'diary':RegExp(r'日记'),
+    'progress':RegExp(r'推进记录|推进来源|接管记录|开局记录|谁(?:手动|自主|帮忙)?(?:推进|接管|开[的了]?局)|'
+        r'(?:推进|接管|开局)(?:过|了|的|者)|(?:几点|什么时候)(?:推进|接管|开局)'),
     'schedule':RegExp(r'日程|行程|安排|计划|打算|准备(?:去|做)|接下来|去哪[儿里]?(?!了|过)'),
     'results':RegExp(r'浇|农活|庄稼|作物|种子|种了|收成|收获|采收|买[到的过了]|花了|交易|采购|日常|做[了过]|干[了过]|去了|去过|去哪[里儿]?了|到哪|抵达|出行|位置|在哪[儿里]|刚才.{0,8}去哪'),
   };
@@ -139,7 +141,8 @@ class GameRecordQuery {
       r'去(?:种|收|浇)|买(?:一点|些|个|点)|开始(?:游戏|推进)|推进(?:游戏|一天)|存档路径|密钥|密码|全文|完整日记');
   static Set<String> _factTopics(String part) {
     if (_notFactRequest.hasMatch(part) || _views.hasMatch(part) || _readCapability.hasMatch(part) ||
-        !(_asked(part) || _recordInquiry.hasMatch(part))) return const {};
+        !(_asked(part) || _recordInquiry.hasMatch(part) ||
+          part.contains('谁') && _factSubjects['progress']!.hasMatch(part))) return const {};
     final found = {for (final e in _factSubjects.entries) if (e.value.hasMatch(part)) e.key};
     // “日记里写了哪些约定” asks for diary evidence only. Similar for
     // game dialogue. Do not infer permission to read a second archive.
@@ -158,6 +161,8 @@ class GameRecordQuery {
       return {'schedule'};
     }
     if (found.contains('results')) return {'results'};
+    if (found.contains('progress') &&
+        RegExp(r'怎么|如何|能否|可以|明天|以后|要不要|帮我|能不能|请你').hasMatch(part)) return const {};
     return found;
   }
   static final _compare = RegExp(r'对比|比较|分别|各自|各钓|哪个|哪边|两边|三个游戏|都查|和|以及|还有|、|与');

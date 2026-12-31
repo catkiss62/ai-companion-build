@@ -151,7 +151,13 @@ void main() {
     expect((await run(request(id: id, seq: 2)))['status'], 'denied');
     expect(posts.single.url.toString(), DeepSeekClient.defaultEndpoint);
     final body = jsonDecode(utf8.decode(posts.single.bodyBytes)) as Map;
-    expect((body['messages'] as List).single['content'], 'private-game-message');
+    final messages = body['messages'] as List;
+    expect(messages, hasLength(2));
+    expect(messages.first['role'], 'system');
+    expect(messages.first['content'], contains('你是小鲸鱼'));
+    expect(messages.first['content'], contains('由用户推进'));
+    expect(messages.first['content'], contains('自己的主见'));
+    expect(messages.last['content'], 'private-game-message');
     expect((body['tools'] as List).single['function']['name'], 'go');
     expect(body.containsKey('key'), isFalse);
     expect(usage.single.lane, 'valley_decision');
@@ -197,6 +203,8 @@ void main() {
     expect((await run(request(origin: 'auto')))['status'], 'denied');
     console.phase = 'running';
     expect((await run(request(origin: 'auto')))['status'], 'ok');
+    final body = jsonDecode(utf8.decode(posts.single.bodyBytes)) as Map;
+    expect((body['messages'] as List).first['content'], contains('你自主发起'));
     console.permit = null;
     expect((await run(request(origin: 'auto', seq: 2)))['status'], 'denied');
     expect(posts, hasLength(1));
@@ -246,7 +254,26 @@ void main() {
     expect(posts.map((r) => r.url.toString()), [FirstChannelPlan.endpoint, DeepSeekClient.defaultEndpoint]);
   });
 
-  for (final reason in ['consent', 'brain', 'offline', 'cancel', 'revision', 'tool']) {
+  test('R29.9.4 merges only adopted catalog traits into the game system message', () async {
+    await db.setSetting('personality_base_key', 'playful');
+    await db.setSetting('personality_posture_key', 'private-value');
+    await allow();
+    await check();
+    final input = jsonDecode(request()) as Map;
+    (input['messages'] as List).insert(0, {'role':'system', 'content':'town rules'});
+    expect((await run(jsonEncode(input)))['status'], 'ok');
+    final body = jsonDecode(utf8.decode(posts.single.bodyBytes)) as Map;
+    final messages = body['messages'] as List;
+    expect(messages, hasLength(2));
+    expect(messages.first['content'], contains('松弛、会逗弄'));
+    expect(messages.first['content'], contains('镇民'));
+    expect(messages.first['content'], endsWith('town rules'));
+    expect(messages.toString(), isNot(contains('private-value')));
+    expect(messages.toString(), isNot(contains('不额外套用')));
+    expect(jsonEncode(await storage.query('steps')), isNot(contains('松弛')));
+  });
+
+  for (final reason in ['consent', 'brain', 'offline', 'cancel', 'revision', 'tool', 'persona']) {
     test('a late or invalid result cannot be delivered after $reason', () async {
       await allow();
       await check();
@@ -256,6 +283,7 @@ void main() {
         if (reason == 'brain') {
           await (await db.database).rawInsert("INSERT OR REPLACE INTO settings(key, value) VALUES ('transfer_lock', '1')");
         }
+        if (reason == 'persona') await db.setSetting('personality_base_key', 'gentle');
         if (reason == 'offline') connected = false;
         if (reason == 'cancel') service.cancel(id);
         if (reason == 'revision') console.d.row = {...original, 'revision': uuid()};

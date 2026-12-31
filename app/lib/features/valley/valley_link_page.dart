@@ -194,6 +194,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
           scrollable: true,
           title: const Text('允许第一通道为这位居民做决定？'),
           content: const Text('手动推进和自主游玩时，山谷会把这位居民当前的游戏见闻、可用动作和执行结果交给小鲸鱼的第一通道。'
+              '主 App 会带上小鲸鱼的简短身份和已采用的性格、相处方式，不携带主聊原文。'
               '可能多次调用模型，消耗订阅额度或官方余额。游戏内的操作由山谷执行。\n\n'
               '仅对本机当前绑定生效，不会开启自主游玩或分享。关闭后，已发出的请求仍可能产生费用。'),
           actions: [
@@ -367,6 +368,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       'paused'=>'已暂停。续玩将沿用原任务。',
       'completed'=>'已经到达次晨并暂停',
       'unknown'=>'暂时无法确认，请稍后刷新或打开山谷检查。',
+      'failed' when state?.handedOff == true => '你已接管。接管前的自主进度已保存，手动推进不占自主额度。',
       'failed'=>'已停止，请打开山谷核实存档并重新授权。',
       'blocked'=>'当前无法续玩，请核对游戏厅占用、休息时间和存档。',
       'ready'=>'等待小鲸鱼自己选择',

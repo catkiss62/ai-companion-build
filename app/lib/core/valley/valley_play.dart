@@ -20,6 +20,7 @@ class ValleyPlayState {
   final int sequence, calls, minutes, limit, used, day;
   final bool enabled, blocked, progressed, accepted;
   bool get completed => status=='completed';
+  bool get handedOff => status=='failed' && reason=='player_saved' && progressed;
   bool get busy => status=='unknown' || status=='running' || status=='starting';
   bool get exhausted => limit==0 || (limit>0 && used>=limit && !(status=='paused' && progressed));
   bool get available => enabled && !blocked && !exhausted && (status=='ready' || completed);
@@ -45,10 +46,15 @@ class ValleyPlayState {
     final seq=row['sequence'] as int, minutes=row['minutes'] as int;
     final progress=row['progress']==true;
     if (progress!=(minutes>0) || (phase=='completed' && !progress)) return unknown;
+    // Only a verified save at the handoff certifies the autonomous portion.
+    // A generic player stop, interruption or later manual save proves nothing.
+    final handedOff = code=='player_saved';
+    if (handedOff && (phase!='failed' || !progress || minutes>1440 ||
+        row['blocked']!=true || row['accepted']==true)) return unknown;
     return ValleyPlayState(phase,reason:code,task:task,sequence:seq,epoch:'$permit.$seq',
       enabled:true,blocked:row['blocked']==true,accepted:row['accepted']==true,day:row['day'] as int,
       date:date,minutes:minutes,calls:row['calls'] as int,limit:row['limit'] as int,used:row['used'] as int,
-      progressed:progress && (phase=='completed' || phase=='paused'));
+      progressed:progress && (phase=='completed' || phase=='paused' || handedOff));
   }
 }
 

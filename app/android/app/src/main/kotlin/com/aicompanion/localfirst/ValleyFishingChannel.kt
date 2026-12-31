@@ -142,11 +142,15 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
     private fun read(signal: CancellationSignal, topic: String?): Map<String, Any?> {
         val peer = verifyProvider()
         signal.throwIfCanceled()
-        val endpoint = if (topic == null) "v1/latest" else "v2/$topic"
-        val uri = Uri.parse("content://${ValleyFishingContract.AUTHORITY}/$endpoint")
-        val row = app.contentResolver.query(uri, null, null, null, null, signal)?.use { cursor ->
+        val (withOrigin, opened) = ValleyFishingContract.open(topic) { endpoint ->
+            signal.throwIfCanceled()
+            if (endpoint == "v1/latest" && peer != verifyProvider()) throw ValleyReadFailure("untrusted_provider")
+            val uri = Uri.parse("content://${ValleyFishingContract.AUTHORITY}/$endpoint")
+            app.contentResolver.query(uri, null, null, null, null, signal)
+        }
+        val row = opened?.use { cursor ->
             if (!cursor.moveToFirst()) throw ValleyReadFailure("unsupported_version")
-            ValleyFishingContract.row(cursor.count, cursor.columnNames, topic) { index ->
+            ValleyFishingContract.row(cursor.count, cursor.columnNames, topic, withOrigin) { index ->
                 when (cursor.getType(index)) {
                     Cursor.FIELD_TYPE_NULL -> null
                     Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(index)
@@ -203,6 +207,8 @@ internal object ValleyFishingContract {
     private val columns = strings + setOf(
         "version", "savedAt", "day", "time", "seq", "at", "landed", "sizeCm", "eventSavedAt",
     )
+    private val originColumns = columns + setOf("origin", "occurredAt")
+    private val origins = setOf("manual", "auto", "takeover")
 
     private val topics = setOf("schedule", "commitments", "chat", "diary", "results")
     private val factColumns = setOf(
@@ -211,6 +217,21 @@ internal object ValleyFishingContract {
     )
 
     fun supports(topic: String?): Boolean = topic != null && topic in topics
+
+    // Older signed providers reject an unknown fixed URI before reading.
+    // Never downgrade after a denied, cancelled, empty or malformed read.
+    fun <T> open(topic: String?, query: (String) -> T): Pair<Boolean, T> {
+        if (topic != null) {
+            if (!supports(topic)) throw ValleyReadFailure("unsupported_version")
+            return false to query("v2/$topic")
+        }
+        return try {
+            true to query("v3/latest")
+        } catch (failure: IllegalArgumentException) {
+            if (failure.message != "Fixed query only") throw failure
+            false to query("v1/latest")
+        }
+    }
 
     fun trustedSigner(digest: ByteArray) = digest.contentEquals(signer)
 
@@ -224,17 +245,18 @@ internal object ValleyFishingContract {
     }
 
     fun row(
-        count: Int, names: Array<out String>, topic: String? = null, valueAt: (Int) -> Any?,
+        count: Int, names: Array<out String>, topic: String? = null, withOrigin: Boolean = false,
+        valueAt: (Int) -> Any?,
     ): Map<String, Any?> {
         fun reject(): Nothing = throw ValleyReadFailure("unsupported_version")
-        if (topic != null && !supports(topic)) reject()
-        val expected = if (topic == null) columns else factColumns
+        if (topic != null && (withOrigin || !supports(topic))) reject()
+        val expected = if (withOrigin) originColumns else if (topic == null) columns else factColumns
         if (count != 1 || names.size != expected.size || names.toSet() != expected) reject()
         val row = mutableMapOf<String, Any?>()
         for ((index, name) in names.withIndex()) {
             val value = valueAt(index)
             if (value != null) {
-                if (name in strings || name == "topic" || name == "facts") {
+                if (name in strings || name == "origin" || name == "topic" || name == "facts") {
                     // Up to five 180-unit records, including JSON escapes. Dart validates entries.
                     val max = if (name == "facts") 5 * 180 * 6 + 16 else 128
                     if (value !is String || value.length > max || value.isBlank() ||
@@ -244,7 +266,7 @@ internal object ValleyFishingContract {
             }
             row[name] = value
         }
-        val version = if (topic == null) 1L else 2L
+        val version = if (withOrigin) 3L else if (topic == null) 1L else 2L
         if (row["version"] != version) reject()
         when (row["status"]) {
             "disabled", "updating", "stale", "unsupported" ->
@@ -257,6 +279,21 @@ internal object ValleyFishingContract {
                 ) reject()
             }
             else -> reject()
+        }
+        if (withOrigin) {
+            // Expose the existing Dart snapshot and an optional atomic pair.
+            val origin = row["origin"]
+            val at = row["occurredAt"]
+            if (origin == null && at == null) {
+                row.remove("origin")
+                row.remove("occurredAt")
+            } else {
+                val firstSave = row["eventSavedAt"] as? Long ?: reject()
+                if (row["status"] != "ok" || origin !is String || origin !in origins ||
+                    at !is Long || at !in 1L..firstSave
+                ) reject()
+            }
+            row["version"] = 1L
         }
         return row
     }
@@ -325,6 +362,9 @@ internal object ValleyPlayContract {
                 request["sequence"] != sequence || phase != "starting")) reject()
         val date = raw["date"] as? String ?: reject()
         if (!date.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))) reject()
+        if (reason == "player_saved" &&
+            (phase != "failed" || !blocked || raw["progress"] != true || number("minutes") == 0L)
+        ) reject()
         return mapOf(
             "version" to 1L, "enabled" to true, "phase" to phase, "task" to task,
             "sequence" to sequence, "reason" to reason, "blocked" to blocked, "accepted" to accepted,

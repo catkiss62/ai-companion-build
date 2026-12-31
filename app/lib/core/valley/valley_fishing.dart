@@ -86,13 +86,26 @@ class _RecordReader {
 
 class FishingSnapshot extends _SavedRecord {
   const FishingSnapshot._(_SaveStamp stamp,
-      this.eventSavedAt, this.at, this.result, this.eventKey, [this.species, this.caught = false]) : super(stamp);
+      this.eventSavedAt, this.at, this.result, this.eventKey,
+      [this.species, this.caught = false, this.origin, this.occurredAt]) : super(stamp);
   final int? eventSavedAt;
   final int? at;
   final String? result;
   final String? eventKey;
   final String? species;
   final bool caught;
+  final String? origin;
+  final int? occurredAt;
+  String get attribution {
+    final source = switch (origin) {
+      'manual' => '用户手动推进',
+      'auto' => '你自主推进',
+      'takeover' => '用户接管后推进',
+      _ => null,
+    };
+    if (source == null) return '这段由谁推进、现实发生时间均未知';
+    return '$source · 现实发生时间 ${_date(occurredAt!)}（手机本地时间）';
+  }
   String get gameTime {
     final t = at!;
     final d = t < 360 ? 1 : (t - 360) ~/ 1440 + 1;
@@ -101,7 +114,7 @@ class FishingSnapshot extends _SavedRecord {
 
   String get summary {
     if (result == null) return '授权后还没有随档保存的钓鱼记录。';
-    return '$result\n游戏时间 $gameTime · 首次保存 ' + _date(eventSavedAt!);
+    return '$result\n游戏时间 $gameTime · $attribution · 首次保存 ' + _date(eventSavedAt!);
   }
 
   static FishingSnapshot parse(FishingRow row) {
@@ -110,12 +123,16 @@ class FishingSnapshot extends _SavedRecord {
     final bad = reader.bad, text = reader.text, number = reader.number;
     final status = row['status'];
     if (status == 'empty') {
-      if (const ['seq','eventSavedAt','at','outcome','landed','itemId','itemName','sizeCm']
+      if (const ['seq','eventSavedAt','at','outcome','landed','itemId','itemName','sizeCm','origin','occurredAt']
           .any((key) => row[key] != null)) bad();
       return FishingSnapshot._(stamp, null, null, null, null);
     }
     final seq = number('seq');
     final first = number('eventSavedAt', max: stamp.savedAt);
+    final origin = row['origin'];
+    if (origin != null && !const {'manual', 'auto', 'takeover'}.contains(origin)) bad();
+    if ((origin == null) != (row['occurredAt'] == null)) bad();
+    final occurred = origin == null ? null : number('occurredAt', max: first);
     final at = number('at', min: 0, max: stamp.time);
     final outcome = text('outcome');
     final kept = number('landed', min: 0, max: 1) == 1;
@@ -136,7 +153,8 @@ class FishingSnapshot extends _SavedRecord {
       'interrupted' => '这一竿中断了。',
       _ => bad(),
     };
-    return FishingSnapshot._(stamp, first, at, result, _hash([stamp.identity, seq]), species, outcome == 'caught');
+    return FishingSnapshot._(stamp, first, at, result, _hash([stamp.identity, seq]),
+        species, outcome == 'caught', origin as String?, occurred);
   }
 }
 
@@ -325,6 +343,7 @@ class ValleyFishingLink {
         if (await readToken() != token) return false;
         final after = await verify(query, FishingSnapshot.parse);
         if (!same(fishing, after) || fishing.eventKey != after.eventKey ||
+            fishing.origin != after.origin || fishing.occurredAt != after.occurredAt ||
             fishing.at != after.at || fishing.eventSavedAt != after.eventSavedAt ||
             fishing.result != after.result) return false;
       }

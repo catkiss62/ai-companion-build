@@ -85,6 +85,31 @@ void main() {
             busy: busy, progressed: progressed, completed: completed, minutes: minutes);
     Future<int> count() async =>
         (await DesireSatisfactionLedgerController(db).load()).actions['play_game']?.count ?? 0;
+    test('R29.9.4 only confirmed progress before takeover is credited, once', () async {
+      const task = 'a1234567-1234-1234-1234-123456789abc';
+      const saved = <String,Object?>{
+        'version':1, 'task':task, 'phase':'failed', 'enabled':true, 'reason':'player_saved',
+        'day':1, 'date':'2027-01-01', 'calls':3, 'minutes':90, 'progress':true,
+        'blocked':true, 'used':1, 'limit':2, 'sequence':1, 'accepted':false,
+      };
+      for (final change in [
+        {'reason':'player'}, {'reason':'save'}, {'reason':'manual_changed'}, {'reason':'interrupted'},
+        {'minutes':0, 'progress':false}, {'phase':'paused'}, {'blocked':false}, {'accepted':true},
+      ]) {
+        final bad = ValleyPlayState.decode({...saved,...change}, 'permit');
+        expect(bad.progressed, isFalse, reason: change.toString());
+        await report(bad.task, progressed:bad.progressed, minutes:bad.minutes);
+      }
+      expect(await count(), 0);
+      final ok = ValleyPlayState.decode(saved,'permit');
+      expect(ok.handedOff, isTrue);
+      expect(ok.completed || ok.available || ok.resumable, isFalse);
+      for (var i=0; i<2; i++) {
+        await report(ok.task, progressed:ok.progressed, minutes:ok.minutes);
+      }
+      expect(await count(), 1);
+      expect(await db.getSetting(ValleyPlayFeedback.key), contains('"minutes":90'));
+    });
     test('status, rejected calls, unknown progress and a changed device never earn satisfaction', () async {
       await report('', completed: true);
       await report('launch-only', busy: true);
