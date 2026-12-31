@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.1 山谷读取范围
+
+[记录查询](../../lib/core/agent/game_record_query.dart)按分句保留游戏、所问栏目和最近一竿的独立范围。界面、能力和拒读问题不提供正文依据。查日记里提及的鱼获，另问游戏厅结果，不应多读山谷一竿。明确联查和同范围重试仍可用。[工具](../../lib/core/agent/valley_fishing_tool.dart)对已授权的空结果也保留本轮复核函数，不能把绑定凭据写入日志。见[组合回归](VERIFICATION.md#山谷联动验收)。
+
 ## R29.7.13 联网与工作区读取
 
 [本轮读取限制](../../lib/core/agent/read_instruction.dart)使用用户本人原话。禁网时同时排除公开搜索、请求网页和联网找图。检查[本地路由与主规划](../../lib/core/agent/agent_tool_planner.dart)、正文补查的候选和[实际执行](../../lib/core/agent/agent_tool_runner.dart)，不要让模型改写、重试或历史话题重新授权。[网页资料准备](../../lib/core/autonomy/public_web_read_service.dart)也可能自动刷新。禁网时只允许使用仍有效且通过校验的本地副本，不刷新旧页。这里约束公开网页访问，模型推理与记忆检索的配置各自独立。

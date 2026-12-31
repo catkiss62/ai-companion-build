@@ -2,6 +2,12 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.1 山谷摘录与发送
+
+[对话生成](../../lib/core/ai/durable_generation_runner.dart)遍历本轮所有已核实的山谷读取，避免跨游戏混问只验最后一个工具。携带摘录的请求由[一、二通道](../../lib/core/ai/deepseek_client.dart)及[第三通道](../../lib/core/ai/third_channel_client.dart)在每次实际发包前调用 `sourceCurrent`，包括重试、换服务与去掉可选工具后的重发。不要把跨应用读取放进流式片段轮询。
+
+普通查询不提前展示、暂存或保留可日后确认的含摘录半截稿。收完回复和写入事务末尾再验，失效时不把原问题自动带到新档。事务内只查设备绑定文件和山谷提供器，禁止重入主库。服务错误可能回显原文，失败记录只用通用信息。核对[网络重试](../../test/r2991_source_retry_test.dart)及[迟到回复回滚](../../test/r2991_valley_read_guard_test.dart)。
+
 ## R29.7.16 对话结束与系统通知
 
 只在已有后台整理请求中按需询问 `scene_closure`。重答或来源变化后，旧判断不能决定当前场景。详见[主动消息](AUTONOMY.md)。入聊后 Android 未读计数和通知各自容错。诊断中 `bridge_returned` 只表示调用返回，`scope_unavailable` 表示没有有效的通知回复范围，`setup_failed`、`bridge_failed`、`unread_failed` 分别指准备、桥接和未读计数异常。均不重新发起生成。

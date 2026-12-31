@@ -4,7 +4,13 @@
 
 ## 山谷联动验收
 
-先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[总账结论](../ledger/AI_Companion_总账_v4.md#r299-后续方案与综合复查结论)。以下为**待补的组合用例**，现有测试入口在下方。只用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。
+先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。后续轮次的场景待实现。
+
+```sh
+flutter test test/r2991_*_test.dart test/r2982_cedar_feedback_test.dart test/r2982_valley_sharing_test.dart test/r298_valley_facts_test.dart test/valley_fishing_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart
+```
+
+分层核对授权。网络测试用挂起的模拟请求分别检查第三通道重试、订阅切官方与去掉可选工具重试。来源测试使用游戏提供器替身、设备绑定文件和 SQLite 实际事务，核对旧回答回滚。另用双包检查查询过程中撤权、应用切换、加载时间和通知恢复。模拟测试不替代手机上的跨进程验证。
 
 | 轮次 | 操作与断言 |
 |---|---|
