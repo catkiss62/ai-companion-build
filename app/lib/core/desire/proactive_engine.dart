@@ -28,6 +28,7 @@ import '../wishes/wish_video_facts.dart';
 import '../wishes/wish_engine.dart';
 import '../wishes/wish_store.dart';
 import '../wishes/wish_continuation.dart';
+import '../wishes/wish_short_reply.dart';
 import '../autonomy/public_web_share_contract.dart';
 import '../models/public_web_candidate.dart';
 import '../autonomy/web_page_evidence.dart';
@@ -2693,11 +2694,10 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
     }
 
     if (continuation != null) {
-      final verdict = await assessWish(WishContinuation.verifyInstruction,
+      final verdict = await assessWish(
+          '${WishContinuation.verifyInstruction}短名称也可以是具体交付，须对应约定的同一对象，短答引用整句（含标点）。仅应声不算交付。',
           '$wishMaterial\n待发正文：${jsonEncode(text)}');
-      final quote = verdict['quote'];
-      if (verdict['delivered'] != true || quote is! String || quote.trim().length < 4 ||
-          !text.contains(quote.trim())) {
+      if (!WishShortReply.verifiedDraft(text, verdict)) {
         return const ProactiveDecision(sent: false, reason: '这次回复没有实际交付');
       }
     }

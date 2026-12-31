@@ -1,9 +1,37 @@
 import 'companion_wish.dart';
 import 'wish_evidence_window.dart';
 
-/// A short answer is meaningful only as part of one local question and answer.
-/// The reviewer still proposes the change. This check cannot complete a goal.
+/// The reviewer supplies the meaning. Verify the source and distinguish a
+/// contribution from a brief response to a proposal.
 class WishShortReply {
+  static const _acceptances = {'好', '行', '好呀', '好啊', '可以', '愿意', '要', '玩', '来', '同意', '嗯'};
+  static const _declines = {'不', '算了', '不玩', '不要', '不了', '不行'};
+  static final _punctuation = RegExp(r'[\s\p{P}~～]', unicode: true);
+
+  static bool brief(String quote) => quote.replaceAll(_punctuation, '').runes.length < 3;
+
+  // Count content only when deciding whether to require the entire message.
+  // The actual evidence must still match verbatim, including punctuation.
+  static bool matchesContribution(String text, Object? quote, {bool truncated = false}) {
+    if (quote is! String) return false;
+    final words = quote.trim();
+    final content = words.replaceAll(_punctuation, '');
+    if (content.isEmpty || _acceptances.contains(content) || _declines.contains(content)) return false;
+    if (content.runes.length < 4) return !truncated && text.trim() == words;
+    return text.contains(words);
+  }
+
+  static bool verifiedDraft(String text, Map verdict) =>
+      verdict['delivered'] == true && matchesContribution(text, verdict['quote']);
+
+  // WishPolicy still verifies timing, observations and any change of target.
+  static bool delivered(CompanionWish wish, WishEvidence reply, Set<String> candidates,
+      Map change, String quote) =>
+      wish.route == 'user' && wish.completionKind == 'user_text' &&
+      !wish.conversationExchange && wish.containsClause(change['wish_quote']) &&
+      reply.kind == 'user_text' && !reply.ownSpeechOnly && !reply.truncated &&
+      candidates.contains(reply.id) && matchesContribution(reply.text, quote);
+
   static String body(String text) =>
       text.trim().replaceFirst(RegExp(r'[。.!！…~～]+$'), '').trim();
 
@@ -31,9 +59,9 @@ class WishShortReply {
     }
     final pausing = const {'paused', 'abandoned'}.contains(change['state']);
     if (pausing) {
-      if (const {'好', '行', '好呀', '好啊', '可以', '愿意', '要', '玩', '来', '同意', '嗯'}.contains(words)) return null;
+      if (_acceptances.contains(words)) return null;
     } else if (change['state'] != 'active' || wish.route != 'user' ||
-        const {'不', '算了', '不玩', '不要', '不了', '不行'}.contains(words)) {
+        _declines.contains(words)) {
       return null;
     }
     final subject = ask.text.replaceAll(

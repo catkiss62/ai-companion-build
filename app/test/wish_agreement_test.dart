@@ -159,6 +159,42 @@ void main() {
     expect(done.evidenceIds, containsAll(['offer','yes','photo','confirm']));
     expect(done.state,'completed');
   });
+  test('R29.7.19 old photo, later identification and same-subject story need all three sources', () {
+    final pet = CompanionWish(id:'cat', goal:'想看看你家的猫，再听一件它的糗事',
+        reason:'好奇它调皮的样子', route:'user', criterion:'认出家猫并听一件它的糗事',
+        completionKind:'user_photo', needsStory:true, createdAt:start, updatedAt:start);
+    final prior = WishEvidence(id:'img', kind:'user_photo', text:'橘猫躺在窗台上',
+        vision:'橘猫躺在窗台上', at:start.subtract(const Duration(days:3)),
+        messageId:'photo', messageRevision:2);
+    final clarification = WishEvidence(id:'which', kind:'user_text', text:'之前那张橘猫就是我家猫。',
+        at:start.add(const Duration(hours:2)), messageId:'which', messageRevision:0);
+    final story = WishEvidence(id:'story', kind:'user_text', text:'昨天它跳进纸箱，结果被自个儿的尾巴吓了一跳。',
+        at:start.add(const Duration(hours:3)), messageId:'story', messageRevision:0);
+    CompanionWish check({Map delta=const {}, String? omit, CompanionWish? target}) => WishPolicy.apply(
+      wishes:[target ?? pet], evidence:[prior,clarification,story].where((e)=>e.id!=omit).toList(),
+      canGenerate:false, catalogIds:{}, now:start.add(const Duration(days:1)),
+      payload:{'updates':[{
+        'id':pet.id, 'state':'completed', 'observed':true, 'confidence':.97, 'same_target':true,
+        'evidence_id':clarification.id, 'quote':clarification.text,
+        'supporting_photo':{'evidence_id':prior.id,'quote':prior.vision},
+        'supporting_text':{'evidence_id':story.id,'quote':story.text},
+        'story_matches_photo':true, 'confirms_photo_meets_criterion':true, ...delta,
+      }]}).single;
+    final done = check();
+    expect(done.state, 'completed');
+    expect(done.evidenceIds, unorderedEquals(['img','which','story']));
+    expect(done.sourceHistory.single['refs'], hasLength(3));
+    expect(done.lastEvidenceAt, story.at);
+    for (final key in ['img','which','story']) {
+      expect(check(omit:key).active, isTrue);
+    }
+    expect(check(delta:{'story_matches_photo':false}).active, isTrue);
+    expect(check(delta:{'confirms_photo_meets_criterion':false}).active, isTrue);
+    expect(check(delta:{'supporting_text':{'evidence_id':'which','quote':clarification.text}}).active, isTrue);
+    final fresh = CompanionWish.fromJson({...pet.toJson(), 'criterion':'重新拍一张家猫的照片并讲一件糗事'});
+    expect(check(target:fresh, delta:{'reason_code':'new_result_required'}).active, isTrue);
+  });
+
   test('bookmarks are private, bounded, durable across pause and cleared on release', () {
     var notes = <WishNote>[];
     for (var i=0;i<10;i++) {

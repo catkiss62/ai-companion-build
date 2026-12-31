@@ -63,10 +63,13 @@ void main() {
       if (ready) '${CreativeContract.sourcePrefix}$version': fixture.repaired}), true);
     return work;
   }
-  CreativeWorker worker(List<Map<String, dynamic>> calls, {void Function()? requested}) =>
+  CreativeWorker worker(List<Map<String, dynamic>> calls,
+          {void Function()? requested, void Function(List<dynamic>)? captureMessages}) =>
       CreativeWorker(db, now: () => clock, clientFactory: (abort) => DeepSeekClient(abortWhen: abort,
         streamClientFactory: () => MockClient((r) async {
-          requested?.call(); return fixture.response(fixture.sse(calls));
+          requested?.call();
+          captureMessages?.call(jsonDecode(utf8.decode(r.bodyBytes))['messages'] as List);
+          return fixture.response(fixture.sse(calls));
         })));
   ChatMessage shareMessage(String id) => ChatMessage(id: id, role: 'assistant', content: '给你做了一盏灯',
     createdAt: clock, isProactive: true);
@@ -86,6 +89,45 @@ void main() {
     expect(work['origin'], 'autonomous'); expect(work['original_request'], '');
     expect(work['brief'], secret);
     expect(await store.chatContext(), isNot(contains(secret)));
+  });
+
+  test('R29.7.19 first private build receives the idea, only checked effects enter preview', () async {
+    const intent = '点亮后叶脉慢慢浮出一只鲸鱼';
+    await source();
+    await store.setAutonomyEnabled(true);
+    final engine = CreativeInspirationEngine(db, reviewer: (input) async =>
+        {...decision(input), 'experience': intent});
+    expect(await engine.maybeThink(now: clock, manual: true), isTrue);
+    final requests = <List<dynamic>>[];
+    await worker([fixture.plan(), fixture.write(fixture.repaired), fixture.previewCall(),
+      fixture.call('work_finish', {})], captureMessages: requests.add).runOnce();
+    final first = requests.first.whereType<Map>().firstWhere((m) => m['role'] == 'user');
+    final input = jsonDecode(first['content'] as String) as Map;
+    expect(input['creative_brief'], secret);
+    expect(input['private_motive'], '我想把最近注意到的颜色做成可以点亮的灯');
+    expect(input['original_request'], isEmpty);
+    expect(input['intended_experience'], intent);
+    final work = (await store.list(includePrivate: true)).single;
+    expect(work['status'], 'ready');
+    expect(work['experience'], intent);
+    final preview = work['preview_experience'] as Map;
+    expect((preview['通过的画面检查'] as List).single['text'], '亮了');
+    expect(jsonEncode(preview), isNot(contains('叶脉')));
+    expect(await store.chatContext(), isNot(contains(intent)));
+  });
+
+  test('R29.7.19 an overlapping brief conveys intent without changing commission or proof', () {
+    const intent = '松手后潮水退去，露出脚印';
+    final state = CreativeWorkspace.create('card', 'request');
+    Map request(String origin) {
+      final rows = CreativeWorkspace.messages(state, {
+        'origin': origin, 'brief': '海边小卡。松手后潮水退去，露出脚印', 'experience': intent,
+      });
+      return jsonDecode(rows.firstWhere((m) => m['role'] == 'user')['content'] as String) as Map;
+    }
+    expect(request('autonomous')['intended_experience'], intent);
+    expect(request('commission').containsKey('intended_experience'), isFalse);
+    expect(state['verification'], isEmpty);
   });
 
   test('unapproved request cannot become an autonomous commission', () async {

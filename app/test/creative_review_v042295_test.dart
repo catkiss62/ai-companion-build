@@ -171,11 +171,73 @@ void main() {
     expect(((await state())['ideas'] as List).single['restore_frozen'], isTrue);
     expect(await store.restoreChoices(), isEmpty);
   });
+  Future<void> excludedBatch(int previous) async {
+    final sql = await db.database;
+    final base = now
+        .subtract(const Duration(hours: 1))
+        .millisecondsSinceEpoch;
+    await sql.transaction((txn) async {
+      for (var i = 0; i < 240; i++) {
+        await txn.insert('messages', {
+          'id': 'ignored-$i',
+          'role': i.isEven ? 'user' : 'assistant',
+          'content': '旧角色扮演对白',
+          'worldbook_context_json': jsonEncode({
+            'v': 1,
+            'roleplay_session_id': 'session-old',
+          }),
+          'created_at': base + i,
+          'source_ingest_seq': previous + i + 1,
+        });
+      }
+    });
+  }
+
+  test('R29.7.19 automatic review advances over 240 exclusions despite old insight evidence', () async {
+    await store.setAutonomyEnabled(true);
+    await db.setSetting('background_offpeak_enabled', '0');
+    await msg('old');
+    final original = (await DreamStore.originals(await db.database, ['chat:old'])).values.single;
+    await db.setSetting(DreamStore.stateKey, jsonEncode({
+      'insights': [{
+        'id': 'colors', 'domain': 'general', 'understanding': '我喜欢看树叶的颜色。',
+        'evidence': [{
+          'id': original.id, 'quote': original.text,
+          'fingerprint': original.fingerprint, 'at': original.at,
+        }],
+      }],
+    }));
+    final calls = <List<Map>>[];
+    final engine = CreativeInspirationEngine(db, reviewer: (input) async {
+      calls.add((input['sources'] as List).cast<Map>());
+      return {'action': 'none'};
+    });
+    expect(await engine.maybeThink(now: now), isTrue);
+    expect(calls.single.single['id'], original.id);
+    expect(calls.single.single['fresh'], isFalse);
+    final prior = await state();
+    final seq = prior['cursor']['chat_seq'] as int;
+    await excludedBatch(seq);
+    await db.insertMessage(ChatMessage(id: 'new', role: 'user',
+        content: '刚才一阵风吹落了一片黄叶。', createdAt: now.add(const Duration(minutes: 1))));
+    final later = now.add(const Duration(hours: 7));
+    expect(await engine.maybeThink(now: later), isFalse);
+    final advanced = await state();
+    expect(advanced['cursor']['chat_seq'], seq + 240);
+    expect(advanced['fingerprint'], prior['fingerprint']);
+    expect(advanced['next_at'], prior['next_at']);
+    expect(calls, hasLength(1));
+    expect(await engine.maybeThink(now: later), isTrue);
+    expect(calls, hasLength(2));
+    expect(calls.last.map((s) => s['id']), ['chat:new', original.id]);
+    expect(calls.last.first['fresh'], isTrue);
+    expect((await state())['cursor']['chat_seq'], seq + 241);
+  });
+
   test(
     'an ordinary first batch of excluded material advances to newer eligible experience',
     () async {
       await store.setAutonomyEnabled(true);
-      final sql = await db.database;
       await db.setSetting(
         CreativeAutonomyPolicy.stateKey,
         jsonEncode({
@@ -190,24 +252,7 @@ void main() {
           },
         }),
       );
-      final base = now
-          .subtract(const Duration(hours: 1))
-          .millisecondsSinceEpoch;
-      await sql.transaction((txn) async {
-        for (var i = 0; i < 240; i++) {
-          await txn.insert('messages', {
-            'id': 'ignored-$i',
-            'role': i.isEven ? 'user' : 'assistant',
-            'content': '旧角色扮演对白',
-            'worldbook_context_json': jsonEncode({
-              'v': 1,
-              'roleplay_session_id': 'session-old',
-            }),
-            'created_at': base + i,
-            'source_ingest_seq': i + 1,
-          });
-        }
-      });
+      await excludedBatch(0);
       await msg('fresh');
       var calls = 0;
       final engine = CreativeInspirationEngine(

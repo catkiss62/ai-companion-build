@@ -7,6 +7,7 @@ import 'package:ai_companion_localfirst/core/ai/jev_decision_gateway.dart';
 import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'package:ai_companion_localfirst/core/autonomy/layered_public_web_provider.dart';
 import 'package:ai_companion_localfirst/core/autonomy/public_web_deepseek_appraiser.dart';
+import 'package:ai_companion_localfirst/core/autonomy/public_web_discovery_engine.dart';
 import 'package:ai_companion_localfirst/core/autonomy/public_web_discovery_policy.dart';
 import 'package:ai_companion_localfirst/core/autonomy/public_web_read_service.dart';
 import 'package:ai_companion_localfirst/core/autonomy/recent_web_topics.dart';
@@ -69,6 +70,77 @@ void main() {
     final repeated = RecentWebTopics.choose(fallback: fallback, now: date,
       ownInterest: ['海洋'], sharedTopics: ['太空'], recentKeys: [selected.interestKey]);
     expect(repeated.domain, 'space');
+  });
+  test('R29.7.19 a name or a declined topic is neutral, separate preferences still count', () {
+    final at = DateTime.utc(2026, 12, 30, 4);
+    String domain(String text) => RecentWebTopics.choose(fallback: fallback, now: at,
+        userStatements: [text]).domain;
+    expect(domain(''), 'art');
+    for (final text in ['小鲸鱼，晚安', '我喜欢小鲸鱼', '我最近不想听音乐', '手机没电了',
+      '我不喜欢游戏', '我喜欢音乐吗？', '他喜欢音乐', '“我喜欢音乐”']) {
+      expect(domain(text), domain(''), reason: text);
+    }
+    expect(RecentWebTopics.matching(['小鲸鱼，晚安']), isEmpty);
+    expect(RecentWebTopics.matching(['我不喜欢游戏，但好喜欢音乐']), {'music'});
+    expect(domain('我不喜欢游戏，但好喜欢音乐'), 'music');
+    expect(domain('我喜欢鲸鱼'), 'ocean');
+    expect(domain('小鲸鱼，我对鲸鱼感兴趣'), 'ocean');
+    expect(RecentWebTopics.choose(fallback: fallback, now: at,
+      ownInterest: ['海洋科学'], userStatements: ['小鲸鱼，晚安']).domain, 'ocean');
+  });
+  test('R29.7.19 live topic selection honors source, time and reset without exporting chat', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(() => db.closeForTesting());
+    final sql = await db.database;
+    final at = DateTime.utc(2026, 12, 30, 4);
+    final t = at.millisecondsSinceEpoch;
+    Future<PublicWebDiscoveryTopic> select() => PublicWebDiscoveryEngine.recentTopic(
+        db, fallback: fallback, instant: at, recentKeys: const []);
+    Future<void> chat(int ms, String content, {bool roleplay = false}) async {
+      await sql.insert('messages', {
+        'id': 'topic-$ms', 'role': 'user', 'content': content, 'created_at': ms,
+        if (roleplay) 'worldbook_context_json': jsonEncode({'v': 1, 'roleplay_session_id': 'stage'}),
+      });
+    }
+    await chat(t - const Duration(days: 8).inMilliseconds, '我喜欢游戏');
+    await chat(t + 1, '我喜欢天文');
+    await chat(t - 500, '我喜欢鲸鱼', roleplay: true);
+    await chat(t - 400, '群友说：“我喜欢动画”');
+    await chat(t - 300, '小鲸鱼，晚安');
+    expect((await select()).domain, 'art');
+    await chat(t - 200, '我不喜欢游戏，但好喜欢音乐 PRIVATE-123');
+    final chosen = await select();
+    expect(chosen.domain, 'music');
+    expect([chosen.query, chosen.interestKey].join(), isNot(contains('PRIVATE')));
+    await db.setSetting('conversation_context_reset_at', (t - 100).toString());
+    expect((await select()).domain, 'art');
+    await sql.insert('memory_items', {
+      'id': 'pref-topic', 'kind': 'preference', 'content': '用户喜欢动物行为',
+      'created_at': t - 600, 'updated_at': t - 600, 'confidence': .9,
+    });
+    expect((await select()).domain, 'nature');
+    await sql.update('memory_items', {'source_valid': 0}, where: "id = 'pref-topic'");
+    expect((await select()).domain, 'art');
+    await chat(t - 50, '我对海豚感兴趣');
+    expect((await select()).domain, 'ocean');
+  });
+  test('R29.7.19 open slots can reach every domain without forcing a change of interests', () {
+    final open = <String>{};
+    var opportunities = 0;
+    for (var i = 0; i < 200; i++) {
+      final at = now.add(Duration(hours: i * 6));
+      final slot = at.millisecondsSinceEpoch ~/ const Duration(hours: 6).inMilliseconds;
+      final topic = RecentWebTopics.choose(fallback: fallback, now: at,
+        ownInterest: ['海洋生物']);
+      if (slot % 5 == 0) {
+        opportunities++;
+        open.add(topic.domain);
+      } else {
+        expect(topic.domain, 'ocean');
+      }
+    }
+    expect(opportunities, 40);
+    expect(open, unorderedEquals(RecentWebTopics.domains.keys));
   });
   test('a new publication date cannot turn old or unknown events into news', () {
     expect(RecentWebTopics.recentEvent(['event_date=2026-10-03'], now), isTrue);

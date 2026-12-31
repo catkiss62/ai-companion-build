@@ -168,9 +168,8 @@ class WishReviewMaterial {
       } else if (!const {'active','completed','satisfied','paused','abandoned'}.contains(row['state'])) {
         return 'invalid_state';
       } else if (row['quote'] is! String || (row['quote'] as String).trim().isEmpty ||
-          (row['quote'] as String).trim().length < 3 &&
-              !const {'paused','abandoned','active'}.contains(row['state']) &&
-              !const {'verified_user_delivery','conversation_settlement'}.contains(row['speech_act']) ||
+          // Completion quotes are checked against the actual source in WishPolicy.
+          row['state'] == 'satisfied' && (row['quote'] as String).trim().length < 3 ||
           row['confidence'] is! num || row['same_target'] is! bool ||
           row['state'] == 'completed' && row['observed'] is! bool) {
         return 'malformed_update';
@@ -190,6 +189,8 @@ class WishReviewMaterial {
     'wish_history': items.where((w) => !reviewable(w)).take(historyLimit).map((w) => {
       'id': w.id, 'goal': w.goal, 'route': w.route, 'game_id': w.gameId,
       'state': w.state, 'legacy': w.legacy,
+      if (w.route == 'user' && w.criterion.isNotEmpty) 'criterion': w.criterion,
+      if (w.manualHold) 'manual_hold': true,
       'created_at': w.createdAt.millisecondsSinceEpoch,
       'updated_at': w.updatedAt.millisecondsSinceEpoch,
     }).toList(),

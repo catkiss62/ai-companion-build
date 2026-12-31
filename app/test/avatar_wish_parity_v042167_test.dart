@@ -83,6 +83,44 @@ void main() {
     expect((special['frames'] as List).first['parameters']['ParamEyeLOpen'],0);
   });
 
+  test('R29.7.19 similar wording is not a replay of the same season or chapter', () {
+    final now = DateTime(2026, 12, 31);
+    final earlier = DateTime(2026, 4, 1);
+    const spring = '我想看看你春天拍的第一张照片';
+    const winter = '我想看看你冬天拍的第一张照片';
+    const first = '我想和你一起聊聊《小王子》第一章里印象最深的一幕';
+    const second = '我想和你一起聊聊《小王子》第二章里印象最深的一幕';
+    const condition = '用户分享自己印象最深的一幕';
+    CompanionWish old(String goal, {String criterion = condition, bool held = false}) =>
+        CompanionWish(id:'old', goal:goal, criterion:criterion, route:'user', reason:'想一起看看',
+            createdAt:earlier, updatedAt:earlier, state:held ? 'abandoned' : 'completed', manualHold:held);
+    List<CompanionWish> generate(List<CompanionWish> previous, String goal,
+        {String criterion = condition, String kind = 'user_text'}) =>
+        WishPolicy.apply(wishes:previous, now:now, catalogIds:{}, canGenerate:true,
+          evidence:[WishEvidence(id:'u', kind:'user_text', at:now, text:'最近又读到新的章节了')],
+          payload:{'new_wish':{
+            'route':'user', 'goal':goal, 'criterion':criterion, 'reason':'想听听你的感受',
+            'completion_kind':kind, 'companion_action':'discussion', 'source_ids':['u'],
+          }});
+    const photo = '看到你在相应季节拍的首张照片';
+    expect(generate([old(spring, criterion:photo)], winter, criterion:photo, kind:'user_photo'),
+        hasLength(2));
+    expect(generate([old(first)], second), hasLength(2));
+    expect(generate([old(first)], '$first！'), hasLength(1));
+    const generic = '我想听你聊聊最喜欢的一幕';
+    final held = old(generic, held:true);
+    expect(generate([old(generic)], generic, criterion:'聊第二章里印象最深的一幕'), hasLength(2));
+    expect(generate([held], generic, criterion:'聊一聊你最喜欢的故事').single.manualHold, isTrue);
+    final history = (WishReviewMaterial.wishes([held])['wish_history'] as List).single;
+    expect(history['manual_hold'], isTrue);
+    expect(history['criterion'], condition);
+    final created = generate([], first);
+    expect(generate(created, second), hasLength(1));
+    expect(generate([for (var i=0;i<4;i++) CompanionWish(id:'w$i', goal:'旧愿望$i',
+        criterion:condition, route:'user', reason:'喜欢', createdAt:earlier, updatedAt:earlier)],
+        second), hasLength(4));
+  });
+
   test('dedup history keeps original goals while live criteria and protected archive remain intact', () {
     final now = DateTime(2026, 11, 3);
     CompanionWish wish(String id, String route, {String state = 'active', bool hold = false}) =>

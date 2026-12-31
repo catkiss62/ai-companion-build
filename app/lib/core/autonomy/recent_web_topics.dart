@@ -22,12 +22,23 @@ class RecentWebTopics {
     'science': RegExp(r'物理|化学|新材料|科学研究|生物学'),
   };
 
-  static Set<String> matching(Iterable<String> localText) {
+  // A conversational mention alone carries no weight. For local chat hints
+  // use only affirmative first-person or subjectless clauses. A missed cue is
+  // neutral; it neither blocks exploration nor changes a durable preference.
+  static final _break = RegExp(r'[，,。；;！!\n]|但是?|而是');
+  static final _uncertain = RegExp(r'不(?:喜欢|感兴趣|想|要)|别聊|没兴趣|[?？“”「」]|吗$');
+  static final _affirmative = RegExp(r'^(?:我\s*)?(?:最近)?(?:[很真好更最]*喜欢|对.+感兴趣)');
+
+  static Set<String> matching(Iterable<String> localText, {bool fromChat = false}) {
     final found = <String>{};
     for (final text in localText.take(40)) {
-      if (RegExp(r'不喜欢|不感兴趣|别聊|不想聊|不要再提').hasMatch(text)) continue;
-      for (final entry in _patterns.entries) {
-        if (entry.value.hasMatch(text)) found.add(entry.key);
+      for (final part in text.replaceAll('小鲸鱼', ' ').split(_break)) {
+        final clue = part.trim();
+        if (clue.isEmpty || _uncertain.hasMatch(clue) ||
+            (fromChat && !_affirmative.hasMatch(clue))) continue;
+        for (final entry in _patterns.entries) {
+          if (entry.value.hasMatch(clue)) found.add(entry.key);
+        }
       }
     }
     return found;
@@ -36,17 +47,20 @@ class RecentWebTopics {
   static PublicWebDiscoveryTopic choose({required PublicWebDiscoveryTopic fallback,
       required DateTime now, Iterable<String> ownInterest = const [],
       Iterable<String> userPreferences = const [], Iterable<String> sharedTopics = const [],
-      List<String> recentKeys = const []}) {
-    final own = matching(ownInterest), user = matching(userPreferences), shared = matching(sharedTopics);
+      Iterable<String> userStatements = const [], List<String> recentKeys = const []}) {
+    final own = matching(ownInterest), user = matching(userPreferences);
+    final shared = matching(sharedTopics)..addAll(matching(userStatements, fromChat: true));
     final scores = <String, int>{for (final k in domains.keys)
       k: (own.contains(k) ? 4 : 0) + (user.contains(k) ? 2 : 0) + (shared.contains(k) ? 2 : 0)};
     final slot = now.millisecondsSinceEpoch ~/ const Duration(hours: 6).inMilliseconds;
     final order = domains.keys.toList();
-    final rotated = [...order.skip(slot % order.length), ...order.take(slot % order.length)];
-    // One in five slots remains open exploration. Recent topics lose priority,
-    // rather than repeatedly reinforcing the same discovered interest.
+    // Advance by one *open* slot on exploration turns. Stepping by five
+    // through ten domains otherwise reaches just two of them.
+    final open = slot % 5 == 0;
+    final start = (open ? slot ~/ 5 : slot) % order.length;
+    final rotated = [...order.skip(start), ...order.take(start)];
     final rank = {for (var i = 0; i < rotated.length; i++) rotated[i]: i};
-    if (slot % 5 != 0) rotated.sort((a, b) {
+    if (!open) rotated.sort((a, b) {
       int score(String k) => scores[k]! -
           (recentKeys.take(9).any((v) => v.contains(':$k:')) ? 5 : 0);
       final difference = score(b).compareTo(score(a));

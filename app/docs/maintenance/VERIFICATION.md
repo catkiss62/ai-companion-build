@@ -2,6 +2,17 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## R29.7.19 愿望、创作与兴趣
+
+~~~sh
+flutter test --timeout 150s test/avatar_wish_parity_v042167_test.dart test/wish_agreement_test.dart test/wish_exchange_evidence_test.dart test/wish_participation_test.dart
+flutter test --timeout 150s test/r14_wish_proof_test.dart test/r14_wish_source_test.dart test/wish_review_v042295_test.dart test/companion_wish_lifecycle_test.dart
+flutter test --timeout 150s test/creative_review_v042295_test.dart test/creative_autonomy_test.dart test/creative_inspiration_lifecycle_test.dart test/creative_workspace_test.dart
+flutter test --timeout 150s test/web_relevance_recency_v04293_test.dart test/public_web_discovery_policy_v0348_test.dart test/ai_interest_evidence_policy_v04142_test.dart
+~~~
+
+核对相似目标和手动放下、完整短答与应声、旧照加澄清和故事、双方改约及恢复后分别撤回四份依据。自动构思先沿用旧依据，再越过 240 条排除项，核对首次制作请求与实际试玩。联网选题核对称呼、分句否定、重置边界和连续 200 个时段的候选可达性。
+
 ## R29.7.18 游戏和岛上自主选择
 
 ~~~sh

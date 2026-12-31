@@ -7,6 +7,9 @@ import 'package:uuid/uuid.dart';
 
 import '../ai/deepseek_client.dart';
 import '../database/app_database.dart';
+import '../database/brain_work_fence.dart';
+import '../database/conversation_source_store.dart';
+import '../database/qq_context_evidence.dart';
 import '../diagnostics/provider_health.dart';
 import '../desire/desire_engine.dart';
 import '../desire/fatigue_affect_controller.dart';
@@ -74,6 +77,46 @@ class PublicWebDiscoveryEngine {
 
   late final AutonomousActionCoordinator coordinator =
       AutonomousActionCoordinator(db);
+
+  /// Resolve the recent route entirely on-device. Only a catalogue topic
+  /// reaches the question planner; conversation evidence has a reset boundary
+  /// distinct from the lifecycle of saved preferences and her own interests.
+  static Future<PublicWebDiscoveryTopic> recentTopic(AppDatabase db, {
+    required PublicWebDiscoveryTopic fallback,
+    required DateTime instant,
+    required List<String> recentKeys,
+  }) async {
+    final sql = await db.database;
+    final own = await sql.query('ai_interest_candidates',
+      columns: ['label', 'last_evidence_at'],
+      where: "status = 'established' AND confidence >= ? AND version >= 1",
+      whereArgs: [AiInterestEvidencePolicy.establishedConfidence],
+      orderBy: 'last_evidence_at DESC', limit: 24);
+    final ownLabels = own.where((row) {
+      final stamp = row['last_evidence_at'] as num?;
+      if (stamp == null) return false;
+      final at = DateTime.fromMillisecondsSinceEpoch(stamp.toInt());
+      return !at.isAfter(instant) &&
+        const AiInterestEvidencePolicy().freshnessAt(at, instant) >= .25;
+    }).map((row) => row['label'] as String? ?? '');
+    final preferences = await db.memoriesByKind('preference', limit: 24);
+    final recent = await sql.transaction((txn) async {
+      final reset = int.tryParse(await BrainWorkFence.value(txn, 'conversation_context_reset_at')) ?? 0;
+      final rows = await ConversationSourceStore.recentMaterials(txn, limit: 32,
+          notBefore: instant.subtract(const Duration(days: 7)), notAfter: instant);
+      return [
+        for (final row in rows)
+          if (row.message.isUser && row.source.mayGrow &&
+              row.message.createdAt.millisecondsSinceEpoch > reset)
+            QqContextEvidence.personalText(row.message.content),
+      ];
+    });
+    return RecentWebTopics.choose(fallback: fallback, now: instant,
+      ownInterest: ownLabels,
+      userPreferences: preferences.where((p) => p.confidence >= .7).map((p) => p.content),
+      userStatements: recent.where(QqContextEvidence.independentOriginal),
+      recentKeys: recentKeys);
+  }
 
   /// Capability availability is separate from motivation. Callers may turn
   /// an unavailable but still-strong intention into an explicit defer/wait
@@ -168,29 +211,7 @@ class PublicWebDiscoveryEngine {
       topic = PublicWebDiscoveryTopic(query: '《$publicWorkTitle》的作品背景与剧情解读',
           interestKey: 'public_work:$publicWorkTitle', searchMode: 'public_work', domain: 'arts');
     } else if (recentMode) {
-      final sql = await db.database;
-      final own = await sql.query('ai_interest_candidates',
-        columns: ['label', 'last_evidence_at'],
-        where: "status = 'established' AND confidence >= ? AND version >= 1",
-        whereArgs: [AiInterestEvidencePolicy.establishedConfidence],
-        orderBy: 'last_evidence_at DESC', limit: 24);
-      final ownLabels = own.where((row) {
-        final stamp = row['last_evidence_at'] as num?;
-        if (stamp == null) return false;
-        final at = DateTime.fromMillisecondsSinceEpoch(stamp.toInt());
-        return !at.isAfter(instant) &&
-          const AiInterestEvidencePolicy().freshnessAt(at, instant) >= .25;
-      }).map((row) => row['label'] as String? ?? '');
-      final preferences = await sql.query('memory_items', columns: ['content'],
-        where: "kind = 'preference' AND status = 'active' AND source_valid = 1 AND confidence >= 0.7",
-        orderBy: 'updated_at DESC', limit: 24);
-      final recent = await db.recentMessages(limit: 32);
-      topic = RecentWebTopics.choose(fallback: topic, now: instant,
-        ownInterest: ownLabels,
-        userPreferences: preferences.map((r) => r['content'] as String? ?? ''),
-        sharedTopics: recent.where((m) => m.isUser && !m.createdAt.isAfter(instant) &&
-          instant.difference(m.createdAt) <= const Duration(days: 7)).map((m) => m.content),
-        recentKeys: recentKeys);
+      topic = await recentTopic(db, fallback: topic, instant: instant, recentKeys: recentKeys);
     }
     final subjectiveSeed = SubjectiveSearchSeedPolicy.build(
       snapshot: snapshot,

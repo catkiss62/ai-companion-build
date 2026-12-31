@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'package:ai_companion_localfirst/core/wishes/wish_source_history.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/conversation_source_store.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
@@ -50,6 +52,86 @@ void main() {
     'reply_quote': '归巢，屋里的灯还亮着',
     'exchange_fulfils_agreement': true,
   };
+  test('R29.7.19 a revised agreement and both contributions stay bound through restore', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    final store = WishStore(db);
+    await store.save([wish], expected: '', fence: (await db.captureBrainWorkFence())!);
+    const offer = '原来约的甲画找不到了，换成乙画各取一个名字行吗？';
+    const assent = '行，我们改成给乙画各取一个名字再讲讲理由。';
+    Future<void> turn(String uid, String aid, String user, String reply, int hour) async {
+      final created = await db.createGenerationTurn(
+        user: ChatMessage(id: uid, role: 'user', content: user,
+            createdAt: start.add(Duration(hours: hour))),
+        assistantMessageId: aid, model: 'test', reasoningEffort: 'high');
+      final run = (await db.claimGenerationJob(created.id))!;
+      expect(await db.completeGenerationJobIfCurrent(
+        jobId: run.id, runToken: run.runToken,
+        assistant: ChatMessage(id: aid, role: 'assistant', content: reply,
+            createdAt: start.add(Duration(hours: hour, minutes: 1)))), isTrue);
+    }
+    await turn('offer', 'yes', offer, assent, 1);
+    await turn('u', 'a', group.first.text, group.last.text, 2);
+    final engine = WishEngine(db, reviewer: (m) async {
+      final view = (m['wishes'] as List).single;
+      if (m['exchange_review'] == true) {
+        final line = view['timeline'] as List;
+        String ref(String text) => line.singleWhere((e) => e['text'] == text)['ref'];
+        return {'decisions': [{...answer,
+          'user_ref': ref(group.first.text), 'reply_ref': ref(group.last.text),
+        }]};
+      }
+      return {'updates': [{
+        'id': 'w', 'state': 'completed', 'same_target': false, 'observed': true,
+        'confidence': .99, 'evidence_id': 'chat:u', 'quote': group.first.text,
+        'agreement': {'proposal_id': 'chat:offer', 'evidence_id': 'chat:yes', 'quote': assent},
+      }]};
+    });
+    expect(await engine.maybeRefresh(now: now, upgradeOnly: true), isTrue);
+    final saved = (await store.load()).single;
+    expect(saved.state, 'completed');
+    expect(saved.evidenceIds, containsAll(['chat:offer','chat:yes','chat:u','chat:a']));
+    await db.importAll(jsonDecode(jsonEncode(await db.exportAll())) as Map<String, dynamic>);
+    final restored = (await store.load()).single;
+    expect(restored.state, 'completed');
+    final refs = restored.sourceHistory.first['refs'] as List;
+    expect(refs.map((e) => e['id']), unorderedEquals(['offer','yes','u','a']));
+    final sql = await db.database;
+    for (final ref in refs) {
+      final copy = [restored];
+      expect(await WishSourceHistory.reconcile(sql, copy,
+          revoked: ref['id'], revision: ref['revision']), isTrue);
+      expect(copy.single.state, 'active');
+      expect(copy.single.progress, wish.progress);
+      expect(copy.single.sourceHistory, isEmpty);
+    }
+    final untouched = [restored];
+    expect(await WishSourceHistory.reconcile(sql, untouched,
+        revoked: 'other', revision: 0), isFalse);
+    expect(untouched.single.state, 'completed');
+  });
+
+  test('R29.7.19 a focused review cannot silently substitute another work', () {
+    final offer = WishEvidence(id: 'p', kind: 'user_text', text: '改为乙画可以吗？',
+        at: start.add(const Duration(minutes: 1)));
+    final yes = WishEvidence(id: 'y', kind: 'assistant_text', text: '行，改成乙画。',
+        at: start.add(const Duration(minutes: 2)), proposalIds: [offer.id]);
+    final items = [...group, offer, yes];
+    final changed = {...answer, 'same_target': false};
+    expect(WishExchangeReview.decision(wish, items, changed, now), isNull);
+    final agreement = {'proposal_id': 'S3', 'evidence_id': 'S4', 'quote': yes.text};
+    final row = WishExchangeReview.decision(wish, items,
+        {...changed, 'agreement': agreement}, now)!;
+    CompanionWish settle(Map update) => WishPolicy.apply(wishes: [wish], evidence: items,
+        catalogIds: {}, now: now, canGenerate: false, verifiedExchanges: {'w'},
+        payload: {'updates':[update]}).single;
+    expect(settle(row).state, 'completed');
+    expect(settle({...row, 'agreement':null}).active, isTrue);
+    expect(settle({...row, 'agreement':{...row['agreement'] as Map,'quote':'换别的吧'}}).active, isTrue);
+    expect(WishExchangeReview.decision(wish, items, {...changed, 'agreement': agreement}, now,
+        initial: {'agreement': {'proposal_id': 'p', 'evidence_id': 'chat:a'}}), isNull);
+  });
+
   test(
     'two source-checked contributions can finish a wish despite the old progress',
     () {

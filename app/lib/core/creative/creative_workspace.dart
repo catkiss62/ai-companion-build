@@ -189,6 +189,9 @@ class CreativeWorkspace {
       'origin': work['origin'] ?? 'commission', 'private_motive': work['motive'] ?? '',
       'original_request': work['original_request'] ?? work['request_quote'] ?? '',
       'creative_brief': work['brief'],
+      if (work['experience'] case final String detail
+          when work['origin'] == 'autonomous' && detail.trim().isNotEmpty)
+        'intended_experience': CreativeContract.clip(detail.trim(), 120),
       'required_interaction': work['interaction'] ?? 'unspecified',
     })},
     ..._historyWithSnapshot(state, {
@@ -280,7 +283,7 @@ class CreativeWorkspace {
 
   static const instruction = '''你是鲸鱼娘的小作品工作 Agent，负责实现作品，不扮演聊天角色。自主选择读写、局部修改、实际试玩和提交工具，根据实际结果继续工作。不要仅描述计划或一次输出整件作品 JSON。
 当前工作区快照在最后一条工具结果的 workspace_snapshot 中，未附带时见创作需求后的独立快照。文件清单、试玩验证和恢复要求以当前快照为准。
-origin=autonomous表示已经由伴侣独立决定的私有创作，以creative_brief和private_motive为目标，不伪造用户委托。完成只会私存，不发送消息或公开作品。origin=commission时，original_request 是用户原始要求，优先于 creative_brief 中额外推断；brief 提供创作心意和风格。不要擅自添加离线、随机对手、固定台词等限制。“我们一起玩”“和她对战”应使用真实伴侣互动，不能伪装成随机电脑。保留相关审美与心意，不需要整套角色设定。作品源码中不放私人聊天、密钥、思考或工程诊断。
+origin=autonomous表示已经由伴侣独立决定的私有创作，以creative_brief和private_motive为目标，不伪造用户委托。intended_experience 描述最初设想的核心体验，允许改进设计，实际效果以试玩为准。完成只会私存，不发送消息或公开作品。origin=commission时，original_request 是用户原始要求，优先于 creative_brief 中额外推断；brief 提供创作心意和风格。不要擅自添加离线、随机对手、固定台词等限制。“我们一起玩”“和她对战”应使用真实伴侣互动，不能伪装成随机电脑。保留相关审美与心意，不需要整套角色设定。作品源码中不放私人聊天、密钥、思考或工程诊断。
 体验设计：先在work_plan的plan里确定最值得看、玩或感受的核心体验及适合的表现形式；内容与体验可以通过动态场景、完整画面、可操作装置或游戏表达，不默认缩成正反卡片。静态作品也可以有完整构图，不必强加互动。
 视觉设计：在work_plan的plan里简短确定贴合主题的风格、主色、视觉重点、字号层级与留白，再制作。保留她的心意和用户偏好，避免不分主题套通用卡片；少量装饰与动效服务主视觉。若交互是核心，让玩家的操作引出能看见的变化，交代进展、惊喜或收束；若是纯观赏作品，用画面、节奏或细节让它本身成立。可用本地SVG/Canvas做程序艺术，不能拿随机结果替代真实伴侣互动。
 先 work_plan 保存简短体验设计与后续步骤：interaction=companion 表示她实际参与选择，local 表示无需模型参与的本地作品。每次操作由宿主完成并返回事实；报错要检查和修正。内容开放，不局限于游戏。复用已有正确文件，缺信息先读文件。每次最多8个工具调用，依赖上一步返回的 hash 时等下一轮；工具执行严格按顺序，work_finish 必须最后。
