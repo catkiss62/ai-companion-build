@@ -2955,10 +2955,36 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       source: IllustrationSource.proactive, ownerId: message.id,
       intent: drawingCue, context: message.content, requiresAutonomy: true,
     );
+    Future<ProactiveDecision> cancelDelivery(String commitBlock) async {
+      await db.releasePendingMedia(mediaOwner);
+      for (final attachment in proactiveAttachments) {
+        await MessageAttachmentStorage(db: db).deleteAttachmentFiles(attachment);
+      }
+      final userPreempted = commitBlock == 'chat_turn' || commitBlock == 'new_user';
+      await db.addProactiveHistory(
+        triggerReason: trigger,
+        decision: userPreempted ? 'preempted_by_user' : commitBlock,
+      );
+      await noteGeneration(
+        'preempted',
+        reasonTag: userPreempted ? 'user_preempted' : commitBlock,
+      );
+      return ProactiveDecision(
+        sent: false,
+        reason: userPreempted
+            ? '用户已经开始新的聊天，本次主动消息取消'
+            : '发送条件已变化，本次主动消息取消：$commitBlock',
+        gateScore: gateScore,
+        intentKind: intentKind,
+        deliveryStyle: deliveryStyle,
+      );
+    }
+
     final changedGame = (valley != null && !await valleySharing.current(valley)) ||
         (requestedCedar && !await CedarLiveSharePolicy(db)
             .requestedFeedback(intentThought!.id, intentThought.source));
-    final commitBlock = changedGame ? 'game_source_changed' : await db.commitProactiveMessageIfCurrent(
+    if (changedGame) return cancelDelivery('game_source_changed');
+    final commitBlock = await db.commitProactiveMessageIfCurrent(
       unsolicitedGameShare: unsolicitedGame,
       valleyShareGuard: valley == null ? null : (_) => valleySharing.stageDelivery(valley),
       autonomousBehaviorEventId: autonomousBehaviorEventId,
@@ -3007,30 +3033,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       cedarShareGameId: isCedarGameShare
           ? intentThought!.source.substring('mcp/cedar_game:'.length).split(':').first : null,
     );
-    if (commitBlock != null) {
-      await db.releasePendingMedia(mediaOwner);
-      for (final attachment in proactiveAttachments) {
-        await MessageAttachmentStorage(db: db).deleteAttachmentFiles(attachment);
-      }
-      final userPreempted = commitBlock == 'chat_turn' || commitBlock == 'new_user';
-      await db.addProactiveHistory(
-        triggerReason: '${intent.drive.name}:${intent.reason}',
-        decision: userPreempted ? 'preempted_by_user' : commitBlock,
-      );
-      await noteGeneration(
-        'preempted',
-        reasonTag: userPreempted ? 'user_preempted' : commitBlock,
-      );
-      return ProactiveDecision(
-        sent: false,
-        reason: userPreempted
-            ? '用户已经开始新的聊天，本次主动消息取消'
-            : '发送条件已变化，本次主动消息取消：$commitBlock',
-        gateScore: gateScore,
-        intentKind: intentKind,
-        deliveryStyle: deliveryStyle,
-      );
-    }
+    if (commitBlock != null) return cancelDelivery(commitBlock);
     if (valley != null) {
       try { await valleySharing.consume(valley); }
       catch (_) { /* The stable chat ID also proves delivery after a restart. */ }
