@@ -78,6 +78,12 @@ void main() {
     await tap(tester, find.text('确认绑定'));
     book.identity = (await d.link.binding())!;
     expect(book.reads, 0);
+    // At 320 px the record chips wrap. Scroll the real list so Flutter
+    // constructs the tile before asking ensureVisible for its element.
+    await tester.scrollUntilVisible(find.text('山谷记事本'), 180,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(book.reads, 0);
     await tap(tester, find.text('山谷记事本'));
     expect(book.reads, 1);
     expect(find.text('当前绑定 · 1 条'), findsOneWidget);
