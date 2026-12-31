@@ -17,6 +17,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:uuid/uuid.dart';
 
 import 'r2981_valley_consent_test.dart' show Console;
+import 'package:ai_companion_localfirst/core/valley/valley_notebook.dart';
+import 'r2995_valley_notebook_test.dart' show plantNote, suggestion;
 import 'valley_fishing_test.dart' show original;
 
 typedef _Json = Map<String, Object?>;
@@ -110,6 +112,31 @@ void main() {
     await dir.delete(recursive: true);
     await db.closeForTesting();
     FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  test('R29.9.5 only decision model sees the short note and a late deletion blocks return', () async {
+    final book = ValleyNotebook(db, link: console.d.link);
+    final p = await plantNote(db, book);
+    await allow();
+    await check();
+    expect(posts, isEmpty);
+    final first = await run(request());
+    expect(first['status'], 'ok');
+    expect(jsonEncode(first), isNot(contains(suggestion)));
+    final body = utf8.decode(posts.single.bodyBytes);
+    expect(body, contains(suggestion));
+    expect(body, isNot(contains(p.user.content)));
+    expect(body, isNot(contains(p.assistant.content)));
+    expect(body, isNot(contains(p.ticket.identity)));
+    answer = () async {
+      final snapshot = await book.read(current: () async => true);
+      expect(await book.delete(snapshot, snapshot.items.single, current: () async => true), isTrue);
+      return _response();
+    };
+    final late = await run(request(seq: 2));
+    expect(late['status'], 'denied');
+    expect(late.containsKey('toolCalls'), isFalse);
+    expect(posts, hasLength(2));
   });
 
   test('read access alone, stale save, wrong resident and a missing session cannot spend', () async {

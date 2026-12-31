@@ -1,4 +1,6 @@
 import '../memory/valley_memory_origin.dart';
+import '../valley/valley_note_capture.dart';
+import '../valley/valley_notebook.dart';
 import '../../features/video/video_records.dart';
 import '../rules/user_address_policy.dart';
 import 'background_cost_policy.dart';
@@ -470,6 +472,8 @@ ${previousAssistant.content}
               return '- id=${m.id} | kind=${m.kind} | subject_key=${m.subjectKey} | $flags | '
                   '${MemoryGroundingPolicy.formatForPrompt(m, now: user.createdAt)}';
             }).join('\n');
+      final valleyEligible = !usedQqReference && style.key.isEmpty &&
+          worldBookContext.knowledgeSources.isEmpty && !db.isSimulation;
       Map<String, dynamic> result;
       if (checkpoint != null && !requested) {
         result = checkpoint;
@@ -521,8 +525,7 @@ ${previousAssistant.content}
               'tool':r['tool_id'], 'status':r['status'], 'finished_at':r['finished_at'],
               'result_count':r['result_count']}).toList();
         final extractionModel = await FirstChannelModel.read(db);
-        final valleyOrigin = !memoryEnabled || usedQqReference || style.key.isNotEmpty ||
-                worldBookContext.knowledgeSources.isNotEmpty || db.isSimulation
+        final valleyOrigin = !memoryEnabled || !valleyEligible
             ? ValleyMemoryOrigin.none
             : ValleyMemoryOrigin.forTurn(personalText, assistant.content,
                 verifiedCast: worldBookContext.valleyCast, clause: worldBookContext.valleyClause,
@@ -542,10 +545,25 @@ ${previousAssistant.content}
         }
         final reviewClosure = job != null && !usedQqReference &&
             ProactiveSceneContinuityPolicy.shouldReview(user, assistant);
+        final valleyNotes = memoryEnabled && valleyEligible
+            ? await ValleyNotebook(db).forExtraction(user, assistant)
+            : null;
+        final valleyPermit = automaticPermit;
         result = await client.jsonCompletion(
           apiKey: apiKey,
           model: extractionModel,
           endpoint: endpoint,
+          firstChannelSession: valleyNotes == null || valleyNotes.items.isEmpty
+              ? null
+              : SourceCheckedSession(() async {
+                  if (valleyPermit == null || capturedTimeFence == null) return false;
+                  final fresh = await ValleyNotebook(db).forExtraction(user, assistant);
+                  if (!ValleyNoteCapture.sameIndex(valleyNotes, fresh)) return false;
+                  return await db.readSourceSnapshot<bool>(workFence: capturedTimeFence,
+                      read: (tx) async => await valleyPermit.matches(tx) &&
+                          await PostTurnReextract.currentPair(tx, originalTimeSources,
+                              user.id, assistant.id)) == true;
+                }),
           thinking: false,
           maxTokens: 4096,
           usageLane: 'memory_extraction',
@@ -569,7 +587,7 @@ ${UserAddressPolicy.memory}
 4.1 用户关于“某项 App/模型能力已经实现、开启或可用”的说法只能证明用户这样说过，不能由经验整合器升级成已实现的 SYSTEM FACT、AI Self 或关系事实；不要据此写“AI 已拥有/正式开启某能力”。
 4.1a AI自行声称的能力限制、历史操作来源和对用户行为的猜测也不是SYSTEM FACT。只有助手说“你复制了/我们约定了”而用户未独立确认时，不得写成用户行为或共同约定；用户质疑/纠正不能记成用户误解或双方已确认。上述能力与操作来源证据优先级同时约束shared_experience、摘要和旧记忆修订。
 4.2 【本轮世界书来源】中 knowledge 只是回答问题时查到的资料，不是用户或 AI 的亲身事实。若本轮用了 knowledge，任何 memory 必须额外给 user_evidence_quote，逐字引用【刚发生的对话】中的用户原话；没有独立用户原话就不要创建 memory。behavior 只是表达尝试来源，不能凭模块名称或正文创建人格结论；roleplay 会由手机在进入本整合器前硬隔离。
-${CedarGameArrangementStore.instruction}
+${CedarGameArrangementStore.instruction}${valleyNotes == null ? '' : ValleyNoteCapture.instruction}
 5. unfinished_threads 只记录确实需要以后继续的话题、承诺、等待结果或用户明确说“之后再说”的事项。每个长期主题尽量给稳定的 topic_key，例如 user.return_tonight / user.project.result；同一主题必须复用已有 topic_key。topic_key 要短、稳定、语义化，不要包含时间戳、随机数或消息 ID。
 5.1 可以保留双方真实感兴趣、以后仍值得发展的聊天线索，不限于待办；但不能因 AI 单方面想聊、用户只说“嗯”或 AI 复述旧事就创建。每轮最多新增两条这类线索，优先更新已有主题；detail 简要写清已聊到哪、新增了什么、还真正期待什么，区分谁的想法。没有真实悬念就不要留，已聊完就 resolve；普通兴趣线索不安排定时追问，不把它变成催问用户的任务。
 5.1a 同一事项进展沿用已有 thread_id；同一大主题下不同承诺各自保留。泛泛的建议、岛服随机约见提醒、即时行程播报及“有空多走走”不新建待办。明确请求、真正约定或期待之后分享的具体事情可保留。
@@ -712,7 +730,7 @@ $proactiveContext
 $ordinaryDesireContext
 ${usedQqReference?'本轮AI使用了QQ经历资料：查档和转述本身不创建未完成事项；QQ事项只有当前用户明确要求之后继续处理时才能开线程，与QQ无关的真实用户任务按原规则处理。群成员和群里事件不是用户本轮新事实或她的新人格证据。只依据当前App用户原话提取新的私人资料/偏好，不从转述创建AI Self、共同经历、性格学习或关系成长；欲望反应只依据用户本轮真实互动。':''}
 
-${gameArrangements?.referencePrompt('${user.promptContent}\n${assistant.content}') ?? ''}
+${gameArrangements?.referencePrompt('${user.promptContent}\n${assistant.content}') ?? ''}${ValleyNoteCapture.references(valleyNotes)}
 ${CedarMemoryScope.hint(personalText, assistant.content, gameShare: outbound?.id.startsWith('cedar-share:') ?? false)}
 
 ${openWishes.isEmpty ? '' : '愿望私有标记：${jsonEncode(openWishes)}。如果本轮与其中某个具体约定、替代、兑现或纠正有关，可返回 wish_notes:[{id,kind,change,wish_quote,speaker,quote}]。change 用一句话写清这次发言给该愿望的哪一部分带来了什么新变化，wish_quote 逐字摘该愿望中本轮推进的那部分约定，speaker 填 user 或 assistant，quote 从该人的本轮发言逐字摘录。换题、闲聊、与愿望无关的活动不写。kind 用 proposal/agreement/delivery/correction/progress。delivery 只标用户实际交出自己的部分；追问她的部分、她选定对象或给出部分回应记 progress。QQ 转述不作为双方的行为，只标记本轮在 App 里亲自作出的选择或回应。仅同类话题不记。只作书签，不判断已完成。'}
@@ -737,6 +755,7 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
         // to the pre-request local read, including on durable worker replay.
         if (!reviewClosure) result.remove('scene_closure');
         result.remove(PostTurnReextract.requestKey);
+        ValleyNoteCapture.checkpoint(result, valleyNotes, user, assistant);
         result.remove(ValleyMemoryOrigin.checkpointKey);
         final valleyMatches = valleyOrigin.confirmed(result['memories']);
         if (valleyMatches.isNotEmpty) result[ValleyMemoryOrigin.checkpointKey] = valleyMatches;
@@ -834,6 +853,11 @@ AI（${assistant.historicalFormLabel}）：${assistant.content}
           localContext: result['_local_game_arrangements_v1'],
           localTimeSources: result['_local_memory_time_sources_v1'], user: user, assistant: assistant,
           knowledgeReferenceActive: worldBookContext.knowledgeSources.isNotEmpty || usedQqReference);
+        if (valleyEligible && result.containsKey(ValleyNoteCapture.key)) {
+          await _guardPostTurnJob(job);
+          await ValleyNoteCapture.apply(ValleyNotebook(db), result, user, assistant,
+              permit: permitForWrite, job: job, fence: job?.workFence ?? originalTimeFence);
+        }
         await _guardPostTurnJob(job);
         await applyMemoryProposals(
           result['memories'],

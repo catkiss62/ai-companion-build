@@ -16,13 +16,15 @@ import '../personality/personality_catalog.dart';
 import '../storage/secure_config.dart';
 import 'valley_decision_grant.dart';
 import 'valley_fishing.dart';
+import 'valley_notebook.dart';
 import 'valley_play.dart';
 
 typedef _Json = Map<String, Object?>;
 
-// Only adopted, catalogued traits cross into this model request. The game
-// receives the reply, never a copy of the app's settings or conversations.
-List<_Json> _residentTurn(List<_Json> messages, Map<String, String> settings, bool automatic) {
+// Only the decision model sees the adopted traits and scoped, short notes.
+// Neither the original chat nor the notebook is returned to the game.
+List<_Json> _residentTurn(List<_Json> messages, Map<String, String> settings, bool automatic,
+    ValleyNotebookSnapshot? notes) {
   final base = PersonalityCatalog.base(settings['personality_base_key'] ?? '');
   final posture = PersonalityCatalog.posture(settings['personality_posture_key'] ?? '');
   final identity = [
@@ -36,6 +38,7 @@ List<_Json> _residentTurn(List<_Json> messages, Map<String, String> settings, bo
     if (posture.key != PersonalityCatalog.noneKey) '与玩家相处时，${posture.description}',
     automatic ? '这段游戏由你自主发起。' : '这段游戏由用户推进，你决定角色怎么做。',
     '游戏里的事件和约定留在游戏情境中。按实际回执区分计划和经历。',
+    if (notes != null) '\n主聊笔记仅供自己参考，不向居民复述。必要时查阅游戏内的主题笔记。\n${notes.prompt}',
   ].join('');
   // Keep a single leading system instruction and preserve every game tool
   // call/result pair unchanged, including second and later turns.
@@ -159,6 +162,8 @@ class ValleyDecision {
     final wake = decisionHash(key['wake']!);
     final step = decisionHash([key['task'], wake, seq]);
     final automatic = key['origin'] == 'auto';
+    final notebook = ValleyNotebook(db, link: grant.link);
+    ValleyNotebookSnapshot? notes;
     String? owner;
     bool live() => !cancellation.isCancelled && remaining() > 0;
     Future<bool> connected() async => live() && await current(id) && live();
@@ -166,6 +171,8 @@ class ValleyDecision {
       if (!await connected() || !await db.brainWorkFenceCurrent(fence)) return false;
       final saved = await grant.link.inspect(currentTurn: connected);
       if (saved.identity != identity || saved.revision != key['revision']) return false;
+      final attached = notes;
+      if (attached != null && !await notebook.current(attached, verifiedIdentity: identity)) return false;
       final state = automatic ? await play.status() : null;
       // "unknown" keeps the game mutex busy, but is not proof of a live
       // owner. A visible game or a manual takeover can also set a reason.
@@ -181,6 +188,10 @@ class ValleyDecision {
     }
     if (!await authorized(opening: check)) return denied();
     if (check) return _status(id, 'ok');
+    notes = await notebook.forDecision(identity, messages.reversed
+        .where((m) => m['role'] != 'system' && m['content'] is String)
+        .take(3).map((m) => m['content'] as String).join(' '));
+    if (!live()) return denied();
     if (!await grant.reserve(token, session, request, step, wake, seq)) return denied();
 
     final deadline = Timer(Duration(milliseconds: remaining()), cancellation.cancel);
@@ -213,7 +224,7 @@ class ValleyDecision {
       await for (final delta in client.streamChat(
         apiKey: profile.apiKey, endpoint: profile.endpoint, requestProvider: ChatApiProvider.deepSeek,
         model: await FirstChannelModel.read(db), effort: await FirstChannelModel.readEffort(db),
-        firstChannelSession: route, messages: _residentTurn(messages, fence.expectedSettings, automatic),
+        firstChannelSession: route, messages: _residentTurn(messages, fence.expectedSettings, automatic, notes),
         tools: tools, sourceCurrent: beforeSend,
         cancellationToken: cancellation, requestTimeout: Duration(milliseconds: remaining()),
         usageLane: 'valley_decision', usageExecutionId: request,

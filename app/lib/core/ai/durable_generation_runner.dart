@@ -54,6 +54,7 @@ import '../agent/arcade_record_read.dart';
 import '../agent/game_record_query.dart';
 import '../agent/game_chat_route.dart';
 import '../valley/valley_fishing.dart';
+import '../valley/valley_notebook.dart';
 import '../memory/valley_memory_origin.dart';
 import '../agent/agent_tool_runner.dart';
 import '../agent/agent_task_loop.dart';
@@ -388,7 +389,9 @@ class DurableGenerationRunner {
     String? verifiedFish;
     List<String> verifiedFacts = const [];
     final agentToolResults = <AgentToolResult>[];
-    bool hasValleyRead() => agentToolResults.any((result) => result.valleyCurrent != null);
+    final notebook = ValleyNotebook(db);
+    ValleyNotebookSnapshot? attachedNotes;
+    bool hasValleyRead() => attachedNotes != null || agentToolResults.any((result) => result.valleyCurrent != null);
     final preparedAgentAttachments = <MessageAttachment>[];
     final preparedAgentMediaUsageKeys = <String>[];
     final visibleTranscript = VisibleReasoningTranscript();
@@ -666,6 +669,8 @@ class DurableGenerationRunner {
       // The last result may be another game. Keep every successful projection
       // (including an authorized empty result) bound to its original save.
       Future<bool> valleyReadsCurrent({bool inTransaction = false}) async {
+        final notes = attachedNotes;
+        if (!inTransaction && notes != null && !await notebook.current(notes)) return false;
         for (final result in agentToolResults) {
           final check = result.valleyCurrent;
           if (check != null && !await check(inTransaction: inTransaction)) return false;
@@ -1053,6 +1058,11 @@ class DurableGenerationRunner {
           thoughtGuard == null || await thoughtGuard(await db.database);
       generationFormContext = promptBuild.formContext;
       generationWorldBook = promptBuild.worldBookContext.encode();
+      // A narrowly requested game record has its own evidence and scope.
+      // Notes are for ordinary dialogue only, never tool planning.
+      final turnBook = canAskGame && !islandDirect && !islandFollowUp && !cedarSessionActive &&
+          !promptBuild.worldBookContext.hasRoleplay && promptBuild.worldBookContext.knowledgeSources.isEmpty
+          ? await notebook.forChat(user, previous, includeNotes: gameQuery == null) : null;
       if (!await db.captureGenerationFormContext(job.id,
           runToken: job.runToken, snapshot: generationFormContext)) {
         return const GenerationRunResult(status: 'suspended');
@@ -1222,6 +1232,10 @@ class DurableGenerationRunner {
         ReasoningEffort? requestEffort,
         GenerationCancellationToken? requestCancellation,
       }) async {
+        if (usageLane == 'final_reply' && !expressingIsland && turnBook != null && turnBook.items.isNotEmpty) {
+          attachedNotes = turnBook;
+          messages = [...messages, {'role': 'system', 'content': turnBook.prompt}];
+        }
         if (songOnly && usageLane == 'final_reply') {
           // Resolve by this message on every final attempt, including provider
           // retries. A status change while building the prompt is common.
@@ -2970,6 +2984,9 @@ $finalGenerationReminder
         generationWorldBook = promptBuild.worldBookContext.encode(verifiedValleyCast: true,
             verifiedClause: ValleyMemoryOrigin.answerClause(finalContent, verifiedFish));
       }
+      if (turnBook != null && !expressingIsland) {
+        generationWorldBook = turnBook.stamp(generationWorldBook, user, job.assistantMessageId, finalContent);
+      }
       final baseAssistant = ChatMessage(
         id: job.assistantMessageId,
         sourceRevision: job.assistantSourceRevision,
@@ -3113,6 +3130,11 @@ $finalGenerationReminder
           onCommittedSource: (source) => committedMoeSource = source,
           secondChannelReply: finalTextFromGemini,
           replySource: replySource,
+          verifyValleyNotes: attachedNotes == null ? null : (txn) async {
+            if (!await notebook.current(attachedNotes!, txn: txn)) {
+              throw const GenerationSourceChangedException();
+            }
+          },
           verifyValleyRead: !hasValleyRead() ? null : () async {
             if (!await valleyReadsCurrent(inTransaction: true)) {
               throw const GenerationSourceChangedException();

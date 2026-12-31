@@ -4,12 +4,15 @@ import '../../core/database/app_database.dart';
 import '../../core/desire/autonomous_play.dart';
 import '../../core/valley/valley_decision_grant.dart';
 import '../../core/valley/valley_fishing.dart';
+import '../../core/valley/valley_notebook.dart';
 import '../../core/valley/valley_play.dart';
 import '../../core/valley/valley_sharing.dart';
+import 'valley_notebook_page.dart';
 
 class ValleyLinkPage extends StatefulWidget {
-  const ValleyLinkPage({super.key, this.link, this.play, this.sharing, this.decision});
+  const ValleyLinkPage({super.key, this.link, this.play, this.sharing, this.decision, this.notebook});
   final ValleyDecisionGrant? decision;
+  final ValleyNotebook? notebook;
   final ValleyFishingLink? link;
   final ValleyPlay? play;
   final ValleySharing? sharing;
@@ -20,6 +23,8 @@ class ValleyLinkPage extends StatefulWidget {
 
 class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObserver {
   late final _link = widget.link ?? ValleyFishingLink.local(AppDatabase.instance);
+  late final _notebook = widget.notebook ??
+      (widget.link == null ? ValleyNotebook(AppDatabase.instance, link: _link) : null);
   late final _decision = widget.decision ?? (widget.link == null ? ValleyDecisionGrant(_link) : null);
   bool _deciding = false;
   String? _decisionNotice;
@@ -92,7 +97,8 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
           title: Text(_identity == null ? '绑定山谷居民？' : '更换绑定的居民？'),
           content: Text('确认绑定你在山谷中选定的存档和居民。\n'
               '游戏第 $day 天 · 授权编号 $label\n\n'
-              '默认只能查最近一竿。如果你也在山谷授权生活记录，聊天问到时，小鲸鱼可将对应的游戏记录节选交给聊天模型。'),
+              '默认只能查最近一竿。如果你也在山谷授权生活记录，聊天问到时，小鲸鱼可将对应的游戏记录节选交给聊天模型。\n\n'
+              '开启自动记忆整理后，主聊里的山谷话题可整理为本档笔记。授权居民决策后，第一通道可参考相关摘要，不带入整段主聊原文。'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
             FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('确认绑定')),
@@ -505,6 +511,22 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
                   ),
                 ),
               ],
+              if (_notebook != null)
+                Card(
+                  margin: const EdgeInsets.only(top: 16),
+                  child: ListTile(
+                    leading: const Icon(Icons.menu_book_outlined),
+                    title: const Text('山谷记事本'),
+                    subtitle: const Text('查看或删除本档的主聊笔记'),
+                    trailing: const Icon(Icons.chevron_right),
+                    enabled: !_busy,
+                    onTap: _busy ? null : () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(builder: (_) => ValleyNotebookPage(
+                        notebook: _notebook!, identity: _identity!,
+                      )),
+                    ),
+                  ),
+                ),
             ],
             if (_identity != null && _decision != null) _decisionPanel(context),
             if (_identity!=null && _play!=null) _playPanel(context),

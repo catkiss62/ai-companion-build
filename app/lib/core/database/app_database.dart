@@ -8691,6 +8691,7 @@ class AppDatabase {
     void Function()? onCommitAccepted,
     Future<void> Function()? verifyIslandBinding,
     Future<void> Function()? verifyValleyRead,
+    Future<void> Function(DatabaseExecutor)? verifyValleyNotes,
     String? answeredVideoKey,
     Future<void> Function(DatabaseExecutor)? commitVideoTurn,
     Map<String, Object?>? recallSnapshot,
@@ -8963,6 +8964,10 @@ class AppDatabase {
       // transaction together with its attachments and turn provenance.
       if (verifyIslandBinding != null) {
         await verifyIslandBinding();
+        requireTurnNotCancelled(isCancelled);
+      }
+      if (verifyValleyNotes != null) {
+        await verifyValleyNotes(txn);
         requireTurnNotCancelled(isCancelled);
       }
       if (verifyValleyRead != null) {

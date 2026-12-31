@@ -143,6 +143,13 @@ class DeepSeekPromptSegmentShape {
   final String requestHash;
 }
 
+/// Recheck private, mutable sources for every JSON transport attempt,
+/// including subscription retries and an official fallback.
+class SourceCheckedSession extends FirstChannelSession {
+  SourceCheckedSession(this.sourceCurrent);
+  final Future<bool> Function() sourceCurrent;
+}
+
 class DeepSeekClient {
   static Future<void> Function(Map<String, Object?> attempt)? planCostRecorder;
   Future<void> _planCost(Map<String, Object?> attempt) async {
@@ -774,6 +781,8 @@ class DeepSeekClient {
         cancellationToken?.throwIfCancelled();
         if (plan) { await _planCost(costAttempt); }
         else if (billable || runCostRecorder != null) { await _cost(costAttempt); }
+        cancellationToken?.throwIfCancelled();
+        if (session is SourceCheckedSession) await requireCurrentSource(session.sourceCurrent);
         cancellationToken?.throwIfCancelled();
         if (_closed || runtimeGateAborted) throw const GenerationSuspendedByRuntimeGateException();
         final payload = jsonEncode({
