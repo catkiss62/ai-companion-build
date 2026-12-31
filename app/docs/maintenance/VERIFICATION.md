@@ -4,11 +4,19 @@
 
 ## 山谷联动验收
 
-先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。后续轮次的场景待实现。
+先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。R29.9.6 起的场景待实现。
 
 ```sh
 flutter test test/r2994_valley_origin_test.dart test/r2993_valley_decision_test.dart test/r2993_valley_native_test.dart test/r2992_valley_decision_test.dart test/r2981_autonomous_play_test.dart test/r2991_*_test.dart test/r2982_cedar_feedback_test.dart test/r2982_valley_sharing_test.dart test/r298_valley_facts_test.dart test/valley_fishing_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart
 ```
+
+R29.9.5 主 App 测试覆盖主聊整理、存储、查看删除、第一通道决策，以及权限失效后的迟到提交。先跑以下用例，再复跑上组相关测试。
+
+```sh
+flutter test test/valley_note_capture_r2995_test.dart test/r2995_valley_notebook_test.dart test/r2995_valley_notebook_page_test.dart test/r2993_valley_decision_test.dart test/r2991_valley_read_guard_test.dart
+```
+
+用临时双居民档，绑定一位，模拟第一通道写主题、立目标、读回并留随身便笺。日结重载后检查关键词、关系、约定、归档与另一位居民隔离。清空便笺后继续结算满 28 日，复查日周月记。勿拿真实存档做删除演练。双包真机另验主聊跨天提示、修改和拒绝建议、进程切换时撤权与删除、换绑或恢复后无旧笔记。后续有真实视觉、留图和送达凭据后再验相应状态。
 
 R29.9.4 在山谷端加跑 `node checks/whale-preset.mjs`、`node checks/auto-day.mjs`、`node checks/fishing-link.mjs`、`node checks/saved-facts.mjs` 和 `node checks/link-ui.mjs`，并复跑下列两轮入口。主 App 原生另查 `ValleyFishingChannelTest`。在双包真机对照深夜手动、同分钟接管、暂停后从标题继续和回溯。分别问“上次是谁推进的山谷？”“山谷最近收获了什么？”“你在山谷上一竿钓到了什么？”核对来源、行动、三种时刻与权限边界。用同名和改名的居民换绑，确认不串关系与语气。
 

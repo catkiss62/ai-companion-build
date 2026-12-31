@@ -13,6 +13,12 @@
 | [recovery_orchestrator.dart](../../lib/core/maintenance/recovery_orchestrator.dart) | 恢复调度 |
 | [background_main.dart](../../lib/background_main.dart) | 后台 worker 与命令服务 |
 
+## R29.9.5 山谷记事本
+
+[存储](../../lib/core/valley/valley_notebook.dart)使用主 App 的 `settings.valley_notebook_v1`，schema 67 不变。单本最多 36 条，按设备绑定摘要隔离，换绑后的首次写入覆盖旧本。笔记保存短摘要，并用双向来源引用和指纹核对原聊天。正常保存不换本。恢复出的旧设置缺少本机原绑定，不能重新挂回。读时批量核验双方消息。生成任务 30 天清理后，允许仍互相匹配且未修改的原消息对继续证明既有笔记，新增仍须已完成的正式任务。
+
+[查看删除](../../lib/features/valley/valley_notebook_page.dart)按页面快照确认，退后台收起，删除不触及原档和原聊天。事务内用当前数据库连接重验来源，只从外部读取授权与绑定，避免嵌套开启数据库事务。撤回、替换、删除和容量淘汰均更新失效标记，防止旧提案重放。
+
 ## R29.9.4 推进记录与旧包
 
 山谷在当前绑定摘要内保存最近 24 段的起止信息。任务号、分支和权限不进入可导出的游戏档。换绑、回溯和旧档不能凭姓名或保存时间补写身份。只读接口 `v3/latest` 增加这次收竿的来源和发生时间。仅旧提供端明确不支持该路径才回到 `v1/latest`，拒绝、损坏、取消均不降级。生活记录继续单独授权。主 App [查询](../../lib/core/valley/valley_fishing.dart)复核两字段是否同时有效且发生不晚于首次保存。schema 67 不变。
