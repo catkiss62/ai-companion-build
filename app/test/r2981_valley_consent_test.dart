@@ -10,9 +10,16 @@ class Console {
   String task='';
   String phase='ready';
   int sequence=5, used=0, limit=2, releases=0;
-  bool cancel=false;
+  bool cancel=false, disarmAfterStatus=false;
   final actions=<String>[];
-  late final play=ValleyPlay.inject(d.link,() async=>permit,(p) async {permit=p;},(request) async {
+  late final play=ValleyPlay.inject(d.link,() async {
+    final value=permit;
+    if (disarmAfterStatus && actions.isNotEmpty && actions.last=='status') {
+      disarmAfterStatus=false;
+      permit=null;
+    }
+    return value;
+  },(p) async {permit=p;},(request) async {
     expect(request.keys,unorderedEquals(['saveId','branch','residentId','action','task','sequence']));
     final action=request['action'] as String;
     actions.add(action);
@@ -59,6 +66,17 @@ void main() {
     await c.play.start();
     expect(c.actions,isNot(contains('start')));
     expect(c.d.factReads,isEmpty);
+  });
+
+  test('disarming during binding lookup after the status response prevents dispatch',() async {
+    final c=Console();
+    final v=await c.enable();
+    c.actions.clear();
+    c.disarmAfterStatus=true;
+    final result=await c.play.start(expectedEpoch:v.epoch);
+    expect(c.permit,isNull);
+    expect(c.actions,['status']);
+    expect(result.busy,isTrue);
   });
 
   test('an unknown receipt prevents another game and a late acceptance is paused',() async {

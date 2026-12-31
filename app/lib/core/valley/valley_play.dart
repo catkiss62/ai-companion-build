@@ -98,7 +98,8 @@ class ValleyPlay {
     final parts=p.split('.');
     if (parts.length!=2 || !ValleyPlayState._uuid.hasMatch(parts.last) ||
         parts.first!=await link.bindingEpoch()) return null;
-    return p;
+    // Binding lookup yields to the UI. A disarm during that lookup wins.
+    return await _read()==p ? p : null;
   }
   Future<bool> enabled() async {
     try { return await _permit()!=null; } catch (_) { return false; }
