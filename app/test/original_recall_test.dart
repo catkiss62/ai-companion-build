@@ -531,6 +531,19 @@ void main(){
         expect(text,isNot(contains(marker)));
         expect(text,contains('只聊小夜灯'));
       }
+      // R29.7.20. Compare both prompt entry points with the day-only
+      // positive control. Report presence only, never any conversation.
+      for (final (i,raw) in [
+        '别查昨天的聊天原话，只聊小夜灯',
+        '别翻昨天的原话，只聊小夜灯',
+      ].indexed) {
+        final byDate=await build(raw);
+        final auto=await build(raw,automatic:true);
+        expect(byDate,contains('只聊小夜灯'));
+        expect(auto,contains('只聊小夜灯'));
+        // ignore: avoid_print
+        print('R29720 read=$i day=${byDate.contains(marker)} auto=${auto.contains(marker)}');
+      }
       // The day reader is the only lookup path enabled here.
       expect(await build('昨天说过的船票编号是什么？'),contains(marker));
       final earlier = now.subtract(const Duration(minutes: 20));

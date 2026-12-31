@@ -9,6 +9,8 @@ import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
 import 'package:ai_companion_localfirst/core/ai/generation_cancellation.dart';
 import 'package:ai_companion_localfirst/core/ai/prompt_builder.dart';
 import 'package:ai_companion_localfirst/core/ai/prompt_cache_layout.dart';
+import 'package:ai_companion_localfirst/core/ai/third_channel_client.dart';
+import 'package:ai_companion_localfirst/core/ai/third_channel_config.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/database/conversation_source_store.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
@@ -27,7 +29,7 @@ class _Paths extends PathProviderPlatform {
   @override Future<String?> getTemporaryPath()async=>path;
 }
 http.Response _reply(Map<String,Object?> delta,{String finish='stop'}) => http.Response.bytes(
-  utf8.encode('data: ${jsonEncode({'choices':[{'delta':delta,'finish_reason':finish}]})}\n\ndata: [DONE]\n\n'),200,
+  utf8.encode('data: ${jsonEncode({'choices':[{'delta':delta,'finish_reason':finish}], 'usage':{'prompt_tokens':10,'completion_tokens':5,'total_tokens':15}})}\n\ndata: [DONE]\n\n'),200,
   headers:{'content-type':'text/event-stream; charset=utf-8'});
 Map<String,Object?> _call(String name,Map<String,Object?> args)=>{'tool_calls':[{
   'index':0,'id':'call-$name','type':'function','function':{'name':name,'arguments':jsonEncode(args)}}]};
@@ -97,9 +99,18 @@ void main(){
     expect(OnDemandAgentEntry.parse([const DeepSeekToolCall(id:'r',name:'agent_request',
       arguments:'{"goal":"","families":["system"]}')]),isNull);
   });
-  for(final route in ['first','second','plan']){
-    final second = route == 'second';
-    for(final action in ['direct','choose','switch_family','cancel','withdraw','no_tools']){
+  // R29.7.20. Keep the same turn, planner and real tool store across writer failures.
+  for(final route in ['first','second','plan','third','all']){
+    final second = route == 'second' || route == 'all';
+    final third = route == 'third' || route == 'all';
+    final preferred = third ? 'third' : second ? 'second' : 'first';
+    for(final action in [
+      'direct','choose','withdraw','false_positive',
+      if (route=='first') 'deep_false_positive',
+      if (!third) ...['switch_family','cancel','no_tools'],
+      if (third || second) 'fail_after_read',
+      if (route == 'all') ...['both_fail_after_read','draft_after_read'],
+    ]){
       test('real $route channel $action chooses the optional entry without per-turn planning',()async{
         final files=await Directory.systemTemp.createTemp('optional-agent-');
         final previous=PathProviderPlatform.instance;PathProviderPlatform.instance=_Paths(files.path);
@@ -118,13 +129,29 @@ void main(){
           await const FirstChannelPlan(enabled:true,apiKey:'test-plan').save(secure);
         }
         final plannerRequests=<Map>[], writerRequests=<Map>[];
-        final client=DeepSeekClient(secureConfig:secure,streamClientFactory:()=>MockClient((request)async{
+        if (third) {
+          await secure.writeThirdChannel(const ThirdChannelConfig(enabled:true, modelName:'third-custom',
+            baseUrl:'https://third.invalid/v1', apiKey:'test-third'));
+        }
+        final mistaken = action.endsWith('false_positive');
+        final deep = action=='deep_false_positive';
+        final failThird = third && action.endsWith('fail_after_read');
+        final failSecond = second && (action=='both_fail_after_read' ||
+            !third && action=='fail_after_read');
+        final author = failSecond ? 'first' : failThird ? (second ? 'second' : 'first') : preferred;
+        final attempts = <String>[];
+        Future<http.Response> send(http.Request request) async {
+          if (request.url.path == '/health') return http.Response('{"status":"ok"}',200);
+          final lane = switch(request.url.host){
+            'third.invalid'=>'third', 'relay.invalid'=>'second', _=>'first',
+          };
           final body=jsonDecode(utf8.decode(request.bodyBytes)) as Map;
           final names=[for(final t in body['tools'] as List? ?? [])((t as Map)['function'] as Map)['name']];
-          if(names.contains('system_self_read')){
+          if(names.contains('system_self_read') || mistaken && names.any((n)=>n!='agent_request')){
             plannerRequests.add(body);
             if (route=='plan') expect(request.url.host,'api.minimax.cn');
-            plans++;expect(request.url.host,isNot('relay.invalid'));
+            plans++;expect(lane,'first');
+            if(mistaken) return _reply({'content':'「那聊聊窗外的雨吧。」'});
             if(action=='cancel')token.cancel();
             if(plans==1)return _reply(_call('system_self_read',{'scope':'facts'}),finish:'tool_calls');
             if(plans==2 && action=='switch_family'){
@@ -134,10 +161,16 @@ void main(){
             }
             return _reply({'content':'已经足够。'});
           }
-          if(body.containsKey('max_tokens') || body.containsKey('max_completion_tokens'))return _reply({'content':'{}'});
+          if(lane!='third' && (body.containsKey('max_tokens') || body.containsKey('max_completion_tokens')))return _reply({'content':'{}'});
+          attempts.add(lane);
+          if (finals==1 && ((failThird && lane=='third') || (failSecond && lane=='second'))) {
+            expect(jsonEncode(body['messages']),contains('system_self.read'));
+            return http.Response('fixture unavailable',503);
+          }
           writerRequests.add(body);
           if (route=='plan') expect(request.url.host,'api.minimax.cn');
-          finals++;expect(request.url.host=='relay.invalid',second);
+          finals++;expect(lane,finals==1 ? preferred : author);
+          if(mistaken) return _reply({'content':'「那聊聊窗外的风吧。」'});
           if(finals==1){
             if(action=='no_tools'){
               expect(names,isEmpty);
@@ -154,9 +187,13 @@ void main(){
               expect(jsonDecode(tool['content'] as String)['outcomes'],isEmpty);
             }
             expect(jsonEncode(body['messages']),contains('outcomes'));
+            if (action=='draft_after_read') return _reply({'content':'「我刚核对了'},finish:'length');
           }
           return _reply({'content':'「嗯，我知道了。」'});
-        }),jsonClientFactory:()=>MockClient((_)async=>http.Response(
+        }
+        final client=DeepSeekClient(secureConfig:secure,streamClientFactory:()=>MockClient(send),
+          thirdClientFactory:()=>ThirdChannelClient(clientFactory:()=>MockClient(send)),
+          jsonClientFactory:()=>MockClient((_)async=>http.Response(
           jsonEncode({'choices':[{'message':{'content':'{}'},'finish_reason':'stop'}]}),200)));
         try{
           await db.tryAcquireLocalLease('chat_turn_lease');
@@ -171,12 +208,14 @@ void main(){
             'withdraw'=>second?'这次不用检查':'算了别查了',
             'no_tools'=>'不要调用任何工具，也不要检查系统',
             _=>'今天就随便聊聊吧'},createdAt:DateTime.now()),
-            assistantMessageId:'a',model:'first-configured',reasoningEffort:'high');
+            assistantMessageId:'a',model:'first-configured',reasoningEffort:'high',deepThinking:deep);
           final source=(await ConversationSourceStore.captureMessage(await db.database,'u'))!;
           final key='${source.contentHash}:${source.revision}';
           await db.setSetting('nsfw_route_turn_id','u');await db.setSetting('nsfw_route_source_key_v2',key);
           await db.setSetting('route_tool_intent_v1',jsonEncode({'turn_id':'u','source_key':key,
-            'route':const SemanticToolRoute(available:true).toJson()}));
+            'route':mistaken
+              ? const SemanticToolRoute(available:true,kind:'mixed',multiStep:true).toJson()
+              : const SemanticToolRoute(available:true).toJson()}));
           await db.setSetting('route_task_intent_v1',jsonEncode({'turn_id':'u','source_key':key,
             'intent':const TurnTaskIntent(available:true).toJson()}));
           final result=await DurableGenerationRunner(db:db,client:client,
@@ -184,8 +223,36 @@ void main(){
             .timeout(const Duration(seconds:25));
           if(action=='cancel'){
             expect(result.status,'cancelled_by_user');expect(await db.messageById('a'),isNull);
+          }else if(mistaken){
+            // A router can overestimate a casual turn. Only the plain first
+            // channel may keep the short answer when no tool or goal remains.
+            expect(result.status,'completed',reason:result.error?.toString());
+            final reuse = preferred=='first' && !deep;
+            expect(plans,1);
+            expect(attempts,reuse ? isEmpty : equals([preferred]));
+            final saved=(await db.messageById('a'))!;
+            expect(saved.content,contains(reuse ? '窗外的雨' : '窗外的风'));
+            expect(saved.content,isNot(contains(reuse ? '窗外的风' : '窗外的雨')));
+            expect(await db.recentAgentToolOutcomeRecords(limit:10),isEmpty);
+          }else if(action=='draft_after_read'){
+            expect(result.status,'incomplete',reason:result.error?.toString());
+            expect(attempts,['third','third']);
+            expect(plans,2);
+            expect(result.assistant!.content,contains('我刚核对了'));
+            expect((await db.generationDraftSource(job.id))!.model,'third-custom');
+            expect((await db.generationJobById(job.id))!.status,'awaiting_confirmation');
+            expect(await db.messageById('a'),isNull);
+            expect(await db.nextRecoverableGenerationJob(),isNull);
+            final records=await db.recentAgentToolOutcomeRecords(limit:10);
+            expect(records.where((r)=>r.toolId=='system_self.read'),hasLength(1));
           }else{
             expect(result.status,'completed',reason:result.error?.toString());
+            expect(attempts,[preferred,if(failThird) 'third',if(failSecond) ...['second','second'],
+              if(action!='direct' && action!='no_tools') author]);
+            final saved=(await db.messageById('a'))!;
+            if (author=='third') expect(saved.model,'third-custom');
+            if (author=='second') expect(saved.model,'second-custom');
+            if (author=='first' && route!='plan') expect(saved.model,'first-configured');
             expect(finals,action=='direct'||action=='no_tools'?1:2);
             final first = writerRequests.first['messages'] as List;
             if (action == 'direct') {
@@ -206,12 +273,17 @@ void main(){
                 final sent=requests[i];
                 final before=previous['messages'] as List;
                 final now=sent['messages'] as List;
-                expect(jsonEncode(sent['tools']),jsonEncode(previous['tools']));
-                expect(jsonEncode(now.take(before.length).toList()),jsonEncode(before));
-                expect(now[before.length]['role'],'assistant');
-                final callId=now[before.length]['tool_calls'][0]['id'];
-                expect(now[before.length+1]['role'],'tool');
-                expect(now[before.length+1]['tool_call_id'],callId);
+                final switched=identical(requests,writerRequests) && author!=preferred;
+                if (!switched) {
+                  expect(jsonEncode(sent['tools']),jsonEncode(previous['tools']));
+                  expect(jsonEncode(now.take(before.length).toList()),jsonEncode(before));
+                }
+                final entry=switched ? now.lastIndexWhere((m)=>m['tool_calls']!=null) : before.length;
+                expect(entry,greaterThanOrEqualTo(0));
+                expect(now[entry]['role'],'assistant');
+                final callId=now[entry]['tool_calls'][0]['id'];
+                expect(now[entry+1]['role'],'tool');
+                expect(now[entry+1]['tool_call_id'],callId);
                 expect(now.where((m)=>m['tool_call_id']==callId),hasLength(1));
               }
             }

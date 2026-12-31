@@ -146,6 +146,31 @@ void main() {
     expect(f.passes.first, contains('本轮车务授权'));
     expect(f.host.sent.map((m) => m['world']), [buy]);
   });
+  test('R29.7.20 trace conditional purchase through the last write and replay', () async {
+    const tailCases = [
+      '但要等我确认', '但必须等我确认', '下单前先问我', '但要我确认后才能下单', '先问过我再下单',
+      '买回来自己开吧',
+    ];
+    for (final (i,tail) in tailCases.indexed) {
+      final f = IslandFixture();
+      await f.open();
+      final line = '去鱼缸岛买一辆「星海 GT」，$tail';
+      final grant = admit(line) != null;
+      await f.chat(line, [
+        [call('attempt$i', 'fishbowl_isle_act', {'world':buy})],
+        [call('repeat$i', 'fishbowl_isle_act', {'world':buy})],
+      ], id:'case$i');
+      final offered = f.passes.first.contains('本轮车务授权');
+      final sent = f.host.sent.length;
+      // Only synthetic case indices and counts. Compare the middle cases
+      // with both controls in the review before deciding about a release.
+      // ignore: avoid_print
+      print('R29720 order=$i grant=$grant offered=$offered sends=$sent');
+      expect(sent,lessThanOrEqualTo(1));
+      if (!grant || !offered || i==0) expect(sent,0);
+      if (i==tailCases.length-1) expect(f.host.sent.map((m)=>m['world']),[buy]);
+    }
+  });
   test('R29.7.12 quoted names and a different errand keep their own scope', () {
     expect(admit('去鱼缸岛买一辆「星海，但要等我确认」')?.model, '星海，但要等我确认');
     for (final line in [

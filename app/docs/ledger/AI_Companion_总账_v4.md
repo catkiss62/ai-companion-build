@@ -4,6 +4,8 @@
 
 ## 当前接班快照
 
+- 2026-12-31 · **R29.7.20 跨模块独立复查开始。** 接 `agent/v042107-review-recovery` 的 cf64939。当前主 App 0.42.391+635 / schema 67，山谷 +5。按 P9 回放 R29.7.12～19，先做无包验证。
+
 - 2026-12-31 · **R29.7.19 已推送，无包回归通过。** `agent/v042107-review-recovery`，[a36e496](https://github.com/catkiss62/ai-companion-build/commit/a36e496609f432ca79afa6e606439e18cf2438c8)。[系统 #919](https://github.com/catkiss62/ai-companion-build/actions/runs/52897923519) 覆盖 745 个 Flutter 测试文件，[文档 #677](https://github.com/catkiss62/ai-companion-build/actions/runs/52897923568) 通过。已处理相似愿望、短答、旧照加故事、改约依赖、构思进度与制作体验、兴趣选题。待真机及语义边界见本轮末尾。主 App 0.42.391+635 / schema 67，山谷 +5。R29.7.12～19 未合包，R29.7.20 跨模块独立复查未启动。
 
 - 2026-12-31 · **R29.7.18 已推送，无包回归通过。** `agent/v042107-review-recovery`，实现 [f6b4948](https://github.com/catkiss62/ai-companion-build/commit/f6b49488a738a3fa24e41563181498c05ecbd44b)，最终验证 [2ddd71d](https://github.com/catkiss62/ai-companion-build/commit/2ddd71d2b3d4ca64229f59f80b8477c3625c69b3)。[系统 #918](https://github.com/catkiss62/ai-companion-build/actions/runs/52881435998) 覆盖 745 个 Flutter 测试文件，[文档 #675](https://github.com/catkiss62/ai-companion-build/actions/runs/52881435993) 通过。游戏选游、回执、实际联系、岛上约定、消费提示和山谷来源已核。本人分享 P5-06 更正归因并补回归。待真机见本轮末尾。主 App 0.42.391+635 / schema 67，山谷 +5。R29.7.12～18 尚未合包。下一轮 R29.7.19 愿望、创作与兴趣，未启动。
@@ -8537,3 +8539,7 @@ P9 汇总后再按证据和影响面排修复轮次。可复现的错误与明�
 - **维护。** [愿望](../maintenance/DREAM.md)、[作品](../maintenance/CREATIVE.md)、[兴趣](../maintenance/AUTONOMY.md)及[成组验证](../maintenance/VERIFICATION.md)。本地无 Flutter，实际验证以本轮推送对应的工作流为准。
 - **复核与验证。** [a36e496](https://github.com/catkiss62/ai-companion-build/commit/a36e496609f432ca79afa6e606439e18cf2438c8) 的 [系统 #919](https://github.com/catkiss62/ai-companion-build/actions/runs/52897923519) 与 [文档 #677](https://github.com/catkiss62/ai-companion-build/actions/runs/52897923568) 均通过，[#2380](https://github.com/catkiss62/ai-companion-build/actions/runs/52897923592) 的 build-apk 已跳过。Dart 分析通过，Flutter 完整选择为 745 个测试文件。与 #918 对照，愿望相关组 263→269，含创作评审的组 114→117，剩余测试组 1732→1735，增量与本轮 12 项新用例一致。独立检查了愿望证据绑定、存档回读及撤销路径。本地差异检查通过。没有生成 APK 或更改版本。
 - **验证边界。** 自动用例模拟评审、回复和试玩。已验改约后四条来源分别撤回与无关变化、完整短答、照片组合、240＋1 自动扫描、制作请求及 200 时段选题。原约是否要求重拍、故事是否属于同一对象、不同季节是否有新意仍需模型结合实际原话判断。缺少完整短答或条款时可能留待复审。旧版已结案且没有改约依据的记录未自动重建。近期兴趣仍可能漏掉隐晦喜好或误解反讽，未写成长久偏好。合包后重点观察真实语义、模型交付与试玩、后续自主取材。没有连接真实账号、付费模型或手机。停在本轮，未开始跨模块独立复查。
+
+## R29.7.20 跨模块独立复查
+
+- **开始。** 2026-12-31，接 cf64939。[系统 #919](https://github.com/catkiss62/ai-companion-build/actions/runs/52897923519) 及总账 #678 已通过。按[核心架构](../../../ARCHITECTURE.md)和 P9 回放四种正文配置，核对普通闲聊、轻量判断误选或不可用、按需补查、半截草稿、执行后切换作者。并查执行授权、资料范围、消息归属、沉默与失败、撤回与回档、投入及偏好。只用合成资料和服务替身，未进行真实订单、付费模型调用或群投递，真机验收另记。
