@@ -4,11 +4,13 @@
 
 ## 山谷联动验收
 
-先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。后续轮次的场景待实现。
+先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.2 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。后续轮次的场景待实现。
 
 ```sh
-flutter test test/r2991_*_test.dart test/r2982_cedar_feedback_test.dart test/r2982_valley_sharing_test.dart test/r298_valley_facts_test.dart test/valley_fishing_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart
+flutter test test/r2992_valley_decision_test.dart test/r2981_autonomous_play_test.dart test/r2991_*_test.dart test/r2982_cedar_feedback_test.dart test/r2982_valley_sharing_test.dart test/r298_valley_facts_test.dart test/valley_fishing_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart
 ```
+
+R29.9.2 在山谷仓库另跑 `node checks/decision-bridge.mjs`。两端合成样例 `r2992_exchange.json` 在主 App 的 `test/support/` 和山谷的 `checks/`，修改时比对两份内容。主 App 用模拟 HTTP 检查四次请求、四次用量和失效后零新增。山谷用临时档与独立模拟进程核对夜间手动、自主、手动晚回、前台退出、后台断联续玩、玩家接管。以同一居民、动作类型、结算时刻与保存后读回为准。详见[验证结果和局限](../ledger/AI_Companion_总账_v4.md#r2992-双端决策验证)。
 
 分层核对授权。网络测试用挂起的模拟请求分别检查第三通道重试、订阅切官方与去掉可选工具重试。来源测试使用游戏提供器替身、设备绑定文件和 SQLite 实际事务，核对旧回答回滚。另用双包检查查询过程中撤权、应用切换、加载时间和通知恢复。模拟测试不替代手机上的跨进程验证。
 
@@ -17,7 +19,7 @@ flutter test test/r2991_*_test.dart test/r2982_cedar_feedback_test.dart test/r29
 | R29.9.1 读取 | 开启生活记录后问“山谷的日记界面长什么样”，日记工具 0 次。问“山谷日记里有没有提到鱼获？游戏厅刚才钓到了什么”，山谷不多查一竿。能力、拒读和图文混问分别对照。查工具调用和发出字段，不能只看回复 |
 | R29.9.1 授权 | 分普通查询与主动分享，挂起首次模型请求后分别解绑、撤权、回溯、换同名居民，再模拟超时重试、切服务、迟到成功。后续请求不带旧摘录，旧消息不落库、不覆盖新进度。授权未变时正常回退 |
 | R29.9.1 来源与队列 | 公共农田与四种旧行动占满节选后再收草莓，核对最新本人结算。游戏买种子和现实买鸡蛋同句时能单独回忆晚饭。游戏厅同局 A 未发又来 B、旧单机排在共玩前，两组都测冷却中和节奏畅通，旧局仍不豁免 |
-| R29.9.2～R29.9.4 | 手动夜间推进和自主推进各跑一回合，覆盖预排未执行、接管、暂停续玩、服务掉线重连、晚回、重放、双端版本不一。逐项核对主控身份、请求数、实际执行、游戏日、疲劳与费用。其他居民不串人设，停用或恢复不自动授权 |
+| R29.9.3～R29.9.4 正式联机待验 | 手动夜间推进和自主推进各跑一回合，覆盖预排未执行、接管、暂停续玩、服务掉线重连、晚回、重放、双端版本不一。逐项核对主控身份、请求数、实际执行、游戏日、疲劳与费用。其他居民不串人设，停用或恢复不自动授权 |
 | R29.9.5 | 用跨日建议“有空去看龙”区分印象、接受、取消、发现和已告知。原档笔记保留，主 App 删除后不改游戏进度。回档和切分支时隔离，普通回忆与梦境不混入游戏操作 |
 | R29.9.6～R29.9.8 | 区分本人、地点、时间和游戏视角。测远观无战斗、交战、旧回放覆盖、农田变化、换装、小屋、后台和冷读。第一通道可重复看，不要求发。夜间有进展次日可参选，过期不补发。丢图、重试、撤权与通知恢复不重复投递 |
 | R29.9.9 | 合并下方 R29.7 至 R29.9 原有回归和各轮新增场景，独立核对升级、诊断及费用。构建另定，出包后再验 HyperOS 后台、真实视觉效果、实际费用及双端版本组合 |

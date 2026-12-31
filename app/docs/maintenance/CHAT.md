@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.2 第一通道游戏回合验证
+
+[模拟测试](../../test/r2992_valley_decision_test.dart)使用第一通道客户端和分段工具参数，按任务与请求号核对用量。测试专用的 `valley_decision` 还没有正式调度或独立账单。不要把居民的每次工具调用放进正文路由、私聊历史或主动消息队列。接入前看[双端接口建议](../LLM_VALLEY_PLAN.md#r2992-双端决策接口建议)。
+
 ## R29.9.1 山谷摘录与发送
 
 [对话生成](../../lib/core/ai/durable_generation_runner.dart)遍历本轮所有已核实的山谷读取，避免跨游戏混问只验最后一个工具。携带摘录的请求由[一、二通道](../../lib/core/ai/deepseek_client.dart)及[第三通道](../../lib/core/ai/third_channel_client.dart)在每次实际发包前调用 `sourceCurrent`，包括重试、换服务与去掉可选工具后的重发。不要把跨应用读取放进流式片段轮询。
