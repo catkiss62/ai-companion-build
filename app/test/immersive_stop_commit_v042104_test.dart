@@ -70,9 +70,11 @@ class _ReplyClient extends DeepSeekClient {
     FinalReplyRoute? finalReplyRoute, SecureConfig? thirdChannelSecure,
     GenerationCancellationToken? thirdCancellationToken,
     Future<bool> Function()? thirdChannelCurrent,
+    Future<bool> Function()? sourceCurrent,
     FirstChannelRole firstChannelRole = FirstChannelRole.first,
     FirstChannelSession? firstChannelSession,
   }) async* {
+    if (sourceCurrent != null) await requireCurrentSource(sourceCurrent);
     prompts.add([...messages]);
     if (fail) throw StateError('controlled failure before first token');
     yield const DeepSeekDelta(content: '她轻轻点头。');

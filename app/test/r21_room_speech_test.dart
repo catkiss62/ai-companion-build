@@ -40,9 +40,11 @@ class _ReplyClient extends DeepSeekClient {
     FinalReplyRoute? finalReplyRoute, SecureConfig? thirdChannelSecure,
     GenerationCancellationToken? thirdCancellationToken,
     Future<bool> Function()? thirdChannelCurrent,
+    Future<bool> Function()? sourceCurrent,
     FirstChannelRole firstChannelRole = FirstChannelRole.first,
     FirstChannelSession? firstChannelSession,
   }) async* {
+    if (sourceCurrent != null) await requireCurrentSource(sourceCurrent);
     yield const DeepSeekDelta(content: '「一起出去走走吧。」');
     yield const DeepSeekDelta(done: true, finishReason: 'stop');
   }

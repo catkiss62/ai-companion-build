@@ -187,9 +187,11 @@ class _ReplyClient extends DeepSeekClient {
     SecureConfig? thirdChannelSecure,
     GenerationCancellationToken? thirdCancellationToken,
     Future<bool> Function()? thirdChannelCurrent,
+    Future<bool> Function()? sourceCurrent,
     FirstChannelRole firstChannelRole = FirstChannelRole.first,
     FirstChannelSession? firstChannelSession,
   }) async* {
+    if (sourceCurrent != null) await requireCurrentSource(sourceCurrent);
     request = messages;
     yield const DeepSeekDelta(content: '她轻轻点头。');
     if (!truncate) {
