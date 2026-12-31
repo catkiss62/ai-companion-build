@@ -161,6 +161,8 @@ void main() {
   }
 
   Future<IslandStories> story() async {
+    // Exercise writer fallback and commit during a daytime offer.
+    now = now.copyWith(hour: 12, minute: 0, second: 0);
     await local.insert('island_stories', {
       'fish': 'fish1',
       'rid': 'event:visit:1',
