@@ -4,6 +4,8 @@
 
 ## 当前接班快照
 
+- 2026-12-31 · **主 App 0.42.392+636 已构建，待真机。** 分支 `agent/v042107-review-recovery`，打包提交 [03e2aad](https://github.com/catkiss62/ai-companion-build/commit/03e2aad8abcacff2c72415e5c6eee02258e1c4d2)，schema 67，山谷 +5 保持不变。[APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/52916049888/artifacts/18312150576) 含 R29.7.12～19 和 R29.7.20 复查后的两项小修。系统 #924、构建 #2387、文档 #683 均通过。检查历史与校验信息见文末「主 App +636 核心设计哲学专项合包」。下一步真机验证。
+
 - 2026-12-31 · **主 App 0.42.392+636 合包准备中，待构建验证。** `agent/v042107-review-recovery` 的 5ec1cb5 已通过无包 #922 的代码验证和文档 #681。用户确认合并 R29.7.12～R29.7.20 构建一次主 App。schema 67，山谷 +5 不变。当前已交付版本仍为 +635，进度见文末「主 App +636 核心设计哲学专项合包」。
 
 - 2026-12-31 · **R29.7.20 跨模块复查与两项小修完成，无包回归通过。** 分支 `agent/v042107-review-recovery`，[`4f6a6bb`](https://github.com/catkiss62/ai-companion-build/commit/4f6a6bb619436e8d05f09ac05c4ce42c61f1a7d9)。[系统 #922](https://github.com/catkiss62/ai-companion-build/actions/runs/52910232994) 全量 745 个 Flutter 测试文件及文档 #680 通过。已修复待确认购车和明确拒读原话两处边界。主 App 0.42.391+635 / schema 67，山谷 +5，R29.7.12～20 仍未合包。下一步建议主 App 合并出一次 +636，真机结果待验。
@@ -8562,3 +8564,8 @@ P9 汇总后再按证据和影响面排修复轮次。可复现的错误与明�
 
 - **首轮打包与复核。** [08ec1e0](https://github.com/catkiss62/ai-companion-build/commit/08ec1e0b33a670ad9a7b110ae39695df92a6e506) 同步版本，文档 #682、Android 原生和语音导出通过。[构建 #2386](https://github.com/catkiss62/ai-companion-build/actions/runs/52913937629/job/163820481200) 因 v04137 仍查旧提示句而在源码验证处中止，未生成 APK。局部检出缺 README 等链接目标，完整目录的交接用例交由 CI 验证。另跑 30 项交接用例和 27 项隔离构建身份用例均通过。
 - **继续同一构建。** 复现并独立核对 v04137、v04174、v04191 三处旧检查。事项完成提示仍区分用户陈述与系统核验，游戏选题从有效上下文取材，游戏记账经末条事件和完整回执判断。仅把三项断言接到现行实现，保留原动作识别检查并核对无进展时在计入疲劳前退出。继续使用 0.42.392+636，不修改运行时或跳过源码验证。
+
+- **修正后验证。** [03e2aad](https://github.com/catkiss62/ai-companion-build/commit/03e2aad8abcacff2c72415e5c6eee02258e1c4d2)。局部检出用内存替换逐一删除关键判断，8 个反例全部触发校验。v04174 本地缺历史归档，完整工作流已通过全部 168 项源码校验。旧提交的系统 #923 被同分支后续提交取代，计为取消。以[系统 #924](https://github.com/catkiss62/ai-companion-build/actions/runs/52916049922)和[文档 #683](https://github.com/catkiss62/ai-companion-build/actions/runs/52916050036)的成功结果为准。已通过全量 Dart 分析及全部 745 个 Flutter 测试文件。
+- **构建与签名。** [构建 #2387](https://github.com/catkiss62/ai-companion-build/actions/runs/52916049888/job/163827872619) 成功。Android 原生、语音导出、恢复与隐私、作品归档和恢复、应用资源、签名及版本检查通过。已上传 Actions 产物和发布草稿。正式签名测试包为 android-arm64，包名 `com.aicompanion.localfirst`，0.42.392+636。沿用原测试签名，证书 SHA-256 为 `30:5E:B3:D8:09:83:B9:63:C6:48:18:DD:F1:AD:56:1F:27:9D:E6:D4:7B:3E:D2:C7:81:AD:A4:48:C7:C2:51:48`。存档 schema 67，山谷 +5 未构建。
+- **下载。** [测试包压缩档](https://github.com/catkiss62/ai-companion-build/actions/runs/52916049888/artifacts/18312150576) 为 848189065 字节，ZIP SHA-256 为 `5c94e45e7c4f547e4e13362bbb4383297d54bcc568733a6b5700cf927e49f85c`。解压后安装 `app-release.apk`，APK 本体 865916788 字节，SHA-256 为 `7a7bebbea586984fe4995f0699bbf256d9c054124cdfcf966f4ee9b38ff98c6d`。产物已核对来源提交和工作流，GitHub 标注到期时间为北京时间 2027-01-14 15:07。
+- **待真机。** 建议从 +635 覆盖安装。观察自然闲聊、按需补查和切换正文通道。用无敏感信息的旧消息对比拒读与明确允许，再看重答、回档、休息后主动联系和 QQ 送达。无需为验收发起真实购车或付费操作。此处不登记真机通过。
