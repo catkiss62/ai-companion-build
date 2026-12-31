@@ -1,0 +1,230 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:ai_companion_localfirst/core/ai/deepseek_client.dart';
+import 'package:ai_companion_localfirst/core/ai/first_channel_route.dart';
+import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/diagnostics/daily_spend.dart';
+import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
+import 'package:ai_companion_localfirst/core/valley/valley_decision.dart';
+import 'package:ai_companion_localfirst/core/valley/valley_decision_grant.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:uuid/uuid.dart';
+
+import 'r2981_valley_consent_test.dart' show Console;
+import 'valley_fishing_test.dart' show original;
+
+typedef _Json = Map<String, Object?>;
+
+http.Response _response({String name = 'go'}) {
+  final frame = jsonEncode({
+    'choices': [{
+      'delta': {
+        'reasoning_content': 'private-thinking',
+        'tool_calls': [{
+          'index': 0, 'id': 'walk-1', 'type': 'function',
+          'function': {'name': name, 'arguments': '{"place":"farm"}'},
+        }],
+      },
+      'finish_reason': 'tool_calls',
+    }],
+    'usage': {'prompt_tokens': 31, 'completion_tokens': 7},
+  });
+  return http.Response('data: $frame\n\ndata: [DONE]\n\n', 200,
+      headers: {'content-type': 'text/event-stream; charset=utf-8'});
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  String uuid() => const Uuid().v4();
+  late Console console;
+  late AppDatabase db;
+  late Database storage;
+  late Directory dir;
+  late SecureConfig secure;
+  late ValleyDecisionGrant grant;
+  late ValleyDecision service;
+  late String task, epoch, wake;
+  late bool connected;
+  late Future<http.Response> Function() answer;
+  final posts = <http.Request>[];
+  final usage = <DeepSeekUsageEvent>[];
+  http.Client wire() => MockClient((request) async {
+    posts.add(request);
+    return answer();
+  });
+  Future<void> connect() async {
+    storage = await databaseFactoryFfi.openDatabase('${dir.path}/gate.db');
+    grant = ValleyDecisionGrant(console.d.link, storage: storage);
+    service = ValleyDecision(db, grant, console.play, (_) async => connected,
+        secure: secure, clientFactory: () => DeepSeekClient(
+          secureConfig: secure, client: wire(), streamClientFactory: wire,
+          jsonClientFactory: wire, thirdClientFactory: () => throw StateError('third channel'),
+          onUsage: (e) async { usage.add(e); },
+        ));
+  }
+  Future<void> allow() => grant.enable(() async => true);
+  String request({bool check = false, String? id, int seq = 1, String origin = 'manual',
+      _Json overrides = const {}}) => jsonEncode({
+    'v': 1, 'id': id ?? uuid(), 'type': check ? 'check' : 'decide',
+    'expiresAt': DateTime.now().millisecondsSinceEpoch + 90000,
+    'key': {
+      'task': task, 'origin': origin, 'epoch': epoch, 'wake': check ? uuid() : wake, 'seq': seq,
+      for (final k in ['saveId', 'branch', 'residentId', 'revision']) k: original[k],
+      ...overrides,
+    },
+    'messages': check ? [] : [{'role': 'user', 'content': 'private-game-message'}],
+    'tools': check ? [] : [
+      {'type': 'function', 'function': {'name': 'go', 'parameters': {'type': 'object'}}},
+    ],
+  });
+  Future<_Json> run(String raw) async => jsonDecode(await service.decide(raw)) as _Json;
+  Future<void> check({String origin = 'manual'}) async {
+    expect((await run(request(check: true, origin: origin)))['status'], 'ok');
+  }
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    secure = SecureConfig.forTesting(const FlutterSecureStorage());
+    await secure.writeApiKey('official-fixture');
+    db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    console = Console();
+    await console.d.bind();
+    dir = await Directory.systemTemp.createTemp('decision-test-');
+    connected = true;
+    task = uuid();
+    epoch = uuid();
+    wake = uuid();
+    posts.clear();
+    usage.clear();
+    answer = () async => _response();
+    await connect();
+  });
+  tearDown(() async {
+    await storage.close();
+    await dir.delete(recursive: true);
+    await db.closeForTesting();
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  test('read access alone, stale save, wrong resident and a missing session cannot spend', () async {
+    expect((await run(request(check: true)))['status'], 'denied');
+    await allow();
+    expect((await run(request()))['status'], 'denied');
+    for (final field in ['branch', 'saveId', 'residentId', 'revision']) {
+      expect((await run(request(check: true, overrides: {field: uuid()})))['status'], 'denied');
+    }
+    await check();
+    expect((await run(request(seq: 2)))['status'], 'denied');
+    await grant.disable();
+    await allow();
+    expect((await run(request(check: true)))['status'], 'denied');
+    expect((await run(request()))['status'], 'denied');
+    await console.d.link.disconnect();
+    await console.d.bind();
+    expect(await grant.token(), isNull);
+    expect(posts, isEmpty);
+  });
+
+  test('manual step returns only the game call and cannot be replayed across engines', () async {
+    await allow();
+    await check();
+    await check();
+    expect(posts, isEmpty);
+    final id = uuid();
+    final raw = request(id: id);
+    final results = await Future.wait([run(raw), run(raw)]);
+    expect(results.first, results.last);
+    expect(results.first, {
+      'v': 1, 'id': id, 'status': 'ok', 'content': null,
+      'toolCalls': [{'id': 'walk-1', 'name': 'go', 'arguments': {'place': 'farm'}}],
+    });
+    await storage.close();
+    await connect();
+    expect((await run(raw))['status'], 'denied');
+    expect((await run(request()))['status'], 'denied');
+    expect((await run(request(id: id, seq: 2)))['status'], 'denied');
+    expect(posts.single.url.toString(), DeepSeekClient.defaultEndpoint);
+    final body = jsonDecode(utf8.decode(posts.single.bodyBytes)) as Map;
+    expect((body['messages'] as List).single['content'], 'private-game-message');
+    expect((body['tools'] as List).single['function']['name'], 'go');
+    expect(body.containsKey('key'), isFalse);
+    expect(usage.single.lane, 'valley_decision');
+    expect(usage.single.executionId, decisionHash(id));
+    expect(DailySpend.category(usage.single.lane), 'valley');
+    final rows = jsonEncode(await storage.query('steps'));
+    for (final secret in [id, task, 'private-game-message', 'private-thinking', 'farm']) {
+      expect(rows, isNot(contains(secret)));
+    }
+    expect((await run(request(seq: 2)))['status'], 'ok');
+    wake = uuid();
+    expect((await run(request()))['status'], 'ok');
+    expect(posts, hasLength(3));
+  });
+
+  test('auto needs the active autonomous task in addition to independent consent', () async {
+    await allow();
+    expect((await run(request(check: true, origin: 'auto')))['status'], 'denied');
+    await console.enable();
+    await console.play.start();
+    expect((await run(request(check: true, origin: 'auto')))['status'], 'denied');
+    task = console.task;
+    await check(origin: 'auto');
+    expect((await run(request(origin: 'auto')))['status'], 'ok');
+    console.permit = null;
+    expect((await run(request(origin: 'auto', seq: 2)))['status'], 'denied');
+    expect(posts, hasLength(1));
+  });
+
+  test('a subscription disconnect does not retry or fall through to an official POST', () async {
+    await allow();
+    await const FirstChannelPlan(enabled: true, apiKey: 'fixture-timeout').save(secure);
+    await check();
+    answer = () async => throw TimeoutException('no response');
+    final raw = request();
+    expect((await run(raw))['status'], isNot('ok'));
+    await storage.close();
+    await connect();
+    expect((await run(raw))['status'], 'denied');
+    expect((await run(request(seq: 2)))['status'], 'denied');
+    expect(posts.single.url.toString(), FirstChannelPlan.endpoint);
+    expect((await storage.query('steps')).single['phase'], 'sent');
+  });
+
+  test('explicit subscription quota denial can use the official first channel', () async {
+    await allow();
+    await const FirstChannelPlan(enabled: true, apiKey: 'fixture-quota').save(secure);
+    await check();
+    answer = () async => posts.length == 1
+        ? http.Response('{"error":{"code":2053}}', 429) : _response();
+    expect((await run(request()))['status'], 'ok');
+    expect(posts.map((r) => r.url.toString()), [FirstChannelPlan.endpoint, DeepSeekClient.defaultEndpoint]);
+  });
+
+  for (final reason in ['consent', 'brain', 'offline', 'cancel', 'revision', 'tool']) {
+    test('a late or invalid result cannot be delivered after $reason', () async {
+      await allow();
+      await check();
+      final id = uuid();
+      answer = () async {
+        if (reason == 'consent') { await grant.disable(); await allow(); }
+        if (reason == 'brain') {
+          await (await db.database).rawInsert("INSERT OR REPLACE INTO settings(key, value) VALUES ('transfer_lock', '1')");
+        }
+        if (reason == 'offline') connected = false;
+        if (reason == 'cancel') service.cancel(id);
+        if (reason == 'revision') console.d.row = {...original, 'revision': uuid()};
+        return _response(name: reason == 'tool' ? 'chat_send' : 'go');
+      };
+      final reply = await run(request(id: id));
+      expect(reply['status'], isNot('ok'));
+      expect(reply.containsKey('toolCalls'), isFalse);
+      expect(posts, hasLength(1));
+    });
+  }
+}

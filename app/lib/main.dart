@@ -1,4 +1,5 @@
 import 'core/presentation/whale_motion.dart';
+import 'core/valley/valley_decision.dart';
 import 'core/agent/agent_self_reader.dart';
 import 'core/platform/live2d_user_defaults.dart';
 import 'core/creative/creative_worker.dart';
@@ -156,6 +157,7 @@ class _StartupRecoveryRootState extends State<_StartupRecoveryRoot> with Widgets
       _markRunning(3);
       if (!mounted) return;
       DeepSeekBalance.installDailySampling(AppDatabase.instance);
+      unawaited(ValleyDecision.register(AppDatabase.instance));
       if (Platform.isAndroid) _creativeTimer ??= CreativeWorker.startPolling(AppDatabase.instance);
       _markDone(3);
       setState(() {

@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../../core/database/app_database.dart';
 import '../../core/desire/autonomous_play.dart';
+import '../../core/valley/valley_decision_grant.dart';
 import '../../core/valley/valley_fishing.dart';
 import '../../core/valley/valley_play.dart';
 import '../../core/valley/valley_sharing.dart';
 
 class ValleyLinkPage extends StatefulWidget {
-  const ValleyLinkPage({super.key, this.link, this.play, this.sharing});
+  const ValleyLinkPage({super.key, this.link, this.play, this.sharing, this.decision});
+  final ValleyDecisionGrant? decision;
   final ValleyFishingLink? link;
   final ValleyPlay? play;
   final ValleySharing? sharing;
@@ -18,6 +20,9 @@ class ValleyLinkPage extends StatefulWidget {
 
 class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObserver {
   late final _link = widget.link ?? ValleyFishingLink.local(AppDatabase.instance);
+  late final _decision = widget.decision ?? (widget.link == null ? ValleyDecisionGrant(_link) : null);
+  bool _deciding = false;
+  String? _decisionNotice;
   late final _play = widget.play ?? (widget.link==null ? ValleyPlay(AppDatabase.instance) : null);
   late final _sharing = widget.sharing ??
       (widget.link == null ? ValleySharing(AppDatabase.instance) : null);
@@ -56,6 +61,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       _progress = null;
       _playNotice = null;
       _shareNotice = null;
+      _decisionNotice = null;
       _snapshot = null;
       _facts = null;
       _notice = null;
@@ -67,6 +73,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       _identity = await _link.binding();
       _armed = await _play?.enabled() ?? false;
       _shareMode = await _sharing?.mode() ?? ValleyShareMode.off;
+      _deciding = _identity != null && await _decision?.token() != null;
     } catch (_) {
       _notice = '无法读取本机绑定，请稍后重试。';
     }
@@ -93,7 +100,10 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
         ),
       );
       if (!mounted || accepted!=true) return false;
-      if (_identity != null) await _stopSharing();
+      if (_identity != null) {
+        await _stopDecision();
+        await _stopSharing();
+      }
       if (_identity!=null && _play!=null) {
         final last=await _play!.disable();
         _armed=false;
@@ -119,6 +129,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     });
     try {
       if (disconnect) {
+        await _stopDecision();
         await _stopSharing();
         final last = await _play?.disable();
         _armed=false;
@@ -152,6 +163,71 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     _shareMode = ValleyShareMode.off;
     _shareNotice = null;
   }
+
+  Future<void> _stopDecision() async {
+    await _decision?.disable();
+    _deciding = false;
+    _decisionNotice = null;
+  }
+
+  Future<void> _toggleDecision() async {
+    final grant = _decision;
+    if (_busy || grant == null) return;
+    final epoch = _foreground;
+    final identity = _identity;
+    bool here() => mounted && _foreground == epoch && identity != null && _identity == identity;
+    setState(() { _busy = true; _decisionNotice = null; });
+    try {
+      if (_deciding) {
+        await _stopDecision();
+        return;
+      }
+      final binding = await _link.bindingEpoch();
+      Future<bool> current() async => here() && binding != null && await _link.binding() == identity &&
+          await _link.bindingEpoch() == binding && here();
+      if (!await current()) throw const FishingFailure('changed');
+      if (!mounted) return;
+      setState(() => _confirming = true);
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const Text('允许第一通道为这位居民做决定？'),
+          content: const Text('手动推进和自主游玩时，山谷会把这位居民当前的游戏见闻、可用动作和执行结果交给小鲸鱼的第一通道。'
+              '可能多次调用模型，消耗订阅额度或官方余额。游戏内的操作由山谷执行。\n\n'
+              '仅对本机当前绑定生效，不会开启自主游玩或分享。关闭后，已发出的请求仍可能产生费用。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('确认允许')),
+          ],
+        ),
+      );
+      if (accepted != true || !here()) return;
+      await grant.enable(current);
+      _deciding = true;
+    } on FishingFailure catch (e) {
+      if (here()) _decisionNotice = e.message;
+    } catch (_) {
+      if (here()) _decisionNotice = '未能更新游戏决策权限，请重试。';
+    } finally {
+      if (mounted) setState(() { _busy = false; _confirming = false; });
+    }
+  }
+
+  Widget _decisionPanel(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('第一通道游戏决策', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 8),
+        Text(_deciding ? '本机已允许。山谷也需授权，主 App 无法接单时游戏会暂停。'
+            : '本机未允许。新版山谷手动推进和自主游玩都需要这项权限，查询存档不需要。'),
+        if (_decisionNotice != null) Text(_decisionNotice!),
+        OutlinedButton(onPressed: _busy ? null : _toggleDecision,
+            child: Text(_deciding ? '关闭游戏决策' : '允许游戏决策')),
+      ]),
+    ),
+  );
 
   Future<void> _toggleSharing() async {
     final sharing = _sharing;
@@ -428,6 +504,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
                 ),
               ],
             ],
+            if (_identity != null && _decision != null) _decisionPanel(context),
             if (_identity!=null && _play!=null) _playPanel(context),
             if (_identity != null && _sharing != null) _sharingPanel(context),
             const SizedBox(height: 24),

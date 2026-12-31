@@ -212,11 +212,13 @@ internal object ValleyFishingContract {
 
     fun supports(topic: String?): Boolean = topic != null && topic in topics
 
+    fun trustedSigner(digest: ByteArray) = digest.contentEquals(signer)
+
     fun checkPeer(
         digest: ByteArray, uid: Int, owner: String?, providerUid: Int?, authority: String?,
         permission: String?, exported: Boolean, grants: Boolean,
     ) {
-        if (!digest.contentEquals(signer) || owner != PACKAGE || providerUid != uid ||
+        if (!trustedSigner(digest) || owner != PACKAGE || providerUid != uid ||
             authority != AUTHORITY || permission != PERMISSION || !exported || grants
         ) throw ValleyReadFailure("untrusted_provider")
     }

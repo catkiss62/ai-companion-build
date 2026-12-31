@@ -195,6 +195,7 @@ class OverlayBubbleService : Service() {
 
     private var backgroundEngine: FlutterEngine? = null
     private var backgroundSystemBridge: BackgroundSystemBridge? = null
+    private var backgroundValleyDecision: ValleyDecisionChannel? = null
     private var backgroundValleyFishing: ValleyFishingChannel? = null
     private var backgroundTtsBridge: NativeTtsBridge? = null
     private var backgroundEmotionSoundBridge: EmotionSoundBridge? = null
@@ -736,6 +737,8 @@ class OverlayBubbleService : Service() {
         backgroundEmotionSoundBridge = null
         backgroundSystemBridge?.dispose()
         backgroundSystemBridge = null
+        backgroundValleyDecision?.dispose()
+        backgroundValleyDecision = null
         backgroundValleyFishing?.dispose()
         backgroundValleyFishing = null
         backgroundEngine?.destroy()
@@ -3092,6 +3095,7 @@ class OverlayBubbleService : Service() {
             val createdEngine = FlutterEngine(applicationContext)
             engine = createdEngine
             FishbowlChannel.attach(applicationContext, createdEngine, background = true)
+            backgroundValleyDecision = ValleyDecisionChannel(applicationContext, createdEngine.dartExecutor.binaryMessenger, foreground = false)
             backgroundValleyFishing = ValleyFishingChannel(applicationContext, createdEngine.dartExecutor.binaryMessenger)
             com.aicompanion.localfirst.memory.MemoryEmbeddingBridge(applicationContext, createdEngine)
             CreativeBridge(applicationContext, createdEngine)
@@ -3141,6 +3145,7 @@ class OverlayBubbleService : Service() {
                             backgroundCommands = commandChannel
                             startupCommands = null
                             backgroundBrainReady = true
+                            backgroundValleyDecision?.available(true)
                             CompanionRuntimeState.noteBackgroundBrainReady(this)
                             backgroundEngineStartAttempts = 0
                             nextVisibleBrainProbeAt = 0L
@@ -3194,6 +3199,8 @@ class OverlayBubbleService : Service() {
             backgroundEmotionSoundBridge = null
             backgroundSystemBridge?.dispose()
             backgroundSystemBridge = null
+            backgroundValleyDecision?.dispose()
+            backgroundValleyDecision = null
             backgroundValleyFishing?.dispose()
             backgroundValleyFishing = null
             runCatching { engine?.destroy() }
@@ -3236,6 +3243,8 @@ class OverlayBubbleService : Service() {
         backgroundEmotionSoundBridge = null
         backgroundSystemBridge?.dispose()
         backgroundSystemBridge = null
+        backgroundValleyDecision?.dispose()
+        backgroundValleyDecision = null
         backgroundValleyFishing?.dispose()
         backgroundValleyFishing = null
         submissions.engineLost()

@@ -1,4 +1,5 @@
 import 'core/diagnostics/daily_spend.dart';
+import 'core/valley/valley_decision.dart';
 import 'core/ai/deepseek_balance.dart';
 import 'core/creative/creative_worker.dart';
 import 'core/desire/daily_wake_store.dart';
@@ -61,6 +62,7 @@ Future<void> companionBackgroundMain() async {
   if (!await _startupStage('services')) return;
   await CedarGameArrangementStore(db).migrateLegacy();
   DeepSeekBalance.installDailySampling(db);
+  unawaited(ValleyDecision.register(db));
   if (Platform.isAndroid) {
     try { await CalendarReminderStore(db).sync(); } catch (_) {}
   }

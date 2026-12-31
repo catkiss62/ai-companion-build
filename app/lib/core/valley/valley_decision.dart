@@ -1,0 +1,218 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+
+import '../agent/agent_native_tool_accumulator.dart';
+import '../ai/chat_api_provider.dart';
+import '../ai/deepseek_client.dart';
+import '../ai/first_channel_model.dart';
+import '../ai/first_channel_route.dart';
+import '../ai/generation_cancellation.dart';
+import '../database/app_database.dart';
+import '../diagnostics/model_usage_telemetry.dart';
+import '../storage/secure_config.dart';
+import 'valley_decision_grant.dart';
+import 'valley_fishing.dart';
+import 'valley_play.dart';
+
+typedef _Json = Map<String, Object?>;
+final _uuid = RegExp(r'^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$');
+final _function = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
+
+String _status(String id, String status) => jsonEncode({'v': 1, 'id': id, 'status': status});
+
+/// Runs only on a previously started, recovered engine. It never wakes the
+/// companion, starts a chat turn or invokes a tool on the companion's behalf.
+class ValleyDecision {
+  ValleyDecision(this.db, this.grant, this.play, this.current, {SecureConfig? secure, this.clientFactory})
+      : secure = secure ?? SecureConfig.instance;
+  final AppDatabase db;
+  final ValleyDecisionGrant grant;
+  final ValleyPlay play;
+  final Future<bool> Function(String id) current;
+  final SecureConfig secure;
+  final DeepSeekClient Function()? clientFactory;
+  final _active = <String, ({String hash, GenerationCancellationToken cancel, Future<String> result})>{};
+  static const _channel = MethodChannel('ai_companion/valley_decision');
+
+  static Future<void> register(AppDatabase db) async {
+    if (!Platform.isAndroid || db.isSimulation) return;
+    final host = ValleyDecision(db, ValleyDecisionGrant(ValleyFishingLink.local(db)), ValleyPlay(db),
+        (id) async => await _channel.invokeMethod<bool>('current', id) == true);
+    _channel.setMethodCallHandler((call) async {
+      final input = call.arguments;
+      if (call.method == 'decide' && input is String) return host.decide(input);
+      if (call.method == 'cancel' && input is String) host.cancel(input);
+      return null;
+    });
+    try {
+      await _channel.invokeMethod<void>('ready');
+    } catch (_) {
+      // Older native hosts must not block startup or affect ordinary chat.
+    }
+  }
+
+  void cancel(String id) => _active[id]?.cancel.cancel();
+
+  Future<String> decide(String raw) async {
+    var id = '';
+    try {
+      if (raw.length > 524288 || utf8.encode(raw).length > 524288) return _status(id, 'denied');
+      final data = jsonDecode(raw) as _Json;
+      final requestId = data['id'];
+      if (requestId is! String || !_uuid.hasMatch(requestId)) return _status(id, 'denied');
+      id = requestId;
+      final fingerprint = decisionHash(raw);
+      final active = _active[id];
+      if (active != null) {
+        if (active.hash != fingerprint) return _status(id, 'denied');
+        return await active.result;
+      }
+      final token = GenerationCancellationToken();
+      final result = _run(data, id, token);
+      _active[id] = (hash: fingerprint, cancel: token, result: result);
+      try {
+        return await result;
+      } finally {
+        _active.remove(id);
+      }
+    } catch (_) {
+      return _status(id, 'denied');
+    }
+  }
+
+  Future<String> _run(_Json data, String id, GenerationCancellationToken cancellation) async {
+    String denied() => _status(id, 'denied');
+    final key = data['key'] as _Json;
+    final check = data['type'] == 'check';
+    final expires = data['expiresAt'] as int;
+    int remaining() => expires - DateTime.now().millisecondsSinceEpoch;
+    if (data['v'] != 1 || data['v'] is! int || (!check && data['type'] != 'decide') ||
+        remaining() <= 0 || remaining() > 120000 ||
+        !const {'manual', 'auto'}.contains(key['origin']) ||
+        key['residentId'] is! String || (key['residentId'] as String).length > 128 ||
+        !const ['saveId', 'branch', 'task', 'revision', 'epoch', 'wake']
+            .every((k) => key[k] is String && _uuid.hasMatch(key[k] as String))) return denied();
+    final seq = key['seq'] as int;
+    if (seq < 1 || seq > 9007199254740991 || (check && seq != 1)) return denied();
+    final messages = (data['messages'] as List).cast<_Json>();
+    final tools = (data['tools'] as List).cast<_Json>();
+    if (check ? messages.isNotEmpty || tools.isNotEmpty : messages.isEmpty) return denied();
+    final names = <String>{};
+    for (final tool in tools) {
+      final fn = tool['function'] as _Json;
+      final name = fn['name'] as String;
+      if (tool['type'] != 'function' || !_function.hasMatch(name) ||
+          !names.add(name) || fn['parameters'] is! Map) return denied();
+    }
+    for (final message in messages) {
+      final role = message['role'];
+      if (!const {'system', 'user', 'assistant', 'tool'}.contains(role) ||
+          message['content'] is! String && !(role == 'assistant' && message['tool_calls'] is List)) {
+        return denied();
+      }
+    }
+    final token = await grant.token();
+    if (token == null || db.isSimulation) return denied();
+    final fence = await db.captureBrainWorkFence(settingKeys: const [
+      'deepseek_model', 'deepseek_reasoning_effort', 'model', 'reasoning_effort',
+    ]);
+    if (fence == null) return denied();
+    final profile = await secure.readFirstProfile();
+    final plan = await FirstChannelPlan.read(secure);
+    final official = profile.apiKey.isNotEmpty && DeepSeekClient.isOfficialEndpoint(profile.endpoint) &&
+        Uri.parse(profile.endpoint).scheme == 'https';
+    if (!official && !plan.active) return _status(id, 'offline');
+    final identity = decisionHash([key['saveId'], key['branch'], key['residentId']]);
+    final session = decisionHash(key['epoch']!);
+    final request = decisionHash(id);
+    final wake = decisionHash(key['wake']!);
+    final step = decisionHash([key['task'], wake, seq]);
+    final automatic = key['origin'] == 'auto';
+    String? owner;
+    bool live() => !cancellation.isCancelled && remaining() > 0;
+    Future<bool> connected() async => live() && await current(id) && live();
+    Future<bool> authorized({bool opening = false}) async {
+      if (!await connected() || !await db.brainWorkFenceCurrent(fence)) return false;
+      final saved = await grant.link.inspect(currentTurn: connected);
+      if (saved.identity != identity || saved.revision != key['revision']) return false;
+      final state = automatic ? await play.status() : null;
+      if (state != null && (!state.enabled || !state.busy || state.task != key['task'])) return false;
+      final source = decisionHash([token, identity, key['origin'], key['task'], state?.epoch, fence.identity]);
+      owner ??= source;
+      return owner == source && await grant.token() == token &&
+          await secure.readFirstProfile() == profile &&
+          (await FirstChannelPlan.read(secure)).fingerprint == plan.fingerprint &&
+          await grant.admit(token, session, source, check: opening) &&
+          await db.brainWorkFenceCurrent(fence) && await connected();
+    }
+    if (!await authorized(opening: check)) return denied();
+    if (check) return _status(id, 'ok');
+    if (!await grant.reserve(token, session, request, step, wake, seq)) return denied();
+
+    final deadline = Timer(Duration(milliseconds: remaining()), cancellation.cancel);
+    final client = clientFactory?.call() ?? DeepSeekClient(secureConfig: secure,
+      abortWhen: () async => !live() || !await db.brainWorkFenceCurrent(fence) || await grant.token() != token,
+      onUsage: (event) => ModelUsageTelemetry.record(db, event));
+    try {
+      var sent = false;
+      late final FirstChannelSession route;
+      route = FirstChannelSession(expectedPlanFingerprint: plan.fingerprint, onAttempt: () {
+        // Only an explicit subscription quota denial is safe to follow by
+        // an official request. No blind retry on disconnect or timeout.
+        if (sent && route.routeDecision != 'exhausted') throw const GenerationSourceChangedException();
+      });
+      Future<bool> beforeSend() async {
+        if (route.routeProvider != FirstChannelPlan.provider && !official) return false;
+        if (!await authorized()) return false;
+        if (!sent && !await grant.transition(token, session, request, 'reserved', 'sent')) return false;
+        sent = true;
+        return connected();
+      }
+      final calls = AgentNativeToolCallAccumulator();
+      final content = StringBuffer();
+      var done = false;
+      String? finish;
+      await for (final delta in client.streamChat(
+        apiKey: profile.apiKey, endpoint: profile.endpoint, requestProvider: ChatApiProvider.deepSeek,
+        model: await FirstChannelModel.read(db), effort: await FirstChannelModel.readEffort(db),
+        firstChannelSession: route, messages: messages, tools: tools, sourceCurrent: beforeSend,
+        cancellationToken: cancellation, requestTimeout: Duration(milliseconds: remaining()),
+        usageLane: 'valley_decision', usageExecutionId: request,
+      )) {
+        content.write(delta.content);
+        calls.addAll(delta.toolCallDeltas);
+        finish = delta.finishReason ?? finish;
+        done = delta.done;
+      }
+      final failed = _status(id, 'failed');
+      if (!done || !const {'stop', 'tool_calls'}.contains(finish) ||
+          calls.isEmpty && (finish == 'tool_calls' || content.toString().trim().isEmpty)) return failed;
+      final ids = <String>{};
+      final output = <_Json>[];
+      for (final call in calls.build(limit: calls.length)) {
+        if (!names.contains(call.name) || call.id.trim().isEmpty || !ids.add(call.id)) return failed;
+        final args = jsonDecode(call.arguments);
+        if (args is! _Json) return failed;
+        output.add({'id': call.id, 'name': call.name, 'arguments': args});
+      }
+      final reply = jsonEncode({'v': 1, 'id': id, 'status': 'ok',
+          'content': content.isEmpty ? null : content.toString(), 'toolCalls': output});
+      if (utf8.encode(reply).length > 98304) return failed;
+      if (!await authorized() || !await grant.transition(token, session, request, 'sent', 'returned') ||
+          !await connected()) return denied();
+      return reply;
+    } on GenerationSuspendedByRuntimeGateException {
+      return denied();
+    } on GenerationCancelledByUserException {
+      return denied();
+    } catch (_) {
+      return _status(id, 'failed');
+    } finally {
+      deadline.cancel();
+      client.close();
+    }
+  }
+}

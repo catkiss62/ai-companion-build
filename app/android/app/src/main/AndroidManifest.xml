@@ -1,6 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <permission android:name="com.aicompanion.localfirst.permission.VALLEY_DECIDE"
+        android:protectionLevel="signature|knownSigner"
+        android:knownCerts="AEBB5CB0B20C1C5DC54842B7F36BCC477331C35A33FFF30F76DD10E385409764" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="cn.littlewhale.valley.game.permission.READ_FISHING" />
     <uses-permission android:name="cn.littlewhale.valley.game.permission.PLAY_DAY" />
@@ -41,6 +44,8 @@
         android:usesCleartextTraffic="false">
 
         <meta-data android:name="com.google.ar.core" android:value="optional" />
+        <service android:name=".ValleyDecisionService" android:exported="true"
+            android:permission="com.aicompanion.localfirst.permission.VALLEY_DECIDE" />
         <service android:name=".VideoCacheExpiryService" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <service android:name=".singing.SingingService" android:process=":singing"
             android:exported="false" android:foregroundServiceType="dataSync|mediaProcessing" />

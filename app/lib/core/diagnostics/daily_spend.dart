@@ -121,6 +121,7 @@ class DailySpend {
     if (lane.startsWith('qq_')) return 'qq';
     if (lane.startsWith('fishbowl_')) return 'fishbowl';
     if (lane.startsWith('cedar_')) return 'cedar';
+    if (lane == 'valley_decision') return 'valley';
     if (lane.startsWith('creative_')) return 'creative';
     if (lane.startsWith('memory_') ||
         lane == 'explicit_memory_query_expansion' ||

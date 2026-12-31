@@ -22,6 +22,7 @@ class MainActivity : FlutterActivity() {
     private var singingPlayback: SingingPlayback? = null
     private var generatedImages: GeneratedImageLibraryBridge? = null
     private var songLibrary: GeneratedImageLibraryBridge? = null
+    private var valleyDecision: ValleyDecisionChannel? = null
     private var valleyFishing: ValleyFishingChannel? = null
     private var nativeFateWheelChannel: MethodChannel? = null
     private var pendingFateWheelResult: MethodChannel.Result? = null
@@ -73,6 +74,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         FishbowlChannel.attach(applicationContext, flutterEngine, background = false)
+        valleyDecision = ValleyDecisionChannel(applicationContext, flutterEngine.dartExecutor.binaryMessenger, foreground = true)
         valleyFishing = ValleyFishingChannel(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         windowProbe = ChatWindowProbe(flutterEngine.dartExecutor.binaryMessenger)
         singingHost = com.aicompanion.localfirst.singing.SingingHost(this, flutterEngine.dartExecutor.binaryMessenger)
@@ -179,6 +181,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        valleyDecision?.available(true)
         lensHost?.onResume()
         com.aicompanion.localfirst.qq.QqPrivateService.maybeRecover(this)
         roomDepthMotion?.onResume()
@@ -221,6 +224,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onPause() {
+        valleyDecision?.available(false)
         windowProbe?.pause()
         lensHost?.onPause()
         CalendarReminderAlarm.removeListener(reminderChanged)
@@ -249,6 +253,8 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         FishbowlChannel.detach(flutterEngine)
+        valleyDecision?.dispose()
+        valleyDecision = null
         valleyFishing?.dispose()
         valleyFishing = null
         windowProbe?.dispose()
