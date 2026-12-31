@@ -2,6 +2,7 @@ import 'cedar_wake_policy.dart';
 import 'dart:convert';
 
 import '../database/app_database.dart';
+import '../desire/cedar_game_thought_policy.dart';
 import '../models/desire_state.dart';
 import 'cedar_game_protocol.dart';
 import 'cedar_toy_activity.dart';
@@ -102,6 +103,51 @@ class CedarLiveSharePolicy {
       thoughtId.startsWith('cedar-report:') ||
       source.contains(':terminal:') ||
       source.contains(':task:');
+
+  /// A queued progress update can still be unsolicited. The round and
+  /// delivery obligations in isResultReport are independent of this check.
+  Future<bool> requestedFeedback(String thoughtId, String source) async {
+    if (!source.startsWith(CedarGameThoughtPolicy.sourcePrefix)) return false;
+    if (thoughtId.startsWith('cedar-report:')) {
+      for (final report in await CedarTimedPlayTaskStore(db).pendingReports()) {
+        final turn = report['turnId'], game = report['gameId'];
+        if (turn is! String || turn.isEmpty || game is! String || game.isEmpty) continue;
+        final id = 'cedar-task:$turn';
+        if (report['id'] == id && thoughtId == 'cedar-report:$id' &&
+            source == 'mcp/cedar_game:$game:task:$id') return true;
+      }
+      return false;
+    }
+
+    // Read the current session without waking, repairing or resuming it.
+    // A hybrid game may run alone even after an earlier invitation.
+    final CedarGameSession? session;
+    try {
+      session = CedarToyActivityState.fromJson(
+        await _readMap(CedarToyActivityStore.stateSettingKey),
+      ).activeSession;
+    } catch (_) {
+      return false;
+    }
+    if (session == null || session.id.isEmpty || !session.mode.requiresInvitation ||
+        !session.invitationApproved || session.lastOutcomeAt == null) return false;
+    final event = session.events.reversed
+        .where((e) => e.kind == 'outcome' || e.kind == 'failure').firstOrNull;
+    if (event == null || event.kind != 'outcome' || event.id.isEmpty ||
+        event.createdAt != session.lastOutcomeAt) return false;
+    final age = DateTime.now().difference(event.createdAt);
+    if (age.isNegative || age > CedarGameThoughtPolicy.recentClaimWindow) return false;
+
+    final terminal = session.phase == CedarActivityPhase.completed;
+    final key = terminal ? 'terminal:${event.id}' : event.id;
+    if (thoughtId != 'cedar-$key' || source != 'mcp/cedar_game:${session.gameId}:$key') {
+      return false;
+    }
+    if (terminal) return session.hasPendingTerminalDelivery && session.pendingTerminalKey == key;
+    return const {
+      CedarActivityPhase.active, CedarActivityPhase.waitingUser, CedarActivityPhase.waitingRemote,
+    }.contains(session.phase);
+  }
 
   /// Also covers pre-upgrade per-step messages that are still in the queue.
   Future<bool> deliveryAllowed(String thoughtId, String source, {DateTime? now}) async {

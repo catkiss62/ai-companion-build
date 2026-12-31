@@ -121,6 +121,7 @@ class ProactiveDeliveryBudget {
         MAX(CASE WHEN trigger_reason GLOB 'game_share:*' THEN created_at END) AS last_game
       FROM proactive_history WHERE decision = 'sent'
         AND trigger_reason NOT GLOB 'game_share:immediate:*'
+        AND trigger_reason NOT GLOB 'game_share:requested:*'
     ''',
       [morning, tomorrow, midnight, morning, twoHours, dayAgo, twoHours],
     );

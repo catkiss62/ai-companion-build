@@ -381,6 +381,15 @@ class ProactiveSelectionPolicy {
     final top = rawRestWinner
         ? scored.firstWhere((value) => identical(value.original, rawWinner))
         : scored.first;
+    // All sources are scored. A second game must not give the same
+    // interruption another ticket in the near-tie draw. Keep the strongest.
+    var gameIncluded = false;
+    bool oneGame(_ScoredIntent value) {
+      if (!_gameStory(value.adjusted)) return true;
+      if (gameIncluded) return false;
+      gameIncluded = true;
+      return true;
+    }
     var samplePool = night || _isRest(top.adjusted)
         ? <_ScoredIntent>[top]
         : scored
@@ -390,6 +399,7 @@ class ProactiveSelectionPolicy {
                   value.adjusted.score >= 0.52 &&
                   top.adjusted.score - value.adjusted.score <= 0.08,
             )
+            .where(oneGame)
             .take(4)
             .toList(growable: false);
     if (samplePool.isEmpty) samplePool = <_ScoredIntent>[top];
@@ -519,6 +529,12 @@ class ProactiveSelectionPolicy {
   static bool isGameTopic(String topicKey) =>
       canonicalTopic(topicKey).startsWith('game:');
 
+  static bool _gameStory(DesireIntent intent) =>
+      intent.reasonSource == 'fishbowl_share' ||
+      intent.reasonSource.startsWith('valley-share:') ||
+      (intent.reasonSource.startsWith('mcp/cedar_game:') &&
+          (intent.wantAction == 'share_thought' || intent.wantAction == 'wildcard_share'));
+
   // The feedback and behavior windows have different lengths and can contain
   // unrelated actions. Only match an actual send in the leading social run.
   static bool _overlapsOtherShare(
@@ -528,6 +544,7 @@ class ProactiveSelectionPolicy {
   ) {
     final source = (event['behavior_kind'], event['source_type']);
     if (source != ('game_share', 'mcp') &&
+        source != ('proactive_message', 'valley_share') &&
         source != ('public_web_share', 'public_web')) return false;
     final start = event['started_at'];
     final end = event['finished_at'];
@@ -629,7 +646,7 @@ class ProactiveSelectionPolicy {
           age < const Duration(minutes: 90)) {
         // Keep the larger of the two charges for this send. Another event
         // can still impose its full cooldown, regardless of iteration order.
-        final overlaps = candidate.reasonSource == 'fishbowl_share' &&
+        final overlaps = _gameStory(candidate) &&
             intentKind == 'social_share' &&
             intentPenalty > 0 &&
             _overlapsOtherShare(event, feedback, now);
@@ -686,6 +703,7 @@ class ProactiveSelectionPolicy {
   }) {
     final source = (thought?.source ?? reasonSource).trim().toLowerCase();
     if (thought == null) {
+      if (source.startsWith('valley-share:')) return 'valley_share';
       if (source.startsWith('creative_share:')) return 'creative_share';
       if (source.startsWith('qq_group_share:')) return 'qq_group_share';
     }
@@ -716,7 +734,7 @@ class ProactiveSelectionPolicy {
   // The fine-grained source is used for same-source friction. Keep existing
   // diversity and freshness balances so a new label grants no extra boost.
   static String _balanceSource(String source) =>
-      source == 'creative_share' || source == 'qq_group_share' ? 'internal' : source;
+      const {'creative_share', 'qq_group_share', 'valley_share'}.contains(source) ? 'internal' : source;
 
   static bool _isFreshSource(String sourceType) => const {
         'public_web',
@@ -777,6 +795,7 @@ class ProactiveSelectionPolicy {
       return aliases[value] ?? value;
     }
 
+    if (source.startsWith('valley-share:')) return source;
     if (source.startsWith('mcp/cedar_game:')) {
       final game = normalizeGame(source.substring('mcp/cedar_game:'.length));
       if (game.isNotEmpty && game != 'desire') return 'game:$game';

@@ -623,6 +623,10 @@ void main() {
           await local.update('island_story_photos', {'scope': 'old'});
         }
         stories = IslandStories(app, service: service);
+        // The photo may follow the visit without another daily island slot,
+        // but it still interrupts the user with a separate message.
+        expect(await stories.offer(now), isNull);
+        now = now.add(const Duration(minutes: 30));
         final follow = await stories.offer(now);
         if (!{
           'unique',
@@ -691,6 +695,8 @@ void main() {
           'at': now.millisecondsSinceEpoch,
           'detail': '全新的独立活动',
         });
+        expect(await stories.offer(now), isNull);
+        now = now.add(const Duration(minutes: 30));
         final next = await stories.offer(now);
         expect(next?.count, 14);
         expect(next?.row['rid'], 'new');

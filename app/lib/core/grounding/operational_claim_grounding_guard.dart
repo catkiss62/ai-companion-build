@@ -177,6 +177,7 @@ class OperationalClaimGroundingGuard {
     bool publicWebOutcomeAvailable = false,
     bool cedarOutcomeAvailable = false,
     DateTime? cedarOutcomeAt,
+    String? savedValleyCatch,
     CreativePlayEvidence creativePlayEvidence = const CreativePlayEvidence(),
     DateTime? now,
     List<TurnTaskGoal> taskGoals = const [],
@@ -336,7 +337,13 @@ class OperationalClaimGroundingGuard {
           requiredToolId: 'cedar_toy.play',
         );
       }
-      if (cedarPlayClaim &&
+      // A verified Valley catch can explain only the fishing clause it
+      // names. It is not a live Cedar tool receipt or a real-time clock.
+      final savedCatch = savedValleyCatch != null && savedValleyCatch.isNotEmpty &&
+          sentence.contains(savedValleyCatch) &&
+          !sentence.contains('游戏厅') && !sentence.contains('鱼缸岛') &&
+          _cedarPlayClaim.allMatches(sentence).every((m) => m[0]!.startsWith('钓了'));
+      if (cedarPlayClaim && !savedCatch &&
           !cedarOutcomeAvailable &&
           cedarOutcomeAt == null &&
           !hasCurrentCedarOutcome &&
@@ -438,6 +445,7 @@ class OperationalClaimGroundingGuard {
     bool publicWebOutcomeAvailable = false,
     bool cedarOutcomeAvailable = false,
     DateTime? cedarOutcomeAt,
+    String? savedValleyCatch,
     CreativePlayEvidence creativePlayEvidence = const CreativePlayEvidence(),
     DateTime? now,
   }) {
@@ -449,6 +457,7 @@ class OperationalClaimGroundingGuard {
             publicWebOutcomeAvailable: publicWebOutcomeAvailable,
             cedarOutcomeAvailable: cedarOutcomeAvailable,
             cedarOutcomeAt: cedarOutcomeAt,
+            savedValleyCatch: savedValleyCatch,
             creativePlayEvidence: creativePlayEvidence,
             now: now,
           ).allowed,

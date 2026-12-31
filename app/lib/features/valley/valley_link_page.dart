@@ -4,11 +4,13 @@ import '../../core/database/app_database.dart';
 import '../../core/desire/autonomous_play.dart';
 import '../../core/valley/valley_fishing.dart';
 import '../../core/valley/valley_play.dart';
+import '../../core/valley/valley_sharing.dart';
 
 class ValleyLinkPage extends StatefulWidget {
-  const ValleyLinkPage({super.key, this.link, this.play});
+  const ValleyLinkPage({super.key, this.link, this.play, this.sharing});
   final ValleyFishingLink? link;
   final ValleyPlay? play;
+  final ValleySharing? sharing;
 
   @override
   State<ValleyLinkPage> createState() => _ValleyLinkPageState();
@@ -17,6 +19,10 @@ class ValleyLinkPage extends StatefulWidget {
 class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObserver {
   late final _link = widget.link ?? ValleyFishingLink.local(AppDatabase.instance);
   late final _play = widget.play ?? (widget.link==null ? ValleyPlay(AppDatabase.instance) : null);
+  late final _sharing = widget.sharing ??
+      (widget.link == null ? ValleySharing(AppDatabase.instance) : null);
+  ValleyShareMode _shareMode = ValleyShareMode.off;
+  String? _shareNotice;
   ValleyPlayState? _progress;
   bool _armed = false;
   String? _playNotice;
@@ -49,6 +55,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       _foreground++;
       _progress = null;
       _playNotice = null;
+      _shareNotice = null;
       _snapshot = null;
       _facts = null;
       _notice = null;
@@ -59,6 +66,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     try {
       _identity = await _link.binding();
       _armed = await _play?.enabled() ?? false;
+      _shareMode = await _sharing?.mode() ?? ValleyShareMode.off;
     } catch (_) {
       _notice = '无法读取本机绑定，请稍后重试。';
     }
@@ -85,6 +93,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
         ),
       );
       if (!mounted || accepted!=true) return false;
+      if (_identity != null) await _stopSharing();
       if (_identity!=null && _play!=null) {
         final last=await _play!.disable();
         _armed=false;
@@ -110,6 +119,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     });
     try {
       if (disconnect) {
+        await _stopSharing();
         final last = await _play?.disable();
         _armed=false;
         _progress=null;
@@ -135,6 +145,94 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       _notice = '无法完成本次操作，请稍后重试。';
     }
     if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _stopSharing() async {
+    await _sharing?.disable();
+    _shareMode = ValleyShareMode.off;
+    _shareNotice = null;
+  }
+
+  Future<void> _toggleSharing() async {
+    final sharing = _sharing;
+    if (_busy || sharing == null) return;
+    final epoch = _foreground;
+    bool here() => mounted && epoch == _foreground;
+    setState(() { _busy = true; _shareNotice = null; });
+    try {
+      if (_shareMode != ValleyShareMode.off) {
+        await _stopSharing();
+        return;
+      }
+      final identity = _identity;
+      final binding = await _link.bindingEpoch();
+      Future<bool> sameBinding() async => here() && identity != null && binding != null &&
+          await _link.binding() == identity && await _link.bindingEpoch() == binding &&
+          here() && _identity == identity;
+      if (!await sameBinding()) throw const FishingFailure('changed');
+      if (!mounted) return;
+      var results = false;
+      setState(() => _confirming = true);
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => StatefulBuilder(builder: (context, update) => AlertDialog(
+          scrollable: true,
+          title: const Text('允许主动分享山谷经历？'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('允许小鲸鱼在后台只读核对这位居民新保存的最近一竿，把新片段提供给私聊模型，由她决定要不要聊。不会启动游戏或开启自主游玩。'),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: results,
+              onChanged: (value) => update(() => results = value == true),
+              title: const Text('也允许分享日常结果'),
+              subtitle: const Text('需在山谷授权生活记录。未授权时仅分享最近一竿。不会读取日记、聊天、日程或约定。'),
+            ),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('允许分享')),
+          ],
+        )),
+      );
+      if (ok != true || !here()) return;
+      setState(() => _confirming = false);
+      if (!await sameBinding()) throw const FishingFailure('changed');
+      _shareMode = await sharing.enable(includeResults: results, current: sameBinding);
+      if (results && _shareMode == ValleyShareMode.fishing) {
+        _shareNotice = '山谷未提供日常结果，当前只允许分享最近一竿。';
+      }
+    } on FishingFailure catch (e) {
+      if (here()) _shareNotice = e.message;
+    } catch (_) {
+      if (here()) _shareNotice = '未能确认分享设置，请重新打开页面核对。';
+    } finally {
+      if (mounted) setState(() { _busy = false; _confirming = false; });
+    }
+  }
+
+  Widget _sharingPanel(BuildContext context) {
+    final off = _shareMode == ValleyShareMode.off;
+    return Card(
+      margin: const EdgeInsets.only(top: 16),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('主动分享', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          Text(switch (_shareMode) {
+            ValleyShareMode.off => '默认关闭。查询和自主游玩都不会自动开启分享。',
+            ValleyShareMode.fishing => '本机允许分享新保存的最近一竿。',
+            ValleyShareMode.results => '本机允许分享新保存的最近一竿和日常结果。',
+          }),
+          if (_shareNotice != null) Text(_shareNotice!),
+          const SizedBox(height: 8),
+          OutlinedButton(
+            onPressed: _busy ? null : _toggleSharing,
+            child: Text(off ? '设置主动分享' : '关闭主动分享'),
+          ),
+        ]),
+      ),
+    );
   }
 
   Future<void> _control(String action) async {
@@ -331,6 +429,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
               ],
             ],
             if (_identity!=null && _play!=null) _playPanel(context),
+            if (_identity != null && _sharing != null) _sharingPanel(context),
             const SizedBox(height: 24),
             Text('怎样联动', style: theme.textTheme.titleMedium),
             const SizedBox(height: 10),

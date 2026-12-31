@@ -42,6 +42,7 @@ import '../phone/calendar_reminder_state.dart';
 import '../desire/daily_wake_store.dart';
 import '../mcp/cedar_wake_policy.dart';
 import '../desire/proactive_delivery_budget.dart';
+import '../desire/game_share_pace.dart';
 import '../reflection/deep_reflection_store.dart';
 import '../reflection/deep_reflection_contract.dart';
 import '../mood/mood_store.dart';
@@ -9168,6 +9169,8 @@ class AppDatabase {
     String? autonomousBehaviorEventId,
     bool enforceProactiveBudget = false,
     bool proactiveGameShare = false,
+    bool unsolicitedGameShare = false,
+    LocalSourceGuard? valleyShareGuard,
     bool directVideoShare = false,
     String? cedarShareThoughtId,
     String? cedarShareGameId,
@@ -9249,7 +9252,7 @@ class AppDatabase {
       if (creativeShare != null && !await creativeShare.permitsDelivery(txn, sentAt)) {
         return 'creative_share_changed';
       }
-      if (creativeShare?.guaranteed != true && !proactiveGameShare && !directVideoShare &&
+      if (creativeShare?.guaranteed != true && (!proactiveGameShare || unsolicitedGameShare) && !directVideoShare &&
           (await CalendarReminderStateStore.read(txn)).ordinaryPaused(sentAt)) {
         return 'calendar_reminder_quiet';
       }
@@ -9277,6 +9280,16 @@ class AppDatabase {
           txn, pendingMediaOwner, message.attachments, message.id)) return 'pending_media_stale';
 
       if (islandShareGuard != null && !await islandShareGuard(txn)) return 'island_share_changed';
+      if (unsolicitedGameShare) {
+        final block = await GameSharePace.blocked(txn, sentAt);
+        if (block != null) return block;
+      }
+      if (valleyShareGuard != null) {
+        final old = await txn.query('messages', columns: ['id'],
+            where: 'id = ?', whereArgs: [message.id], limit: 1);
+        if (old.isNotEmpty) return 'valley_already_sent';
+        if (!await valleyShareGuard(txn)) return 'valley_share_changed';
+      }
 
       // Consume only the selected one-shot and only inside the message
       // transaction. An insert failure rolls back the consumption as well.

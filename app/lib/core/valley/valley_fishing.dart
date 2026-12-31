@@ -86,12 +86,13 @@ class _RecordReader {
 
 class FishingSnapshot extends _SavedRecord {
   const FishingSnapshot._(_SaveStamp stamp,
-      this.eventSavedAt, this.at, this.result, this.eventKey, [this.species]) : super(stamp);
+      this.eventSavedAt, this.at, this.result, this.eventKey, [this.species, this.caught = false]) : super(stamp);
   final int? eventSavedAt;
   final int? at;
   final String? result;
   final String? eventKey;
   final String? species;
+  final bool caught;
   String get gameTime {
     final t = at!;
     final d = t < 360 ? 1 : (t - 360) ~/ 1440 + 1;
@@ -135,7 +136,7 @@ class FishingSnapshot extends _SavedRecord {
       'interrupted' => '这一竿中断了。',
       _ => bad(),
     };
-    return FishingSnapshot._(stamp, first, at, result, _hash([stamp.identity, seq]), species);
+    return FishingSnapshot._(stamp, first, at, result, _hash([stamp.identity, seq]), species, outcome == 'caught');
   }
 }
 

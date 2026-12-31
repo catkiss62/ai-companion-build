@@ -4,6 +4,7 @@ import 'dart:convert';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
 import '../desire/daily_wake_store.dart';
+import '../desire/game_share_pace.dart';
 import '../diagnostics/island_usage.dart';
 import '../platform/android_bridge.dart';
 import '../models/chat_message.dart';
@@ -266,14 +267,7 @@ class IslandStories {
     final fish = profile['id'] as String, local = await island.store.db;
     final count = await _sharedToday(fish, now);
     final full = count >= _maximum;
-    final recent = await db.recentMessagesForPrompt(limit: 8);
-    if (recent.reversed
-            .takeWhile((m) => !m.isUser)
-            .where((m) => m.isProactive)
-            .length >=
-        2) {
-      return null;
-    }
+    if (await GameSharePace.blocked(await db.database, now) != null) return null;
     // The proactive worker can restart before the island worker has noticed
     // a restore. Never offer a pre-restore story in that gap.
     final lineage = await db.getSetting('runtime_state_epoch_v1') ?? '';
@@ -709,6 +703,7 @@ class IslandStories {
             ? (fish:story.fish, at:story.row['at'] as int, fact:story.fact) : null,
         deliveryAt: at,
         islandShareGuard: (txn) async {
+          if (await GameSharePace.blocked(txn, island.clock()) != null) return false;
           if (!await active()) return false;
           final live = await local.query(
             'island_stories',
