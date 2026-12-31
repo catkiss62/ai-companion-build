@@ -510,6 +510,20 @@ void main(){
       }
       expect(await search('普通船票是哪个编号？'),contains('T713'));
       expect(connections,greaterThan(0));
+      // Exercise enabled live recall separately, with a warm, synthetic index.
+      for (final (i,raw) in [
+        '别查昨天的聊天原话，只聊船票',
+        '别翻昨天的原话，只聊船票',
+      ].indexed) {
+        final before=connections, ranked=api.rankings, seen=api.seen.length;
+        final output=await search(raw);
+        final connected=connections>before;
+        final embedded=api.seen.length>seen;
+        final reranked=api.rankings>ranked;
+        final found=output.contains('T713');
+        // ignore: avoid_print
+        print('R29720 live=$i connected=$connected embedded=$embedded reranked=$reranked found=$found');
+      }
     });
 
     test('R29.7.13 日期补取与最终正文输入遵循同一本轮限制', () async {
@@ -531,6 +545,10 @@ void main(){
         expect(text,isNot(contains(marker)));
         expect(text,contains('只聊小夜灯'));
       }
+      const title='【2025-12-31 普通聊天摘录】';
+      final positive=await build('查昨天的聊天原话，只聊小夜灯');
+      expect(positive,contains(title));
+      expect(positive,contains(marker));
       // R29.7.20. Compare both prompt entry points with the day-only
       // positive control. Report presence only, never any conversation.
       for (final (i,raw) in [
@@ -541,6 +559,10 @@ void main(){
         final auto=await build(raw,automatic:true);
         expect(byDate,contains('只聊小夜灯'));
         expect(auto,contains('只聊小夜灯'));
+        final dayTitle=byDate.contains(title);
+        final autoTitle=auto.contains(title);
+        // ignore: avoid_print
+        print('R29720 titles=$i day=$dayTitle auto=$autoTitle');
         // ignore: avoid_print
         print('R29720 read=$i day=${byDate.contains(marker)} auto=${auto.contains(marker)}');
       }

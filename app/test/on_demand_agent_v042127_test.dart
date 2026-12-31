@@ -140,6 +140,7 @@ void main(){
             !third && action=='fail_after_read');
         final author = failSecond ? 'first' : failThird ? (second ? 'second' : 'first') : preferred;
         final attempts = <String>[];
+        final failedWriters = <Map>[];
         Future<http.Response> send(http.Request request) async {
           if (request.url.path == '/health') return http.Response('{"status":"ok"}',200);
           final lane = switch(request.url.host){
@@ -164,7 +165,7 @@ void main(){
           if(lane!='third' && (body.containsKey('max_tokens') || body.containsKey('max_completion_tokens')))return _reply({'content':'{}'});
           attempts.add(lane);
           if (finals==1 && ((failThird && lane=='third') || (failSecond && lane=='second'))) {
-            expect(jsonEncode(body['messages']),contains('system_self.read'));
+            failedWriters.add(body);
             return http.Response('fixture unavailable',503);
           }
           writerRequests.add(body);
@@ -231,6 +232,9 @@ void main(){
             expect(plans,1);
             expect(attempts,reuse ? isEmpty : equals([preferred]));
             final saved=(await db.messageById('a'))!;
+            if (preferred=='third') expect(saved.model,'third-custom');
+            if (preferred=='second') expect(saved.model,'second-custom');
+            if (route=='first') expect(saved.model,'first-configured');
             expect(saved.content,contains(reuse ? '窗外的雨' : '窗外的风'));
             expect(saved.content,isNot(contains(reuse ? '窗外的风' : '窗外的雨')));
             expect(await db.recentAgentToolOutcomeRecords(limit:10),isEmpty);
@@ -253,6 +257,11 @@ void main(){
             if (author=='third') expect(saved.model,'third-custom');
             if (author=='second') expect(saved.model,'second-custom');
             if (author=='first' && route!='plan') expect(saved.model,'first-configured');
+            // A thrown expectation inside a transport may itself trigger fallback.
+            expect(failedWriters,hasLength((failThird ? 1 : 0) + (failSecond ? 2 : 0)));
+            for (final failed in failedWriters) {
+              expect(jsonEncode(failed['messages']),contains('system_self.read'));
+            }
             expect(finals,action=='direct'||action=='no_tools'?1:2);
             final first = writerRequests.first['messages'] as List;
             if (action == 'direct') {
