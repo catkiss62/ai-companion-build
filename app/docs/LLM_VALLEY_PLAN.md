@@ -1,6 +1,6 @@
 # 拉拉米山谷 · 手机单机与小鲸鱼联动方案
 
-2026-12-31 · **R29.8.2 主动分享已接入主 App 源码。** 已交付的主 App +637 与山谷 +6 只包含 R29.8 查询和 R29.8.1 游玩。下次主包更新后可在本机另选主动分享，山谷 +6 协议不变。正式长期游玩等分享与视觉认知完成后再定，构建与真机证据以[总账](ledger/AI_Companion_总账_v4.md)为准。
+2026-12-31 · **R29.9 可行性评估完成。** 山谷 +6 内部已有按需看图，主 App 尚无跨应用看图能力。保存点俯视图仅在模拟档验证。已交付的主 App +637 与山谷 +6 包含 R29.8 查询和 R29.8.1 游玩。R29.8.2 主动分享已接入主 App 源码，未打包。正式长期游玩等分享与视觉认知完成后再定，构建与真机证据以[总账](ledger/AI_Companion_总账_v4.md)为准。
 
 2026-12-29 · **主 App 0.42.388+632 [已构建](https://github.com/catkiss62/ai-companion-build/actions/runs/52527643786)，山谷沿用 +5，待真机复测。** 已安装的 R29.5 能手动核对，单问答对，复合提问曾误选游戏厅。本文记录方向和验收条件，过程与验证依据见[项目总账](ledger/AI_Companion_总账_v4.md)。上游 [DightEndless/LLMValley](https://github.com/DightEndless/LLMValley) · [固定 v0.2.0](https://github.com/DightEndless/LLMValley/releases/tag/v0.2.0) · [最新发布](https://github.com/DightEndless/LLMValley/releases/latest)。
 
@@ -16,8 +16,8 @@
 - **R29.3 第一批独立山谷已获用户真机验收。** 用户明确确认单指滑动和双指操作修复，其他已试改动正常。验收后另报试衣间「看效果」空白，由 R29.3.1 处理。保留现有 3D 人物。首批未改动主 App。
 - **R29.3.1 已实现，等第二批真机验证。** 新档可选小鲸鱼，试衣间可放大预览和查看本机衣柜图鉴。混合模式自选，优先体验仍为 AI 模式。详见下方验收项。
 - **R29.4–R29.5 已交付。** 山谷 0.2.0-r29.5 +5 与小鲸鱼 0.42.387+631 配套。主包 #867、#2294 通过。山谷 #21 在 Android 15 模拟器上以临时签名验证冷读、撤销与拒绝冒名。用户真机已绑定并核对已保存的一竿，范围限当前授权档的一位居民。聊天复测结果相符，首次复合提问漏查的原因见下文。
-- **接班顺序。** 先读[总账](ledger/AI_Companion_总账_v4.md)「R29.8.2 山谷主动分享与三款游戏的发言节奏」，再看下文 R29.8.2 及 R29.9。下一项评估山谷视觉认知。
-- **保持分工。** 山谷独立运行，玩家在游戏内交流和约定。主 App 按需查询，不下达游戏操作，不把重复日常自动推送或写成长记忆。每轮独立复查、记录、推送和回复，安装包可合并交付。
+- **接班顺序。** 先读[总账](ledger/AI_Companion_总账_v4.md)「R29.9 山谷视觉认知可行性评估」，再看下文 R29.8 至 R29.9 和[验证导航](maintenance/VERIFICATION.md)。下一轮单独做综合复查。
+- **保持分工。** 山谷独立运行。普通问答只读。自主游玩另行授权后主 App 可申请推进游戏日，具体行动交给游戏。主动分享另行确认，重复日常不逐条推送或写成长记忆。
 
 ## 已知证据和路线调整
 
@@ -43,10 +43,10 @@
 | R29.5 小鲸鱼读取 | 对接 Android 读取、手动核对及普通聊天按需查询。验证关闭、失效、旧版本和换档行为。同批主包另验本地向量复用与鱼缸岛手机菜单，详见[总账](ledger/AI_Companion_总账_v4.md)「R29.5 主工程并行待办」 | **第二批，山谷更新包和小鲸鱼更新包各一份**。先核对原始结果，再验证聊天 |
 | R29.6 游戏查询 | 放宽私聊 Agent 可选的只读工具，纠正误选，分别回答复合问题 | 主 App +632 已构建，待真机复测 |
 | R29.7 角色与记忆 | 明确游戏角色、来源标签、按需召回和梦境整理 | 主 App +632 已与 R29.6、双月休息日合包，山谷沿用 +5 |
-| R29.8 游戏事实 | 已接入按需核对日程、约定、游戏内聊天、日记节选与日常结果 | 先回归，不单出包 |
-| R29.8.1 自主游玩 | 授权后由主 App 选择活动，山谷按游戏日推进、结算、暂停 | 与 R29.8 合并做双端技术测试，保持默认关闭 |
+| R29.8 游戏事实 | 核对日程、约定、游戏内聊天、日记节选与日常结果 | 已随 +637 和山谷 +6 交付，待真机 |
+| R29.8.1 自主游玩 | 授权后由主 App 选择活动，山谷按游戏日推进、结算、暂停 | 已随 +637 和山谷 +6 交付，默认关闭，待真机 |
 | R29.8.2 主动分享 | 让她自行选择是否分享，协调游戏厅、鱼缸岛与山谷的消息 | 主工程源码已接入，实机节奏待验 |
-| R29.9 视图 | 评估游戏内 2D、3D 与试衣镜能否按需提供给主 App | 先验证可用性、时效、隐私和成本，不预定出包 |
+| R29.9 视图 | 核实 2D、3D 和试衣镜，试验保存点简图 | 评估完成，主 App 取图未实现 |
 
 前两批已交付三份 APK。每轮先复查上一轮回归，构建前合并复查本批。若发现坏档、意外计费、后台失控、关键按钮不可用，先修复和重验。查询故障时可单独关停联动，日常聊天与单机游戏继续可用。
 
@@ -176,7 +176,29 @@ R29.6 已实现选择和纠错。R29.7 已接入游戏来源，R29.8 为另行�
 - 最近一竿按事件序号和首次保存时间核实。日常结果最多五条，依据个人标记、存档推进和游戏时刻去重。旧档轮换、同一分钟缺少独立编号的记录可能被略过。24 小时时效针对钓鱼首次保存和生活记录所在的保存点，无法证明每条日常行动的现实发生时间。历史仍可按需查。
 - [三款游戏的联系节奏](maintenance/AUTONOMY.md)合并游戏厅普通和即时进展、鱼缸岛主动经历、山谷新记录。现阶段沿用主动频率档最短间隔和游戏厅两小时三次的上限。无每日保底、无固定轮换。明确要求的报告、共玩反馈、普通提问不占主动游戏分享次数。
 
-**R29.9 · 区分游戏内部视角和跨应用读取。** 山谷内部已有 `see` 的 2D / 3D 视角和 `wardrobe(action=mirror)`，可从游戏仓 `game/src/agent/tool-schemas.ts`、`game/src/agent/tools.ts` 核对。开启游戏内识图不会给主 App 开放图片。先评估只在用户明确问时复用可用画面并注明拍摄时间、实际视角和人物。3D 缺图时若回退至 2D，要明说是俯视图。只有穿搭文字时不声称看过人像。不为取图隐式启动游戏或持续传图。保留原 3D 人物美术。
+### R29.9 山谷视觉认知
+
+**游戏内能看图，主 App 现阶段只读文字。** 山谷内开启「允许 AI 识图」后，游戏模型可以自行决定是否用 `see` 看环境、用 `wardrobe(action=mirror)` 看自己。取图成功、图片随下一次请求发出、模型实际理解画面是三个阶段。游戏内看过的图不会随聊天、生活记录或主动分享自动传回主 App。
+
+| 来源 | 实际内容 | 能据此说什么 |
+| --- | --- | --- |
+| 普通 2D | 按世界状态生成标注俯视图。可含同图人物姓名及最多六张缓存定妆照。规划移动后也能预览目的地 | 可描述图中布局。目的地预览不代表本人已到。农田可能含预留动作，完成与执行者以本人结算为准 |
+| 普通 3D | 前端生成风景缓存。室外按地图和季节复用，通常隐藏人物和天气。部分室内只按地图复用 | 可以谈场景美术。缺少拍摄时刻、存档和居民依据，不能称为实时画面或本人自拍。未命中时实际返回 2D，应明确称为俯视图 |
+| 试衣镜 | 命中居民编号时取已有正反面角色照，否则生成 460 × 240 穿搭示意卡。关闭视觉时只有文字 | 相同编号换装后，当前穿搭说明可能配旧照。示意卡、未保存的试穿、分类图鉴和已保存的本人近照应当分清 |
+| 矿区探索和梦境 | 专用探索图或按房间生成的示意场景，带个人探索范围 | 不能套用普通地图的风景缓存，也不能从通用地图推断未探索部分 |
+
+游戏回合用 `game/src/agent/loop.ts` 组装图片。工具结果标有 `attachedImage` 仍可能遇到回合结束、模型不支持或后续请求失败。`game/src/server/web.ts` 对明确不支持图片的响应可再申请一次纯文字请求，后续同一配置可能去图。出图本身不消耗游戏分钟，带图请求的费用取决于模型和重试。后台不能保证前端正在拍新图。保留现有 3D 人物美术。
+
+**为什么不能直接取缓存。** 山谷提供器只开放已授权的 v1、v2 固定查询，拒绝任意文件。主 App 的 `ValleyFishingChannel` 只接收空值、整数和文本。[游戏记录查询](../lib/core/agent/game_record_query.dart)会说明目前看不到画面。游戏内的快照接口未指定居民时还可能返回首名居民的视角，不能代替当前绑定或为取图拉起游戏。查询、分享、识图及游玩授权各有范围。
+
+#### 可选接入顺序，尚未实施
+
+1. **先做保存点俯视图。** 可在游戏已运行并成功保存时，按另行授权生成单张有大小上限的本机图片。主 App 仅在用户明确要求看图时读取。只保留最近已核实版本，不为查询启动游戏、监听屏幕或持续传图。先限制到能核实的地点和状态。模拟档已能在没有活动世界对象的情况下，按保存点绘制农场静态布局和匿名本人标记，排除其他人、旧照与农活状态。实现时要明确显示这是简图，未绘制的内容不能说成不存在。行走中不能直接用计划终点，动态农田需对照游戏已有的 `projectResources`。
+2. **人物与场景分开。** 角色照需要绑定存档、分支、居民、外观版本和生成时间，换装、回溯、切档及迟到的旧图不能复用。缺照时，只有另获穿搭文字依据才能描述。3D 先按风景参考图考虑。只有拍摄源、地点和时刻可靠时才描述当时的状态。不能以文件修改时间、查询时间或当前存档时间替代旧图拍摄时间。
+3. **单次询问，明确去向。** 主 App 后续可以复用 [RoutedVisionClient](../lib/core/ai/routed_vision_client.dart) 的内存图片入口。若沿用现有独立识图入口，可用且启用的千问优先，失败可转第一通道，否则走第一通道。正文模型的优先顺序不能推断识图去向。先说明可能收到图片的服务及回退范围，授权后才传图。只问能力、明确拒读、查询战绩、游戏主动分享和普通闲聊都不自动传图。按当前话题和实际图片说明视角、游戏时间及来源，把识图结果当作游戏资料，由她自行表达。短答的记忆也须保留山谷来源。
+4. **发送前后重验。** 独立只读接口核对调用方、授权代次、档与分支、居民、保存版本、游戏时刻、生成时间、实际视角和内容摘要。读取前后、调用识图前与回答交付前都核对。限字节和解码像素，清除元数据。发生变化就丢弃旧结果，不把图片、路径、令牌或原始识图内容写入诊断和备份。已发出的请求可能计费，不承诺一次提问只产生一次网络请求。未授权或没有可用画面时，保留原来可独立核实的文字答复。
+
+[复查入口与模拟档步骤](maintenance/VERIFICATION.md) · [版本、失败路线与实测结果](ledger/AI_Companion_总账_v4.md)
 
 ### 日常活动的查询和分享
 
@@ -216,6 +238,8 @@ MCP 可以包装同一份只读能力。眼下的主要缺口是稳定拿到结�
 
 ## 定点核对入口
 
+- 山谷画面　从 `src/agent/tools.ts` 的 `toolSee` 和 `toolWardrobe` 开始。普通地图查 `src/render/scene-snapshot.ts`，个人探索查 `src/render/expedition-vision.ts`。风景采集查 `client/renderer.ts` 的 `captureScene3dPng`，定妆照查 `client/modules/character/wardrobe-thumbs.ts` 和 `src/character/wardrobe-catalog.ts`。以上路径相对于游戏工程 `game/`。
+- 跨应用边界　游戏侧 `game/android/preview/FishingProvider.java`，主 App [原生读取](../android/app/src/main/kotlin/com/aicompanion/localfirst/ValleyFishingChannel.kt)和[绑定检查](../lib/core/valley/valley_fishing.dart)。如另行实现，参考[岛照内存缩图](../lib/core/fishbowl/island_photo_vision.dart)的处理方法，保持山谷来源、费用与岛照资料分开。
 - 上游安卓与打包　[构建脚本](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/android/build.ps1#L27-L46) · [宿主启动](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/android/preview/Main.java#L104-L130) · [切换应用](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/android/preview/Main.java#L289-L324) · [后台生活](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/android/preview/Life.java#L62-L80) · [项目许可](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/LICENSE#L1-L23)。新增 Java 类须检查脚本显式编译清单。
 - 游戏状态　[存档写入](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/src/core/save.ts#L513-L531) · [存档配置](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/src/server/town-session.ts#L62-L75) · [游玩限次](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/src/server/web.ts#L1035-L1053) · [钓鱼结算](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/src/core/world.ts#L1213-L1283) · [默认推送](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/src/server/channels/bridge.ts#L439-L505) · [居民 MCP](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/src/server/resident-mcp.ts#L182-L225)。
 - 体验与长期边界　[触摸](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/client/engine/camera.ts#L217-L269) · [跟随](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/client/main.ts#L481-L512) · [移动布局](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/client/styles.css#L3483-L3493) · [音频](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/client/modules/audio/soundscape.ts#L290-L311) · [季节](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/src/core/time.ts#L9-L26) · [跨日](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/src/server/web.ts#L922-L937) · [日数边界](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/src/core/world.ts#L2300-L2306) · [共用人形](https://github.com/DightEndless/LLMValley/blob/f9af9f5f74260da88a5fb7ce26553a8269ac74d5/client/modules/character/voxel-human.ts#L535-L629)。

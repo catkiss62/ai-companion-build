@@ -2,6 +2,18 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## R29.9 山谷视觉认知评估与后续综合复查
+
+**游戏侧离线验证。** 在游戏仓根目录、依赖已就绪的隔离环境运行 `bash checks/verify-session.sh`。其中 `game` 的 `npm run verify:foundation5` 用本机模拟模型验证画面、识图开关、协议和计划目的地。单跑 `node checks/vision-evidence.mjs` 使用临时合成档，检查 2D、3D 缺图、试衣卡、缓存取用及匿名农场简图。标记 PNG 只测缓存选择，不代表真实角色照或风景质量。OBSERVE 输出记录能否复现旧照、姓名和人物栏，不要求将这些现象永久保留。不要用个人档或真实密钥跑测试。
+
+**主 App 当前边界。** [山谷方案](../LLM_VALLEY_PLAN.md)区分已实现与待讨论。主 App 尚未获得图片，核对「能看山谷吗」「看山谷 3D，顺便查刚才钓的鱼」「别查山谷」「那她当时穿什么」。不能给画面编细节，也不能因缺图而漏查获准的独立战绩。关闭游戏识图仍能做已授权的文字查询。下一轮把下列入口同 R29.8 至 R29.8.2 和 R29.7 的已有用例合并复查。
+
+~~~sh
+flutter test test/game_record_query_test.dart test/r2972_game_route_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/valley_fishing_test.dart test/r298*_test.dart
+~~~
+
+**未来接图时再验。** 模拟换档、同名换人、同 ID 换装、旧图回调、撤销、损坏和超大图片。核实查询时游戏已退出仍不启动引擎，读图不会改变计划、游戏额度或游玩权限。分开记录有图、模型请求、识别返回与最终采用。检查网络失败、切换识图配置和未获准的跨服务回退。真机另验字体、画面清晰度、前后台缓存时效、耗时和真实费用。
+
 ## R29.8.2 主动游戏分享
 
 ~~~sh
