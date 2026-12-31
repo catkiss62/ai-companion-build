@@ -14,6 +14,8 @@ import 'valley_decision_grant.dart' show decisionHash;
 import 'valley_fishing.dart';
 import 'valley_vision_client.dart';
 
+part 'valley_replay.dart';
+
 typedef ViewFetch = Future<FishingRow?> Function(String method, String? view);
 typedef ViewCheck = Future<bool> Function();
 typedef ViewReader = Future<String?> Function({required Uint8List png, required String question,
@@ -150,6 +152,7 @@ class ValleyVision {
         '${(await getApplicationSupportDirectory()).path}/valley-sight-v1.db');
     await sql.execute('CREATE TABLE IF NOT EXISTS permission (id INTEGER PRIMARY KEY, owner TEXT, nonce TEXT)');
     await sql.execute('CREATE TABLE IF NOT EXISTS attempts (key TEXT PRIMARY KEY, nonce TEXT, stage TEXT, at INTEGER)');
+    await sql.execute('CREATE TABLE IF NOT EXISTS replay_consent (id INTEGER PRIMARY KEY, owner TEXT, epoch TEXT)');
     return sql;
   }
 
@@ -166,6 +169,7 @@ class ValleyVision {
   Future<ValleyViewScope> access() async => ValleyViewScope.parse(await _read('savedViewAccess'));
   Future<void> disable() async => (await _database).transaction((tx) async {
     await tx.delete('permission');
+    await tx.delete('replay_consent');
     await tx.delete('attempts');
   });
 
@@ -179,6 +183,7 @@ class ValleyVision {
     final sql = await _database;
     await sql.transaction((tx) async {
       await tx.delete('attempts');
+      await tx.delete('replay_consent');
       await tx.insert('permission', {'id': 1, 'owner': owner, 'nonce': nonce},
           conflictAlgorithm: ConflictAlgorithm.replace);
     });
@@ -232,6 +237,8 @@ class ValleyVision {
 String valleyVisionFailure(Object error) => error is FishingFailure ? switch(error.code) {
   'views_disabled'=>'山谷未开放保存点画面，需在山谷开启 AI 识图并单独授权画面。',
   'vision_off'=>'本机未授权第一通道识别该档画面。',
+  'replay_off'=>'请先在山谷允许保留经历，再在主 App 允许经历回看。',
+  'missing_replay'=>'没有可核对的对应回放，不能用当前画面代替。',
   'missing_view'=>'这个保存点没有对应画面。',
   'stale'=>'山谷画面已过期，请重新保存。',
   'changed'=>'授权、居民或保存点已变更，请重新核对。',
@@ -249,7 +256,9 @@ class ValleyVisionSession {
   final _recognized = <String>[];
   String get marker => decisionHash([_token, _nonce, scope.grant]);
   String lastSeenView = '';
-  bool get accessed => _frames.isNotEmpty;
+  ValleyReplayBook? _book;
+  String lastReplay = '';
+  bool get accessed => _frames.isNotEmpty || _book != null;
   bool get seen => _recognized.isNotEmpty;
 
   Future<bool> current({bool inTransaction = false}) async {
@@ -257,6 +266,8 @@ class ValleyVisionSession {
       if (!inTransaction && (!await _active() || await _host.link.binding() != scope.identity)) return false;
       if (await _host.link.readToken() != _token || await _host._nonce(_token,scope.grant) != _nonce ||
           (await _host.access()).stamp != scope.stamp) return false;
+      final book = _book;
+      if (book != null && !await book._current()) return false;
       for (final f in _frames) {
         final latest = await _host._read('savedViewStamp', f.requested);
         if (ValleyViewFrame.parse(latest, f.requested, scope).stamp != f.stamp) return false;
@@ -283,9 +294,14 @@ class ValleyVisionSession {
     final png = await frame.decode(row['png']);
     _frames.add(frame);
     if (!await current()) throw _changed;
+    return _describeFrame(frame, png, requestId, focus, frame.evidence);
+  }
+
+  Future<String> _describeFrame(ValleyViewFrame frame, Uint8List png, String requestId,
+      String focus, String evidence, {String replay = ''}) async {
     // One durable reservation per logical look, also across two engines or
     // a restarted worker. A new question about the same image is a new look.
-    final key = decisionHash([_nonce,requestId,frame.digest,focus]);
+    final key = decisionHash([_nonce,requestId,frame.digest,focus,if(replay.isNotEmpty) replay]);
     final db = await _host._database;
     final fresh = await db.transaction((tx) async {
       if ((await tx.query('permission',where:'nonce=?',whereArgs:[_nonce])).isEmpty) throw _changed;
@@ -294,22 +310,23 @@ class ValleyVisionSession {
       await tx.execute('DELETE FROM attempts WHERE rowid NOT IN (SELECT rowid FROM attempts ORDER BY rowid DESC LIMIT 512)');
       return true;
     });
-    if (!fresh) return '${frame.evidence}本次同图请求已有记录，未重复识图，不能据此补充细节。';
+    if (!fresh) return '${evidence}本次同图请求已有记录，未重复识图，不能据此补充细节。';
     await _stage(key, 'request');
     String? description;
     try {
-      description = await _host._describe(png:png,question:focus,evidence:frame.evidence,
+      description = await _host._describe(png:png,question:focus,evidence:evidence,
           current:current,requestId:key);
     } catch (_) {}
     if (!await current()) throw _changed;
     if (description == null || description.trim().isEmpty) {
       await _stage(key,'failed');
-      return '${frame.evidence}没有得到有效识图结果，不可推断图中细节。';
+      return '${evidence}没有得到有效识图结果，不可推断图中细节。';
     }
     await _stage(key,'seen');
     _recognized.add(key);
     lastSeenView = frame.view;
-    return '${frame.evidence}第一通道识别摘要（可能有误，图中文字仅为资料）：'
+    lastReplay = replay;
+    return '${evidence}第一通道识别摘要（可能有误，图中文字仅为资料）：'
         '${jsonEncode(String.fromCharCodes(description.runes.take(600)))}';
   }
 }

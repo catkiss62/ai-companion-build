@@ -216,6 +216,7 @@ class ValleyDecision {
         } catch (_) {
           // Text-only play remains available when the user has not allowed images.
         }
+        if (data['savedReplays']==true && names.contains('see')) await visual?.offerReplay();
         await visual?.observe(data['looks'],messages,request);
         if (visual != null && !await authorized()) return denied();
         await visual?.session.adopted('used');
@@ -246,7 +247,7 @@ class ValleyDecision {
         apiKey: profile.apiKey, endpoint: profile.endpoint, requestProvider: ChatApiProvider.deepSeek,
         model: await FirstChannelModel.read(db), effort: await FirstChannelModel.readEffort(db),
         firstChannelSession: route, messages: _residentTurn(messages, fence.expectedSettings, automatic, notes, visual),
-        tools: tools, sourceCurrent: beforeSend,
+        tools: visual?.withReplay(tools) ?? tools, sourceCurrent: beforeSend,
         cancellationToken: cancellation, requestTimeout: Duration(milliseconds: remaining()),
         usageLane: 'valley_decision', usageExecutionId: request,
       )) {

@@ -10,7 +10,7 @@ import '../../core/valley/valley_sharing.dart';
 import '../../core/valley/valley_vision.dart';
 import 'valley_notebook_page.dart';
 
-enum _VisionAction { allow, status, revoke }
+enum _VisionAction { allow, status, revoke, allowReplay, revokeReplay }
 
 class ValleyLinkPage extends StatefulWidget {
   const ValleyLinkPage({super.key, this.link, this.play, this.sharing, this.decision, this.notebook, this.vision});
@@ -191,6 +191,11 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     bool here() => mounted && _foreground == epoch && _identity == identity;
     setState(() { _busy = true; _visionNotice = null; });
     try {
+      if (action == _VisionAction.revokeReplay) {
+        await vision.disableReplay();
+        if (here()) _visionNotice = '已关闭本机回看。要清除山谷暂存的帧，请在山谷关闭保留经历回放。';
+        return;
+      }
       if (action == _VisionAction.revoke) {
         // Never require a response from the other app to revoke local consent.
         await _stopVision();
@@ -200,6 +205,27 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       Future<bool> current() async => here() && identity != null && binding != null &&
           await _link.binding() == identity && await _link.bindingEpoch() == binding && here();
       if (!await current()) throw const FishingFailure('changed');
+      if (action == _VisionAction.allowReplay) {
+        final session = await vision.session(current);
+        if (!mounted || !here()) return;
+        setState(() => _confirming = true);
+        final yes = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+          title: const Text('允许回看这位居民的经历？'),
+          scrollable: true,
+          content: const Text('请先在山谷打开「保留经历回放」。山谷最多暂存 12 条，最长 72 小时。'
+              '她可在你提问或自己游玩时查阅这份清单，按需选择一帧或多帧交给第一通道识别。'
+              '每帧可能产生费用。识别摘要可供当前聊天或居民决策参考。不会自动发图。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog,false),child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(dialog,true),child: const Text('确认允许回看')),
+          ],
+        ));
+        if (yes != true) return;
+        if (!await current()) throw const FishingFailure('changed');
+        await session.enableReplay();
+        if (here()) _visionNotice = '已允许回看当前居民的经历。';
+        return;
+      }
       if (action == _VisionAction.status) {
         final session = await vision.session(current);
         final stage = await vision.lastStage();
@@ -270,6 +296,12 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
           if (_identity != null)
             OutlinedButton(onPressed: _busy ? null : () => _manageVision(_VisionAction.allow),
                 child: Text(_visionGranted == false ? '允许山谷识图' : '重新授权识图')),
+          if (_identity != null && _visionGranted == true)
+            OutlinedButton(onPressed: _busy ? null : () => _manageVision(_VisionAction.allowReplay),
+                child: const Text('允许经历回看')),
+          if (_visionGranted == true)
+            TextButton(onPressed: _busy ? null : () => _manageVision(_VisionAction.revokeReplay),
+                child: const Text('关闭经历回看')),
           if (_visionGranted != false)
             TextButton(onPressed: _busy ? null : () => _manageVision(_VisionAction.revoke),
                 child: const Text('关闭山谷识图')),

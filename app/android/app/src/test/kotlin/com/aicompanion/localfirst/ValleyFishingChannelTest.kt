@@ -280,4 +280,54 @@ class ValleyFishingChannelTest {
             denied("unsupported_version") { readVisual("v4/view/scene", full + error) }
         }
     }
+
+    @Test fun replaySelectionIsAlwaysAnEventAndAFrameNumber() {
+        val event = "a1234567-1234-1234-1234-123456789abc"
+        assertEquals("v5/list", ValleyViewContract.endpoint("replayList", null))
+        assertNull(ValleyViewContract.endpoint("replayList", event))
+        for (i in 0..2) {
+            assertEquals("v5/view/$event/$i", ValleyViewContract.endpoint("replayView", "$event/$i"))
+            assertEquals("v5/stamp/$event/$i", ValleyViewContract.endpoint("replayStamp", "$event/$i"))
+        }
+        for (bad in listOf(null, "/$event/0", "$event/3", "$event/01", "scene", "$event/../0",
+            "$event%2F0", "$event/0?token=a", "$event/0#next", "file:///replay.png", mapOf("event" to event))) {
+            assertNull(ValleyViewContract.endpoint("replayView", bad))
+            assertNull(ValleyViewContract.endpoint("replayStamp", bad))
+        }
+    }
+
+    @Test fun replayListAndSelectedImageAreSeparateFromCurrentViews() {
+        val access = caught.filterKeys { it in columns.take(10) } + mapOf(
+            "version" to 5L, "grant" to "ddcb916f-1234-1234-1234-123456789abc",
+            "replayGrant" to "adcb916f-1234-1234-1234-123456789abc", "time" to 1850L,
+        )
+        val event = "b1234567-1234-1234-1234-123456789abc"
+        val list = access + ("entries" to "[]")
+        assertEquals(list, readVisual("v5/list", list))
+        denied("unsupported_version") { readVisual("v5/list", list - "replayGrant") }
+        denied("unsupported_version") { readVisual("v5/list", list + ("version" to 4L)) }
+        denied("unsupported_version") { readVisual("v5/list", list + ("entries" to "x".repeat(32769))) }
+        denied("unsupported_version") { readVisual("v4/access", list) }
+        val png = java.util.Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgZGIGAAAOAAfXb+R4AAAAAElFTkSuQmCC",
+        )
+        val digest = "f8b784c85c7c8173fdcfc74daee9fc36f7f209d8b145abd05e2918619420edae"
+        val stamp = access + mapOf(
+            "entry" to """{"event":"$event"}""", "index" to 0L, "digest" to digest,
+            "width" to 1L, "height" to 1L,
+        )
+        val path = "v5/view/$event/0"
+        val full = stamp + ("png" to png)
+        assertEquals(stamp, readVisual("v5/stamp/$event/0", stamp))
+        assertEquals(full, readVisual(path, full))
+        for (wrong in listOf("v5/stamp/$event/0", "v5/view/$event/1", "v5/list", "v4/view/map")) {
+            denied("unsupported_version") { readVisual(wrong, full) }
+        }
+        for (change in listOf(
+            "grant" to null, "replayGrant" to "", "digest" to "1".repeat(64), "entry" to "[]",
+            "png" to png.reversedArray(), "width" to 2L, "index" to 1L, "status" to "stale",
+        )) denied("unsupported_version") { readVisual(path, full + change) }
+        val unavailable = mapOf("version" to 5L, "status" to "empty")
+        assertEquals(unavailable, readVisual(path, full.mapValues { unavailable[it.key] }))
+    }
 }

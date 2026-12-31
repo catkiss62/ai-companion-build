@@ -2217,29 +2217,40 @@ $finalGenerationReminder
           try {
             final session = await ValleyVision(db, link:link).session(currentRead);
             if (!viewQuery.permits(session)) throw const FishingFailure('changed');
-            final selected = await viewQuery.choose((messages,tools) async {
-              if (agentProgress.stalled || agentPlanningRounds >= planningRoundLimit()) return [];
+            Future<List<DeepSeekToolCall>> chooseView(List<Map<String,Object?>> messages,
+                List<Map<String,Object?>> tools) async {
+              if (session.accessed) visualRead = session;
+              if (agentProgress.stalled || agentPlanningRounds >= planningRoundLimit() ||
+                  !await session.current()) return [];
               agentPlanningRounds++;
               final choice = await generateInternal(messages,tools:tools);
               effectiveCancellation.throwIfCancelled();
               return choice.toolCalls;
-            });
-            for (final angle in selected) {
-              if (agentToolCalls >= toolCallLimit() || agentProgress.stalled) break;
+            }
+            bool reserveLook() {
+              if (agentToolCalls >= toolCallLimit() || agentProgress.stalled) return false;
               agentToolCalls++;
-              try {
-                observations.add(await session.look(angle, requestId: user.id, focus:viewQuery.focus));
-              } on FishingFailure catch (error) {
-                observations.add('${valleyViews[angle]}：${valleyVisionFailure(error)}');
+              return true;
+            }
+            if (viewQuery.views.contains('replay')) {
+              observations.addAll(await viewQuery.replay(session,chooseView,user.id,reserveLook));
+            } else {
+              final selected = await viewQuery.choose(chooseView);
+              for (final angle in selected) {
+                if (!reserveLook()) break;
+                try {
+                  observations.add(await session.look(angle, requestId: user.id, focus:viewQuery.focus));
+                } on FishingFailure catch (error) {
+                  observations.add('${valleyViews[angle]}：${valleyVisionFailure(error)}');
+                }
               }
             }
-            // Protect every result through fallback, repair and commit.
             if (session.accessed) {
               visualRead = session;
               await session.adopted('used');
             }
           } catch (error) {
-            observations.add(valleyVisionFailure(error));
+            observations..clear()..add(valleyVisionFailure(error));
           }
           effectiveCancellation.throwIfCancelled();
           if (!await currentRead() || !await valleyReadsCurrent()) throw const GenerationSourceChangedException();

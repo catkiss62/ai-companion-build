@@ -162,7 +162,8 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
                     Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(index)
                     Cursor.FIELD_TYPE_STRING -> cursor.getString(index)
                     Cursor.FIELD_TYPE_BLOB ->
-                        if (view?.startsWith("v4/view/") == true && cursor.getColumnName(index) == "png")
+                        if ((view?.startsWith("v4/view/") == true || view?.startsWith("v5/view/") == true) &&
+                            cursor.getColumnName(index) == "png")
                             cursor.getBlob(index) else throw ValleyReadFailure("unsupported_version")
                     else -> throw ValleyReadFailure("unsupported_version")
                 }
