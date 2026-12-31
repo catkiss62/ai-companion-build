@@ -86,9 +86,10 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       );
       if (!mounted || accepted!=true) return false;
       if (_identity!=null && _play!=null) {
-        await _play!.disable();
+        final last=await _play!.disable();
         _armed=false;
         _progress=null;
+        if (last.busy) throw const FishingFailure('stopping');
       }
       return mounted;
     } finally {
@@ -172,7 +173,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       if (action=='disable') {
         _playNotice=result.busy ? '已关闭新任务，正在核对停止结果。请稍后刷新。' : '本机已关闭自主游玩。';
       } else if (action=='pause' && result.busy) {
-        _playNotice='已请求暂停。保存结果请稍后刷新核对。';
+        _playNotice=result.status=='unknown' ? '暂停结果未确认，请打开山谷检查。' : '已请求暂停。保存结果请稍后刷新核对。';
       }
     } on FishingFailure catch (e) {
       if (mounted) { _playNotice=e.message; _progress=null; }

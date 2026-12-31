@@ -152,7 +152,12 @@ class ValleyPlay {
       _run('start',current:current,expectedEpoch:expectedEpoch);
   Future<ValleyPlayState> resume(String epoch,Future<bool> Function() current) =>
       _run('resume',expectedEpoch:epoch,current:current);
-  Future<ValleyPlayState> pause() => _run('pause');
+  Future<ValleyPlayState> pause() async {
+    // The status provider may itself be busy committing a save. Signal the
+    // held connection before looking up that save, even during a disk race.
+    await release?.call();
+    return _run('pause');
+  }
 
   // Disarm even when the remote is unavailable. Stop an already accepted
   // request by exact task ID. Do not treat a pause request as a receipt.
@@ -176,6 +181,12 @@ class ValleyPlay {
       if (state.busy) return ValleyPlayState.unknown;
       if (await _read()==marker) await _write(null);
       return ValleyPlayState.off;
+    } on FishingFailure catch (e) {
+      if (const {'unbound','changed','disabled','not_installed','unsupported_version'}.contains(e.code)) {
+        if (await _read()==marker) await _write(null);
+        return ValleyPlayState.off;
+      }
+      return ValleyPlayState.unknown;
     } catch (_) { return ValleyPlayState.unknown; }
   }
 

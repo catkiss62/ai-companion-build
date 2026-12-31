@@ -91,6 +91,21 @@ void main() {
     expect(c.permit,isNull);
   });
 
+  test('can disconnect after revocation and can stop during a provider update',() async {
+    final c=Console();
+    await c.enable();
+    await c.play.start();
+    c.d.override=() async=>{'version':1,'status':'updating'};
+    expect((await c.play.pause()).status,'unknown');
+    expect(c.releases,1);
+    expect(await c.play.enabled(),isTrue);
+    c.d.override=() async=>{'version':1,'status':'disabled'};
+    expect((await c.play.disable()).busy,isFalse);
+    expect(c.releases,2);
+    expect(c.permit,isNull);
+    expect((await c.play.status()).status,'off');
+  });
+
   testWidgets('screen confirmation toggles consent and never launches a game',(tester) async {
     final c=Console();
     await c.d.bind();
