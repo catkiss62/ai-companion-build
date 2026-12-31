@@ -52,3 +52,22 @@ class GenerationSuspendedByRuntimeGateException implements Exception {
   @override
   String toString() => 'generation_suspended_by_runtime_gate';
 }
+
+/// Unlike a temporary runtime suspension, do not silently retry the same
+/// question against a different save or binding.
+class GenerationSourceChangedException extends GenerationSuspendedByRuntimeGateException {
+  const GenerationSourceChangedException();
+  @override
+  String toString() => 'generation_source_changed';
+}
+
+/// Revalidate private prompt sources once per outbound model request, including
+/// retries. A failed check must stop the request, never select another provider.
+Future<void> requireCurrentSource(Future<bool> Function() check) async {
+  try {
+    if (await check()) return;
+  } catch (_) {
+    // No proof of access. Do not forward exception text from another app.
+  }
+  throw const GenerationSourceChangedException();
+}

@@ -39,9 +39,14 @@ class ValleyFishingTool {
         displayText: '本轮未请求山谷钓鱼记录', promptData: '没有读取山谷。');
     }
     try {
+      final epoch = await link.bindingEpoch();
+      if (epoch == null) throw const FishingFailure('unbound');
       final snapshot = await link.inspect(currentTurn: current);
+      if (epoch != await link.bindingEpoch()) throw const FishingFailure('changed');
       return AgentToolResult(
         toolId: id,
+        valleyCurrent: ({required bool inTransaction}) => link.matchesRead(
+            epoch: epoch, fishing: snapshot, inTransaction: inTransaction),
         status: snapshot.result == null ? AgentToolStatus.noResult : AgentToolStatus.succeeded,
         resultCount: snapshot.result == null ? 0 : 1,
         valleyFish: snapshot.species,
@@ -75,6 +80,7 @@ class ValleyFishingTool {
       final epoch = await link.bindingEpoch();
       if (epoch == null) throw const FishingFailure('unbound');
       ValleyFactsSnapshot? first;
+      final projections = <ValleyFactsSnapshot>[];
       final sections = <String,List<String>>{};
       for (final topic in request.valleyTopics) {
         final snapshot = await link.inspectFacts(topic, currentTurn: current);
@@ -83,11 +89,14 @@ class ValleyFishingTool {
             snapshot.topic != topic) {
           throw const FishingFailure('changed');
         }
+        projections.add(snapshot);
         sections[ValleyFactsSnapshot.labels[topic]!] = snapshot.facts;
       }
       final stamp = first!;
+      FishingSnapshot? joinedCast;
       if (request.valleyCast) {
         final cast = await link.inspect(currentTurn: current);
+        joinedCast = cast;
         if (cast.identity != stamp.identity || cast.revision != stamp.revision) {
           throw const FishingFailure('changed');
         }
@@ -98,6 +107,8 @@ class ValleyFishingTool {
       final details = sections.values.expand((lines)=>lines).toList(growable:false);
       return AgentToolResult(
         toolId: factsId,
+        valleyCurrent: ({required bool inTransaction}) => link.matchesRead(
+            epoch: epoch, facts: projections, fishing: joinedCast, inTransaction: inTransaction),
         status: details.isEmpty ? AgentToolStatus.noResult : AgentToolStatus.succeeded,
         resultCount: details.length,
         valleyDetails: details,

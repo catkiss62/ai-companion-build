@@ -32,7 +32,7 @@ class GameRecordQuery {
   GameRecordQuery._(this.text, this.named, this.excluded, this.fishing,
       this.compare, this.unsupported, this._targets,
       {ChatMessage? turn, List<ChatMessage> evidence = const [],
-       this.needsReview = false, this.valleyTopics = const {}})
+       this.needsReview = false, this.valleyTopics = const {}, this.valleyCast = false})
       : _turn = turn, _evidence = evidence;
 
   final ChatMessage? _turn;
@@ -42,7 +42,9 @@ class GameRecordQuery {
   // Derived only from the owner's question. A planner may select a source,
   // but cannot supply a topic, resident, save or arbitrary lookup arguments.
   final Set<String> valleyTopics;
-  bool get valleyCast => fishing && _outcome.hasMatch(target(GameSource.valley));
+  // Resolve this while the clause still has its subject and record type.
+  // A diary mentioning a catch is not a request for the separate cast log.
+  final bool valleyCast;
   static const maxValleyReads = 2;
   static const factsTool = 'valley_saved_facts';
   static const historyLimit = 8;
@@ -81,7 +83,10 @@ class GameRecordQuery {
     r'鱼获|渔获|收竿|[这那一上前]竿|咬钩|跑鱼|空军|钓(?:鱼)?(?:到|出|起|回|着|上|了|的|没|获|过|来)|'
     r'钓.{0,12}(?:结果|战绩|收获|怎么样|如何|怎样|有鱼|成功|什么鱼|几条)|(?:刚刚|刚才|上次|最近).{0,8}钓');
   static final _records = RegExp(r'战绩|游戏记录|游戏结果|比赛结果|收获|结算|输赢|名次|得分|几分|赢了|输了|第几名');
-  static final _views = RegExp(r'2\s*D|3\s*D|俯视|场景|形象|模型视角|试衣镜|穿搭|画面|长什么样|长啥样',caseSensitive:false);
+  static final _views = RegExp(
+      r'2\s*D|3\s*D|俯视|场景|形象|模型视角|试衣镜|穿搭|画面|长什么样|长啥样|'
+      r'界面|页面|面板|气泡|对话框|聊天框|按钮|图标|菜单',caseSensitive:false);
+  static final _readCapability = RegExp(r'(?:能不能|可以|能)(?:看|读|查)');
   static final _otherDomain = RegExp(
     r'星露谷|我的世界|现实|群聊|群里|QQ|工作模式|沉浸房间|模型对谈|假如|假设|如果|比如|举例|'
     r'原话|说过|记不记得|提示词|测试用例|怎么绑定|翻译|转告|带话|转述|帮我发|聊天记录|查相册|翻相册|'
@@ -128,12 +133,12 @@ class GameRecordQuery {
       r'哪[儿里天]|去哪|几点|多久|干嘛|啥时|几包|多少钱|[呢没]$|'
       r'^(?:请|麻烦|帮我|给我|再|改|只|你|那|先)*(?:查|看|翻|读|调取|回顾|核实)');
   static final _notFactRequest = RegExp(
-      r'功能|设置|权限|有权|(?:能不能|可以|能)(?:看|读|查)|支持|怎么(?:查|看|玩|操作|写|浇|种|钓)|'
+      r'功能|设置|权限|有权|支持|怎么(?:查|看|玩|操作|写|浇|种|钓)|'
       r'如何(?:查|玩|写|浇|种|钓)|攻略|教程|举个例|例句|台词|曾经问|以前问|之前问|我问过|原话|原文|普通聊天|现实|'
       r'写(?:一篇|个|下|份)?日记|编(?:一篇|个)?日记|替我|帮我(?:去|给|种|浇|收|做|约)|'
       r'去(?:种|收|浇)|买(?:一点|些|个|点)|开始(?:游戏|推进)|推进(?:游戏|一天)|存档路径|密钥|密码|全文|完整日记');
   static Set<String> _factTopics(String part) {
-    if (_notFactRequest.hasMatch(part) ||
+    if (_notFactRequest.hasMatch(part) || _views.hasMatch(part) || _readCapability.hasMatch(part) ||
         !(_asked(part) || _recordInquiry.hasMatch(part))) return const {};
     final found = {for (final e in _factSubjects.entries) if (e.value.hasMatch(part)) e.key};
     // “日记里写了哪些约定” asks for diary evidence only. Similar for
@@ -313,7 +318,8 @@ class GameRecordQuery {
               excluded.contains(GameSource.valley)) break;
           return GameRecordQuery._(user.content, const {GameSource.valley}, excluded,
               prior.fishing, false, prior.unsupported, prior._targets, turn:user,
-              evidence:List.unmodifiable(evidence),valleyTopics:prior.valleyTopics);
+              evidence:List.unmodifiable(evidence),valleyTopics:prior.valleyTopics,
+              valleyCast:prior.valleyCast);
         }
         // Keep a specific arcade title local to the original read. Only
         // fishing has a shared meaning across the three sources.
@@ -339,7 +345,8 @@ class GameRecordQuery {
         return GameRecordQuery._(user.content, names, excluded, prior.fishing,
             selected == null && prior.compare, false,
             prior.fishing ? {for (final source in GameSource.values) source: '鱼获'} : prior._targets,
-            turn: user, evidence: List.unmodifiable(evidence), needsReview: follow == null);
+            turn: user, evidence: List.unmodifiable(evidence), needsReview: follow == null,
+            valleyCast:prior.fishing && (names.isEmpty || names.contains(GameSource.valley)));
       }
       final correction = _follow(row.content);
       if (correction == null) break;
@@ -417,7 +424,7 @@ class GameRecordQuery {
     final targets = <GameSource,String>{};
     var focus = <GameSource>{};
     final topics = <String>{};
-    var fishing = false, unsupported = false, compare = false, joint = false;
+    var fishing = false, valleyCast = false, unsupported = false, compare = false, joint = false;
     for (final part in clauses) {
       final here = sources(part)..removeAll(excluded);
       if (here.isNotEmpty) {
@@ -425,15 +432,25 @@ class GameRecordQuery {
         joint = here.length > 1 && _compare.hasMatch(part);
       }
       final subject = focus.isEmpty && mentioned.length == 1 ? mentioned : focus;
-      final inValley = factInquiry && subject.length == 1 && subject.contains(GameSource.valley);
-      final facts = inValley ? _factTopics(part).difference(deniedTopics) : const <String>{};
+      final inValley = subject.length == 1 && subject.contains(GameSource.valley);
+      // The presentation of a journal, chat or result is not its content.
+      // Keep processing independent clauses, even for the very same game.
+      final view = _views.hasMatch(part);
+      if (view && subject.contains(GameSource.valley)) unsupported = true;
+      if (inValley && view) continue;
+      if (inValley && _readCapability.hasMatch(part) &&
+          _factSubjects.values.any((re) => re.hasMatch(part))) continue;
+      final facts = factInquiry && inValley ? _factTopics(part).difference(deniedTopics) : const <String>{};
       if (_general.hasMatch(part) && facts.isEmpty) continue;
-      if (_views.hasMatch(part) && focus.contains(GameSource.valley)) unsupported = true;
       final cast = _outcome.hasMatch(part) && !facts.any((t)=>t=='chat'||t=='diary'||t=='schedule');
       final continuation = fishing && here.isNotEmpty && _alsoAsksCatch(part, here);
       if (!cast && !_records.hasMatch(part) && !continuation && facts.isEmpty) continue;
       if (!cast) topics.addAll(facts);
       fishing = fishing || cast;
+      if ((cast || continuation) &&
+          (subject.contains(GameSource.valley) || subject.isEmpty && mentioned.isEmpty)) {
+        valleyCast = true;
+      }
       if (targets.isNotEmpty && subject.any((g) => !targets.containsKey(g))) compare = true;
       if (subject.length > 1 && (joint || _compare.hasMatch(part))) compare = true;
       for (final g in subject) {
@@ -449,7 +466,7 @@ class GameRecordQuery {
         !fishing && excluded.isEmpty &&
         !RegExp(r'游戏战绩|游戏记录|游戏结果|比赛结果|最近战绩').hasMatch(text)) return null;
     return GameRecordQuery._(text, named, excluded, fishing, compare, unsupported, targets,
-        valleyTopics:Set.unmodifiable(topics));
+        valleyTopics:Set.unmodifiable(topics),valleyCast:valleyCast);
   }
 
   /// Only the last couple of exchanges are useful for resolving "刚才".

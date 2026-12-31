@@ -387,6 +387,8 @@ class DurableGenerationRunner {
     var generationWorldBook = '';
     String? verifiedFish;
     List<String> verifiedFacts = const [];
+    final agentToolResults = <AgentToolResult>[];
+    bool hasValleyRead() => agentToolResults.any((result) => result.valleyCurrent != null);
     final preparedAgentAttachments = <MessageAttachment>[];
     final preparedAgentMediaUsageKeys = <String>[];
     final visibleTranscript = VisibleReasoningTranscript();
@@ -661,7 +663,15 @@ class DurableGenerationRunner {
         ));
       }
 
-      final agentToolResults = <AgentToolResult>[];
+      // The last result may be another game. Keep every successful projection
+      // (including an authorized empty result) bound to its original save.
+      Future<bool> valleyReadsCurrent({bool inTransaction = false}) async {
+        for (final result in agentToolResults) {
+          final check = result.valleyCurrent;
+          if (check != null && !await check(inTransaction: inTransaction)) return false;
+        }
+        return true;
+      }
       for(final receipt in priorRemoteHistory) {
         if(receipt['state']!='known' || receipt['submitted_arguments'] is! Map)continue;
         final args=Map<String,Object?>.from(receipt['submitted_arguments'] as Map);
@@ -1291,6 +1301,7 @@ class DurableGenerationRunner {
           } catch (_) { /* Diagnostics must not fail generation. */ }
         }
         if (!await thoughtCurrent()) throw StateError('memory_thought_changed');
+        final privateRead = hasValleyRead();
         await recordRequest('waiting');
         try {
           await for (final delta in client.streamChat(
@@ -1311,6 +1322,7 @@ class DurableGenerationRunner {
             finalReplyRoute: allowThird ? finalRoute : null,
             thirdCancellationToken: allowThird ? takeover.secondChannelToken(effectiveCancellation) : null,
             thirdChannelSecure: secureConfig,
+            sourceCurrent: privateRead ? () => valleyReadsCurrent() : null,
             thirdChannelCurrent: () async => await db.isGenerationRunCurrent(job.id, runToken: job.runToken) && await db.brainWorkAllowed() && await thoughtCurrent(),
           )) {
             if (usageLane == 'final_reply') {
@@ -1390,11 +1402,11 @@ class DurableGenerationRunner {
               }
             }
             toolCallAccumulator.addAll(delta.toolCallDeltas);
-            if (!emitDeltas && publishReasoning && delta.reasoning.isNotEmpty) {
+            if (!privateRead && !emitDeltas && publishReasoning && delta.reasoning.isNotEmpty) {
               onDelta?.call(DeepSeekDelta(reasoning: delta.reasoning));
               if (onDelta != null) reasoningDeltaForwardedToSurface = true;
             }
-            if (emitDeltas) {
+            if (!privateRead && emitDeltas) {
               // Hold the leading machine-readable emotion envelope out of the
               // visible bubble and streaming TTS. Providers that ignore the
               // contract still stream ordinary text without waiting for commit.
@@ -1440,7 +1452,7 @@ class DurableGenerationRunner {
               final checkpointed = await db.checkpointGenerationJob(
                 job.id,
                 runToken: job.runToken,
-                partialReasoning: visibleTranscript.snapshot(
+                partialReasoning: privateRead ? '' : visibleTranscript.snapshot(
                   live: reasoning,
                   liveLabel: usageLane == 'agent_tool_planning'
                       ? ''
@@ -1448,7 +1460,7 @@ class DurableGenerationRunner {
                 ),
                 // A restored chat/overlay reads checkpoints directly. Internal
                 // planning prose must not become a visible second-channel reply.
-                partialContent: usageLane == 'agent_tool_planning' || expressingIsland ? '' : EmotionEnvelope.streamingVisible(content),
+                partialContent: privateRead || usageLane == 'agent_tool_planning' || expressingIsland ? '' : EmotionEnvelope.streamingVisible(content),
               );
               if (!checkpointed) {
                 throw const GenerationSuspendedException(
@@ -1458,6 +1470,9 @@ class DurableGenerationRunner {
               lastCheckpoint = now;
               charsAtCheckpoint = chars;
             }
+          }
+          if (privateRead && !await valleyReadsCurrent()) {
+            throw const GenerationSourceChangedException();
           }
           streamEndedMs = requestClock.elapsedMilliseconds;
           await recordRequest('stream_ended');
@@ -1554,7 +1569,7 @@ class DurableGenerationRunner {
           final checkpointed = await db.checkpointGenerationJob(
             job.id,
             runToken: job.runToken,
-            partialReasoning: visibleTranscript.snapshot(),
+            partialReasoning: hasValleyRead() ? '' : visibleTranscript.snapshot(),
             partialContent: '',
           );
           if (!checkpointed) {
@@ -3098,6 +3113,11 @@ $finalGenerationReminder
           onCommittedSource: (source) => committedMoeSource = source,
           secondChannelReply: finalTextFromGemini,
           replySource: replySource,
+          verifyValleyRead: !hasValleyRead() ? null : () async {
+            if (!await valleyReadsCurrent(inTransaction: true)) {
+              throw const GenerationSourceChangedException();
+            }
+          },
           verifyIslandBinding: !expressingIsland ? null : () async {
             // The companion DB transaction is active here. Only check the
             // separate island store and credentials, never reenter this DB.
@@ -3319,6 +3339,13 @@ $finalGenerationReminder
       } // Final-expression retry after a manual takeover; tools stay completed.
     } on FinalReplyIncompleteException catch (e) {
       takeover.seal();
+      // Draft confirmation is a later turn with no live projection proof.
+      // Preserve the user's question for retry, never the private partial text.
+      if (hasValleyRead()) {
+        final failed = await db.failGenerationJob(job.id, runToken: job.runToken,
+            error: 'valley_reply_incomplete', recoverable: false);
+        return GenerationRunResult(status: failed?.status ?? 'suspended');
+      }
       final envelope = EmotionEnvelope.parse(e.content);
       final visible = OperationalClaimGroundingGuard.removeUnsupportedSentences(
         text: envelope.visibleText,
@@ -3400,6 +3427,11 @@ $finalGenerationReminder
       }
       await db.cancelGenerationJobByUser(job.id);
       return GenerationRunResult(status: 'cancelled_by_user', error: e);
+    } on GenerationSourceChangedException {
+      const reason = '山谷读取授权或存档已变化，请重新查询。';
+      final failed = await db.failGenerationJob(job.id, runToken: job.runToken,
+          error: reason, recoverable: false);
+      return GenerationRunResult(status: failed?.status ?? 'suspended', error: reason);
     } on GenerationSuspendedByRuntimeGateException catch (e) {
       await db.suspendGenerationJob(
         job.id,
@@ -3415,19 +3447,21 @@ $finalGenerationReminder
       );
       return GenerationRunResult(status: 'suspended', error: e);
     } catch (e) {
+      // A provider error may quote the request body.
+      final safeError = hasValleyRead() ? '山谷回复生成失败' : e;
       final failed = await db.failGenerationJob(
         job.id,
         runToken: job.runToken,
-        error: isModelAccessRejected(e) ? GenerationJob.accessDenied : _compactError(e),
+        error: isModelAccessRejected(e) ? GenerationJob.accessDenied : _compactError(safeError),
         recoverable: _recoverable(e) && !mutationStarted,
         waitForAccess: isModelAccessRejected(e) && !mutationStarted,
       );
       if (failed == null) {
-        return GenerationRunResult(status: 'suspended', error: e);
+        return GenerationRunResult(status: 'suspended', error: safeError);
       }
       return GenerationRunResult(
         status: failed.status,
-        error: isModelAccessRejected(e) ? GenerationJob.accessDenied : e,
+        error: isModelAccessRejected(e) ? GenerationJob.accessDenied : safeError,
         retryAt: failed.nextRetryAt,
       );
     } finally {

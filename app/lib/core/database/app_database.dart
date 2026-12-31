@@ -8690,6 +8690,7 @@ class AppDatabase {
     bool secondChannelReply = false,
     void Function()? onCommitAccepted,
     Future<void> Function()? verifyIslandBinding,
+    Future<void> Function()? verifyValleyRead,
     String? answeredVideoKey,
     Future<void> Function(DatabaseExecutor)? commitVideoTurn,
     Map<String, Object?>? recallSnapshot,
@@ -8962,6 +8963,10 @@ class AppDatabase {
       // transaction together with its attachments and turn provenance.
       if (verifyIslandBinding != null) {
         await verifyIslandBinding();
+        requireTurnNotCancelled(isCancelled);
+      }
+      if (verifyValleyRead != null) {
+        await verifyValleyRead();
         requireTurnNotCancelled(isCancelled);
       }
       onCommitAccepted?.call();

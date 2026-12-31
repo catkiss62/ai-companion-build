@@ -104,9 +104,51 @@ class CedarLiveSharePolicy {
       source.contains(':terminal:') ||
       source.contains(':task:');
 
+  // Inspect without waking, repairing or resuming a game.
+  Future<CedarGameSession?> _currentSession() async {
+    try {
+      return CedarToyActivityState.fromJson(
+        await _readMap(CedarToyActivityStore.stateSettingKey),
+      ).activeSession;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Skip progress that generation would hold behind a live shared game,
+  /// even when the cross-game cooldown is open. Selection alone never grants
+  /// a delivery exemption. An aggregate still needs to be refreshed below.
+  Future<bool> queueEligible(String thoughtId, String source, {required bool paceBlocked}) async {
+    final session = await _currentSession();
+    if (!paceBlocked && !(session != null && session.mode.requiresInvitation &&
+        session.continuable)) return true;
+    return _feedback(thoughtId, source, session, beforeRefresh: true);
+  }
+
   /// A queued progress update can still be unsolicited. The round and
   /// delivery obligations in isResultReport are independent of this check.
-  Future<bool> requestedFeedback(String thoughtId, String source) async {
+  Future<bool> requestedFeedback(String thoughtId, String source) async =>
+      _feedback(thoughtId, source, await _currentSession(), beforeRefresh: false);
+
+  // The original outcome can roll out of the session's 24-event window.
+  // Keep ownership separate from the moving list of events in the draft.
+  // Older queues can prove ownership from this session's own saved evidence.
+  static bool _ownsPending(CedarGameSession session, Map<String, dynamic> state,
+      String thoughtId, String source) {
+    if (state['pending'] != thoughtId || !thoughtId.startsWith('cedar-')) return false;
+    final id = thoughtId.substring('cedar-'.length);
+    if (id.isEmpty || source != 'mcp/cedar_game:${session.gameId}:$id') return false;
+    final owner = state['pendingOwner'];
+    if (owner != null) {
+      return owner is Map && owner['session'] == session.id && owner['source'] == source;
+    }
+    final ids = state['pendingEvents'];
+    return ids is List && ids.contains(id) ||
+        session.events.any((e) => e.kind == 'outcome' && e.id == id);
+  }
+
+  Future<bool> _feedback(String thoughtId, String source, CedarGameSession? session,
+      {required bool beforeRefresh}) async {
     if (!source.startsWith(CedarGameThoughtPolicy.sourcePrefix)) return false;
     if (thoughtId.startsWith('cedar-report:')) {
       for (final report in await CedarTimedPlayTaskStore(db).pendingReports()) {
@@ -119,34 +161,42 @@ class CedarLiveSharePolicy {
       return false;
     }
 
-    // Read the current session without waking, repairing or resuming it.
     // A hybrid game may run alone even after an earlier invitation.
-    final CedarGameSession? session;
-    try {
-      session = CedarToyActivityState.fromJson(
-        await _readMap(CedarToyActivityStore.stateSettingKey),
-      ).activeSession;
-    } catch (_) {
-      return false;
-    }
     if (session == null || session.id.isEmpty || !session.mode.requiresInvitation ||
         !session.invitationApproved || session.lastOutcomeAt == null) return false;
     final event = session.events.reversed
         .where((e) => e.kind == 'outcome' || e.kind == 'failure').firstOrNull;
     if (event == null || event.kind != 'outcome' || event.id.isEmpty ||
         event.createdAt != session.lastOutcomeAt) return false;
-    final age = DateTime.now().difference(event.createdAt);
+    final now = DateTime.now();
+    final age = now.difference(event.createdAt);
     if (age.isNegative || age > CedarGameThoughtPolicy.recentClaimWindow) return false;
 
     final terminal = session.phase == CedarActivityPhase.completed;
     final key = terminal ? 'terminal:${event.id}' : event.id;
-    if (thoughtId != 'cedar-$key' || source != 'mcp/cedar_game:${session.gameId}:$key') {
+    bool matches(String id) =>
+        thoughtId == 'cedar-$id' && source == 'mcp/cedar_game:${session.gameId}:$id';
+    if (terminal) return matches(key) && session.hasPendingTerminalDelivery &&
+        session.pendingTerminalKey == key;
+    if (!const {
+      CedarActivityPhase.active, CedarActivityPhase.waitingUser, CedarActivityPhase.waitingRemote,
+    }.contains(session.phase)) return false;
+    if (matches(key)) return true;
+
+    // An undelivered A keeps its immutable ID while refreshPending folds in B.
+    // Only the pending owner of this session may follow that evidence. A
+    // different session of the same game, or a legacy step, is insufficient.
+    if (isResultReport(thoughtId, source)) return false;
+    final state = await _state(session);
+    if (!_ownsPending(session, state, thoughtId, source) || state['sharedThrough'] == event.id) {
       return false;
     }
-    if (terminal) return session.hasPendingTerminalDelivery && session.pendingTerminalKey == key;
-    return const {
-      CedarActivityPhase.active, CedarActivityPhase.waitingUser, CedarActivityPhase.waitingRemote,
-    }.contains(session.phase);
+    final fresh = evidence(session, now);
+    if (fresh.isEmpty || fresh.last.id != event.id) return false;
+    if (beforeRefresh) return true;
+    final ids = state['pendingEvents'];
+    return state['pendingThrough'] == event.id && ids is List &&
+        ids.isNotEmpty && ids.last == event.id;
   }
 
   /// Also covers pre-upgrade per-step messages that are still in the queue.
@@ -331,9 +381,7 @@ class CedarLiveSharePolicy {
       final events = evidence(session, DateTime.now());
       if (events.isEmpty) return;
       final state = await _state(session);
-      if ((state['pending']?.toString() ?? '').isNotEmpty &&
-          state['pending'] != thoughtId)
-        return;
+      if (!_ownsPending(session, state, thoughtId, thought.source)) return;
       final text = _freshText(events, state);
       if (text.isEmpty) return;
       final database = await db.database;
@@ -347,6 +395,7 @@ class CedarLiveSharePolicy {
       await _save(session, {
         ...state,
         'pending': thoughtId,
+        'pendingOwner': {'session': session.id, 'source': thought.source},
         'pendingEvidence': text,
         'pendingThrough': events.last.id,
         'pendingEvents': events.skip(events.indexWhere((e)=>e.id==state['sharedThrough'])+1).map((e)=>e.id).toList(),
@@ -357,7 +406,8 @@ class CedarLiveSharePolicy {
         final old = await db.thoughtById(queued);
         if (old != null &&
             !isResultReport(queued, old.source) &&
-            old.source.startsWith('mcp/cedar_game:${session.gameId}:')) {
+            session.events.any((e) => e.kind == 'outcome' && queued == 'cedar-${e.id}' &&
+                old.source == 'mcp/cedar_game:${session.gameId}:${e.id}')) {
           await store.removeDirectShare(queued);
         }
       }
@@ -406,6 +456,7 @@ class CedarLiveSharePolicy {
       return;
     }
     final thoughtId = 'cedar-${latest.id}';
+    final source = 'mcp/cedar_game:${session.gameId}:${latest.id}';
     final old = await db.thoughtById(thoughtId);
     if (old?.lastActedAt != null || (old?.actionCount ?? 0) > 0) {
       await _save(session, state);
@@ -418,7 +469,7 @@ class CedarLiveSharePolicy {
         drive: DriveKey.curiosity,
         kind: 'flit',
         strength: .84,
-        source: 'mcp/cedar_game:${session.gameId}:${latest.id}',
+        source: source,
         topicKey: 'cedar_game:${session.gameId}',
       );
     }
@@ -426,6 +477,7 @@ class CedarLiveSharePolicy {
     await _save(session, {
       ...state,
       'pending': thoughtId,
+      'pendingOwner': {'session': session.id, 'source': source},
       'pendingEvidence': text,
       'pendingThrough': latest.id,
       'pendingEvents': events.skip(events.indexWhere((e)=>e.id==state['sharedThrough'])+1).map((e)=>e.id).toList(),

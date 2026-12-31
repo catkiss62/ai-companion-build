@@ -182,8 +182,10 @@ class ValleyMemoryOrigin {
     final evidence = <String>[];
     // Only the generated answer can inherit a read's provenance. A player
     // talking about their own catch never proves the resident did it.
-    for (final text in [user, assistant]) {
-      for (final part in text.split(_parts)) {
+    // A named game clause must not absorb an adjoining personal clause
+    // when a verified projection gives us finer-grained evidence.
+    for (final (text, parts) in [(user, _parts), (assistant, facts.isNotEmpty ? _answerParts : _parts)]) {
+      for (final part in text.split(parts)) {
         if (experience(part) && !_other.hasMatch(part) &&
             !_unconfirmed.hasMatch(part.trim())) evidence.add(part);
       }
@@ -213,11 +215,21 @@ class ValleyMemoryOrigin {
   static final _remove = RegExp(
       r'拉拉米山谷|小鲸鱼山谷|山谷|小鲸鱼|用户|游戏|我们|一起|刚才|之前|那次|第一次|自己|'
       r'钓到了?|一条|[\s\p{P}]', unicode: true);
+  static final _number = RegExp(r'\d+(?:\.\d+)?([a-zA-Z]+)?');
 
   // Require overlap beyond the place name and common verbs. The model may
   // omit the name, but may not confer provenance by emitting a tag or flag.
   static bool _same(String text, String source) {
-    final a = text.replaceAll(_remove, ' '), b = source.replaceAll(_remove, ' ');
+    // A two-character verb such as 买了 says nothing about the object.
+    // Keep short names, but match quantities with units in full (75G ≠ 175G).
+    final amounts = _number.allMatches(text)
+        .where((m) => m[1] != null).map((m) => m[0]!).toSet();
+    if (amounts.isNotEmpty && _number.allMatches(source).any((m) => amounts.contains(m[0]))) {
+      return true;
+    }
+    String details(String s) => s.replaceAll(_event, ' ')
+        .replaceAll(_number, ' ').replaceAll(_remove, ' ');
+    final a = details(text), b = details(source);
     for (final word in a.split(' ')) {
       for (var i = 0; i + 1 < word.length; i++) {
         if (b.contains(word.substring(i, i + 2))) return true;

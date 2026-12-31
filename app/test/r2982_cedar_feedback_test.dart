@@ -24,6 +24,9 @@ void main() {
   const prefix = 'mcp/cedar_game:board:';
   Future<bool> check(String key) => shares.requestedFeedback('cedar-$key', '$prefix$key');
   Future<void> save({
+    String sessionId = 'room',
+    String game = 'board',
+    List<String> moves = const ['old', 'move'],
     CedarParticipationMode mode = CedarParticipationMode.coPlay,
     CedarActivityPhase phase = CedarActivityPhase.waitingUser,
     bool approved = true,
@@ -34,20 +37,110 @@ void main() {
     final now = DateTime.now();
     final at = now.subtract(age);
     final session = CedarGameSession(
-      id: 'room', gameId: 'board', guide: '落子', guideComplete: true,
+      id: sessionId, gameId: game, guide: '落子', guideComplete: true,
       updatedAt: now, lastOutcomeAt: at, lastAction: 'move',
       nextActor: phase == CedarActivityPhase.completed ? 'finished' : 'user',
       mode: mode, phase: phase, invitationApproved: approved,
       pendingTerminalKey: terminal, pendingTerminalSummary: terminal.isEmpty ? '' : '已结束',
       events: [
-        for (final id in ['old', 'move'])
-          CedarGameEvent(id: id, kind: 'outcome', summary: '已落子',
+        for (final id in moves)
+          CedarGameEvent(id: id, kind: 'outcome', summary: '已落子$id',
               action: 'move', readOnly: false, createdAt: at),
       ],
     );
-    final state = CedarToyActivityState(activeGameId: active ? 'board' : '',
-        sessions: {'board': session}, updatedAt: now);
+    final state = CedarToyActivityState(activeGameId: active ? game : '',
+        completedPlayRounds: 10, sessions: {game: session}, updatedAt: now);
     await db.setSetting(CedarToyActivityStore.stateSettingKey, jsonEncode(state.toJson()));
+  }
+
+  Future<void> offerCurrent() async {
+    final current = (await CedarToyActivityStore(db).load())!;
+    await shares.offer(current, share: true, now: DateTime.now());
+  }
+
+  Future<String?> firstEligible(bool blocked) async {
+    for (final id in await CedarToyActivityStore(db).pendingDirectShares()) {
+      final thought = (await db.thoughtById(id))!;
+      if (await shares.queueEligible(id, thought.source, paceBlocked: blocked)) return id;
+    }
+    return null;
+  }
+
+  for (final blocked in [true, false]) {
+    test('pending co-play A includes B only after refresh, paced=$blocked', () async {
+      await save(moves: ['A']);
+      await offerCurrent();
+      await save(moves: ['A', 'B']);
+      await offerCurrent();
+      expect(await CedarToyActivityStore(db).pendingDirectShares(), ['cedar-A']);
+      expect(await firstEligible(blocked), 'cedar-A');
+      expect(await check('A'), isFalse);
+      await shares.refreshPending('cedar-A');
+      final thought = (await db.thoughtById('cedar-A'))!;
+      expect(thought.text, contains('已落子A'));
+      expect(thought.text, contains('已落子B'));
+      expect(await check('A'), isTrue);
+      expect(await shares.requestedFeedback('cedar-A', '${prefix}B'), isFalse);
+      await save(moves: ['A', 'B', 'C']);
+      expect(await check('A'), isFalse, reason: 'generation did not see C');
+      await save(moves: ['A', 'B'], approved: false);
+      expect(await check('A'), isFalse);
+      expect(await firstEligible(blocked), isNull);
+      await save(sessionId: 'other', moves: ['A', 'B']);
+      expect(await check('A'), isFalse);
+      expect(await firstEligible(blocked), isNull);
+    });
+
+    test('co-play owner survives event rollover without adopting a different room, paced=$blocked', () async {
+      await save(moves: ['A']);
+      await offerCurrent();
+      if (blocked) {
+        // Existing installations have per-session pending event IDs only.
+        final states = jsonDecode((await db.getSetting(CedarLiveSharePolicy.key))!) as Map;
+        (states['room'] as Map).remove('pendingOwner');
+        await db.setSetting(CedarLiveSharePolicy.key, jsonEncode(states));
+      }
+      final store = CedarToyActivityStore(db);
+      for (final group in ['B', 'C']) {
+        final moves = List.generate(CedarToyActivityStore.maxEvents, (i) => '$group$i');
+        await save(moves: moves);
+        await offerCurrent();
+        expect(await store.pendingDirectShares(), ['cedar-A']);
+        expect(await firstEligible(blocked), 'cedar-A');
+        expect(await check('A'), isFalse);
+        await shares.refreshPending('cedar-A');
+        expect(await check('A'), isTrue);
+        final thought = (await db.thoughtById('cedar-A'))!;
+        expect(thought.text, contains('已落子${moves.last}'));
+        expect(thought.text, isNot(contains('已落子A')));
+      }
+      final before = (await db.thoughtById('cedar-A'))!.text;
+      await save(sessionId: 'other', moves: ['otherMove']);
+      await shares.refreshPending('cedar-A');
+      expect((await db.thoughtById('cedar-A'))!.text, before);
+      expect(await firstEligible(blocked), isNull);
+      expect(await check('A'), isFalse);
+      await offerCurrent();
+      expect(await firstEligible(blocked), 'cedar-otherMove');
+      await shares.refreshPending('cedar-otherMove');
+      expect(await store.pendingDirectShares(), ['cedar-A', 'cedar-otherMove']);
+      expect(await check('A'), isFalse);
+    });
+
+    test('solo ahead of current co-play stays queued, paced=$blocked', () async {
+      await save(game: 'solo', sessionId: 'previous', moves: ['old'],
+          mode: CedarParticipationMode.solo, approved: false);
+      await offerCurrent();
+      await save(moves: ['move']);
+      await offerCurrent();
+      final store = CedarToyActivityStore(db);
+      expect(await store.pendingDirectShares(), ['cedar-old', 'cedar-move']);
+      expect(await firstEligible(blocked), 'cedar-move');
+      expect(await shares.requestedFeedback('cedar-old', 'mcp/cedar_game:solo:old'), isFalse);
+      expect(await store.pendingDirectShares(), ['cedar-old', 'cedar-move']);
+      await save(active: false);
+      expect(await firstEligible(blocked), blocked ? isNull : 'cedar-old');
+    });
   }
 
   test('ordinary and directly queued solo progress are both spontaneous', () async {

@@ -68,6 +68,7 @@ class ThirdChannelClient {
     List<Map<String, Object?>> tools = const [], String? toolChoice,
     Map<String, Object?>? responseFormat, GenerationCancellationToken? cancellation,
     Future<bool> Function()? current,
+    Future<bool> Function()? sourceCurrent,
     void Function(ThirdChannelEvent)? onDiagnostic}) async {
     final clock = Stopwatch()..start();
     final requestId = '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${(++_sequence).toRadixString(36)}';
@@ -164,6 +165,14 @@ class ThirdChannelClient {
       }
       for (var attempt = 1; attempt <= 2; attempt++) {
         await check();
+        // Never poll the game provider on the watchdog or on every SSE chunk.
+        if (sourceCurrent != null) {
+          await requireCurrentSource(sourceCurrent);
+          cancellation?.throwIfCancelled();
+          if (_closed || invalid || finished || expired || aborted.isCompleted) {
+            throw const GenerationSuspendedByRuntimeGateException();
+          }
+        }
         stage = 'model'; attempts = attempt; transport = 'none'; modelHttpStatus = 0;
         final modelClock = Stopwatch()..start();
         activeModelClock = modelClock;

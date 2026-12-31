@@ -186,6 +186,11 @@ class ValleySharing {
   Future<bool> stageDelivery(ValleyShareOffer offer) async {
     if (!await localCurrent(offer)) return false;
     try {
+      final save = offer._save;
+      if (!await _link.matchesRead(
+          epoch: offer._grant.token.split('.').last, inTransaction: true,
+          fishing: save.fishing,
+          facts: [if (save.results != null) save.results!])) return false;
       final record = [_digest(offer._before), offer.messageId, _position(offer._save)];
       await _write(_pending(offer._grant.cursor), jsonEncode(record));
       return await localCurrent(offer);

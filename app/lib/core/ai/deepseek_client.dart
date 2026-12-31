@@ -199,6 +199,7 @@ class DeepSeekClient {
     int? maxTokens,
     GenerationCancellationToken? cancellationToken,
     Future<bool> Function()? current,
+    Future<bool> Function()? sourceCurrent,
     String usageLane = 'final_reply', String usageExecutionId = '',
   }) async {
     route.usedThirdChannel = false;
@@ -230,7 +231,8 @@ class DeepSeekClient {
     try {
       final result = await client.complete(config: config, messages: prompt, tools: tools,
         toolChoice: toolChoice, maxTokens: maxTokens ?? 8192,
-        cancellation: cancellationToken, current: valid, onDiagnostic: route.onThirdDiagnostic);
+        cancellation: cancellationToken, current: valid, sourceCurrent: sourceCurrent,
+        onDiagnostic: route.onThirdDiagnostic);
       route.thirdModelName = config.requestedModel;
       route.usedThirdChannel = true;
       route.thirdChannelIncomplete = result.incomplete;
@@ -263,12 +265,13 @@ class DeepSeekClient {
     SecureConfig? thirdChannelSecure,
     GenerationCancellationToken? thirdCancellationToken,
     Future<bool> Function()? thirdChannelCurrent,
+    Future<bool> Function()? sourceCurrent,
     FirstChannelRole firstChannelRole = FirstChannelRole.first,
     FirstChannelSession? firstChannelSession,
   }) async* {
     if (finalReplyRoute != null) {
       final third = await tryThirdChannel(messages: messages, route: finalReplyRoute,
-        secure: thirdChannelSecure, current: thirdChannelCurrent,
+        secure: thirdChannelSecure, current: thirdChannelCurrent, sourceCurrent: sourceCurrent,
         tools: tools, toolChoice: toolChoice, maxTokens: maxTokens,
         cancellationToken: thirdCancellationToken ?? cancellationToken, usageLane: usageLane, usageExecutionId: usageExecutionId);
       if (third != null) {
@@ -301,6 +304,7 @@ class DeepSeekClient {
           finalReplyRoute.currentProvider = target.isPlan ? FirstChannelPlan.provider : provider.name;
         }
         return _streamOnce(target: target, provider: provider, messages: messages,
+          sourceCurrent: sourceCurrent,
           effort: effort, thinking: thinking, maxTokens: maxTokens,
           tools: tools, toolChoice: toolChoice, cancellationToken: cancellationToken,
           requestTimeout: remaining, usageLane: usageLane, usageExecutionId: usageExecutionId,
@@ -310,6 +314,7 @@ class DeepSeekClient {
   }
 
   Stream<DeepSeekDelta> _streamOnce({
+    required Future<bool> Function()? sourceCurrent,
     required FirstChannelTarget target, required ChatApiProvider provider,
     required List<Map<String, Object?>> messages, required ReasoningEffort effort,
     required bool thinking, int? maxTokens,
@@ -438,6 +443,7 @@ class DeepSeekClient {
       cancellationToken?.throwIfCancelled();
       if (plan) { await _planCost(costAttempt); }
       else if (billable || runCostRecorder != null) { await _cost(costAttempt); }
+      if (sourceCurrent != null) await requireCurrentSource(sourceCurrent);
       cancellationToken?.throwIfCancelled();
       if (_closed || runtimeGateAborted) throw const GenerationSuspendedByRuntimeGateException();
       Duration startupLeft() {
@@ -480,6 +486,7 @@ class DeepSeekClient {
           // optional entry removed, cannot duplicate a response or tool action.
           attempt?.finish();
           yield* _streamOnce(target:target,provider:provider,effort:effort,messages:messages,
+            sourceCurrent:sourceCurrent,
             thinking:thinking,maxTokens:maxTokens,cancellationToken:cancellationToken,
             requestTimeout:requestTimeout,usageLane:usageLane,usageExecutionId:usageExecutionId,
             useLatestUsageReport:useLatestUsageReport);

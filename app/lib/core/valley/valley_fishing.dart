@@ -286,6 +286,54 @@ class ValleyFishingLink {
 
   Future<void> disconnect() => writeToken(null);
 
+  /// Re-read exactly the projections used for this prompt. During a chat
+  /// transaction the caller already holds the DB work fence, so only consult
+  /// the device binding file and the external provider (no nested DB calls).
+  Future<bool> matchesRead({
+    required String epoch,
+    required bool inTransaction,
+    FishingSnapshot? fishing,
+    List<ValleyFactsSnapshot> facts = const [],
+  }) async {
+    try {
+      if (fishing == null && facts.isEmpty) return false;
+      final token = await readToken();
+      if (token == null || token.split('.').last != epoch) return false;
+      final bound = _identity(token, inTransaction ? token.split('.').first : await scope());
+      if (bound == null) return false;
+      // The two allowed projections share one provider timeout. A timed-out
+      // first call must not start the next read after the transaction exits.
+      final elapsed = Stopwatch()..start();
+      Future<T> verify<T>(FishingQuery fetch, T Function(FishingRow) parse) {
+        final left = const Duration(seconds: 3) - elapsed.elapsed;
+        if (left <= Duration.zero) throw const FishingFailure('timeout');
+        return _read(fetch, parse).timeout(left);
+      }
+      bool same(_SavedRecord a, _SavedRecord b) =>
+          a.identity == bound && b.identity == bound && a.revision == b.revision &&
+          a.savedAt == b.savedAt && a.day == b.day && a._stamp.time == b._stamp.time;
+      for (final before in facts) {
+        final fetch = queryFacts;
+        if (fetch == null || await readToken() != token) return false;
+        final after = await verify(() => fetch(before.topic),
+            (row) => ValleyFactsSnapshot.parse(row, before.topic));
+        if (!same(before, after) || jsonEncode(before.facts) != jsonEncode(after.facts)) {
+          return false;
+        }
+      }
+      if (fishing != null) {
+        if (await readToken() != token) return false;
+        final after = await verify(query, FishingSnapshot.parse);
+        if (!same(fishing, after) || fishing.eventKey != after.eventKey ||
+            fishing.at != after.at || fishing.eventSavedAt != after.eventSavedAt ||
+            fishing.result != after.result) return false;
+      }
+      return (inTransaction || await bindingEpoch() == epoch) && await readToken() == token;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<T> _read<T>(FishingQuery fetch, T Function(FishingRow) parse) async {
     try {
       final row = await fetch().timeout(const Duration(seconds: 3));

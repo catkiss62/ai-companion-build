@@ -162,6 +162,7 @@ class AgentToolResult {
     this.memoryToolLines = const [],
     this.valleyFish,
     this.valleyDetails = const [],
+    this.valleyCurrent,
     this.qqEvidence,
     this.goalSatisfied,
   });
@@ -173,6 +174,8 @@ class AgentToolResult {
   // Ephemeral, from the validated local read only. Never included in tool logs.
   final String? valleyFish;
   final List<String> valleyDetails;
+  // Live proof only. Never serialize it into a tool call, log or durable job.
+  final Future<bool> Function({required bool inTransaction})? valleyCurrent;
   final int resultCount;
   final String errorCode;
   /// Null is legacy/unknown, not proof that a multi-step user goal finished.

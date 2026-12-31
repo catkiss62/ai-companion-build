@@ -482,8 +482,9 @@ class ProactiveEngine {
       final plan = await _planCedarShare(queued, thoughtId: id);
       // Finish receipts and clear stale queue items even during a cooldown.
       // A waiting solo update must not hide a requested result behind it.
-      if (paceBlock != null && plan.message == null && queued != null &&
-          !await CedarLiveSharePolicy(db).requestedFeedback(id, queued.source)) continue;
+      if (plan.message == null && queued != null &&
+          !await CedarLiveSharePolicy(db).queueEligible(id, queued.source,
+              paceBlocked: paceBlock != null)) continue;
       if (!plan.deferred) { selectedId = id; selectedPlan = plan; break; }
     }
     if (selectedId == null) {
@@ -522,7 +523,6 @@ class ProactiveEngine {
         reason: 'cedar_share_round_interval',
       );
     }
-    await shares.refreshPending(thoughtId);
     final decision = await evaluate(
       forceForDebug: true,
       forcedThoughtIdForDebug: thoughtId,
@@ -665,6 +665,12 @@ class ProactiveEngine {
         ]);
       if (evaluationFence == null) {
         return const ProactiveDecision(sent: false, reason: '主动任务的写入权限已变化');
+      }
+      // Only the active writer may advance the evidence behind a pending ID.
+      // A second heartbeat must not refresh B to C while B is being generated.
+      if (forceForDebug && forcedThoughtIdForDebug != null &&
+          forcedThoughtIdForDebug.startsWith('cedar-')) {
+        await CedarLiveSharePolicy(db).refreshPending(forcedThoughtIdForDebug);
       }
       final forcedShare = forcedThoughtIdForDebug == null ? null : await db.thoughtById(forcedThoughtIdForDebug);
       final directGameShare = forceForDebug && (forcedShare?.source.startsWith('mcp/cedar_game:') ?? false);
@@ -2252,10 +2258,9 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
       // Gemini owns one correction after a successful first answer. Only an
       // unavailable or unusable second channel falls back to DeepSeek.
       Future<_ProactiveGenerationCandidate?> request({required bool gemini}) async {
-        // Repeat for provider fallback and a corrected draft. A changed save
-        // invalidates this excerpt instead of silently supplying another one.
-        if (valley != null && (!await valleySharing.current(valley) ||
-            !await proactiveRequestAllowed())) return null;
+        // Keep the watchdog local. The transport checks the actual game save
+        // on each physical send, including an internal retry or provider switch.
+        if (valley != null && !await proactiveRequestAllowed()) return null;
         final clock = Stopwatch()..start();
         final startedAt = DateTime.now().millisecondsSinceEpoch;
         int? firstContentMs;
@@ -2282,6 +2287,7 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
           finalReplyRoute: finalRoute,
           thirdChannelSecure: secureConfig,
           thirdChannelCurrent: proactiveRequestAllowed,
+          sourceCurrent: valley == null ? null : () => valleySharing.current(valley),
         )) {
           if (DateTime.now().difference(lastProactiveLeaseRefresh) >=
               const Duration(minutes: 1)) {
