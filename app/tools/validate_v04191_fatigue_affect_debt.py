@@ -63,12 +63,28 @@ require(
     "activityActivation",
     "reason: 'night_sleep'",
 )
+activity = read("lib/core/mcp/cedar_toy_activity.dart")
+progress = activity.split("bool countsAsProgress(", 1)[1].split(";", 1)[0]
+for token in (
+    "CedarSoloEpisodePolicy.isStateChangingAction(action)",
+    "isQueryFor(gameId) == false",
+    "!CedarActionFeedback.noProgress(fullText ?? summary)",
+    "!declinedPurchase(gameId)",
+):
+    assert token in progress, f"missing progress guard: {token}"
+
+bookkeeper = "lib/core/mcp/cedar_play_outcome_bookkeeper.dart"
 require(
-    "lib/core/mcp/cedar_play_outcome_bookkeeper.dart",
+    bookkeeper,
     "source: origin == CedarPlayBookkeepingOrigin.userTurn",
     ": 'cedar_game_step'",
-    "CedarSoloEpisodePolicy.isStateChangingAction(action)",
-    "recordAutonomousExertion",
+    "final successfulStateChange = !outcome.isError && session.events.isNotEmpty",
+    "session.events.last.action == action",
+    "session.events.last.countsAsProgress(session.gameId, fullText: outcome.text)",
+)
+body = read(bookkeeper)
+assert body.index("if (!successfulStateChange) return;") < body.index("recordAutonomousExertion("), (
+    "non-progress must return before recording fatigue"
 )
 require(
     "lib/core/emotion/emotion_episode_engine.dart",

@@ -56,7 +56,9 @@ for token in (
     require(EXTRACTOR, token, f"local proactive outcome guard {token}")
 
 require(PROMPT, "【本轮事项状态】", "same-turn lifecycle prompt")
-require(PROMPT, "这仍不是系统侧独立核验", "capability truth boundary")
+completion = PROMPT.split("LifecycleSignal.completed =>", 1)[1].split("LifecycleSignal.cancelled =>", 1)[0]
+require(completion, "条件或设想不等于结果", "conditional wording is not proof")
+require(completion, "用户所述也不等于系统已核验", "capability truth boundary")
 require(POLICY, "only a live", "local follow-up authority comment")
 require(POLICY, "spontaneousSalience >= 0.68", "spontaneous recall threshold")
 

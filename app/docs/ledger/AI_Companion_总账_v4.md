@@ -8559,3 +8559,6 @@ P9 汇总后再按证据和影响面排修复轮次。可复现的错误与明�
 ## 主 App +636 核心设计哲学专项合包
 
 - **开始。** 2026-12-31，用户确认构建。核对分支 `agent/v042107-review-recovery`、[5ec1cb5](https://github.com/catkiss62/ai-companion-build/commit/5ec1cb5daf872748258de81b034d93da959086ac)、[系统 #922](https://github.com/catkiss62/ai-companion-build/actions/runs/52910232994) 和[文档 #681](https://github.com/catkiss62/ai-companion-build/actions/runs/52912777723)。合入 R29.7.12～19 及 R29.7.20 复查后的小修。单独同步主 App、Agent 自查、版本校验和本总账。沿用原签名流程、schema 67 和山谷 +5。待核验构建产物、签名和自动验证，真机另计。
+
+- **首轮打包与复核。** [08ec1e0](https://github.com/catkiss62/ai-companion-build/commit/08ec1e0b33a670ad9a7b110ae39695df92a6e506) 同步版本，文档 #682、Android 原生和语音导出通过。[构建 #2386](https://github.com/catkiss62/ai-companion-build/actions/runs/52913937629/job/163820481200) 因 v04137 仍查旧提示句而在源码验证处中止，未生成 APK。局部检出缺 README 等链接目标，完整目录的交接用例交由 CI 验证。另跑 30 项交接用例和 27 项隔离构建身份用例均通过。
+- **继续同一构建。** 复现并独立核对 v04137、v04174、v04191 三处旧检查。事项完成提示仍区分用户陈述与系统核验，游戏选题从有效上下文取材，游戏记账经末条事件和完整回执判断。仅把三项断言接到现行实现，保留原动作识别检查并核对无进展时在计入疲劳前退出。继续使用 0.42.392+636，不修改运行时或跳过源码验证。
