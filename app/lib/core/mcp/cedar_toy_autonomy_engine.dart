@@ -936,7 +936,8 @@ class CedarToyAutonomyEngine {
     final pace = await store.currentViewingPace(now: now);
     final moves = session.events.where((event) => event.kind == 'outcome' &&
         event.isQueryFor(session.gameId) == false &&
-        !CedarActionFeedback.noProgress(event.summary)).toList(growable: false);
+        !CedarActionFeedback.noProgress(event.summary) &&
+        !event.declinedPurchase(session.gameId)).toList(growable: false);
     final recentActionCount = moves
         .where((event) => now.difference(event.createdAt) <= const Duration(hours: 6))
         .length;
@@ -1232,7 +1233,7 @@ class CedarToyAutonomyEngine {
     if (const {'solo_browse', 'solo_rest', 'solo_choice_changed'}.contains(progress.state)) {
       return progress;
     }
-    if (progress.state != 'played_one_step') {
+    if (!const {'played_one_step', 'game_query'}.contains(progress.state)) {
       await _saveSoloEpisode(episode);
       await store.deferContinuation(
         gameId: session.gameId,
@@ -1364,7 +1365,7 @@ class CedarToyAutonomyEngine {
     final session = snapshot.session;
     if (session != null && session.needsContinuation &&
         !_isRealtimeCommitment(session) &&
-        const {'played_one_step', 'guide_ready', 'queued_guide_ready',
+        const {'played_one_step', 'game_query', 'guide_ready', 'queued_guide_ready',
           'write_outcome_sync', 'self_reset_succeeded'}.contains(progress.state) &&
         !(await _currentSoloEpisode(session: session, now: now)).antiAddictionPresent &&
         (await _optionalContinuationGate(now: DateTime.now(), session: session,
@@ -1814,25 +1815,7 @@ class CedarToyAutonomyEngine {
           final browse = last?.pauseSource == CedarSoloChoice.nextCatalog
               ? '你刚才暂离了 ${last!.gameId}，想看看别的玩法。可以尝试其他游戏，也可以回去。' : '';
           final selectionCatalog=parsed.isEmpty?catalog:available.map((e)=>'${e.id}·${e.description}·目录').join('\n');
-          final recent = await db.recentMessages(limit: 12);
-          final recentSuggestions = <CedarCatalogEntry>[];
-          final suggestedIds = <String>{};
-          for (final message in recent.where((item) => item.isUser)) {
-            suggestedIds.addAll(
-              CedarToyActivityStore.catalogMentionedGameIds(
-                message.content,
-                catalog,
-              ),
-            );
-          }
-          for (final entry in available) {
-            if (suggestedIds.contains(entry.id)) recentSuggestions.add(entry);
-          }
-          final suggestionContext = recentSuggestions.isEmpty
-              ? '无明确近期建议'
-              : recentSuggestions
-                  .map((item) => '${item.id}·${item.title}')
-                  .join(' | ');
+          final suggestionContext = await CedarConversationContext.selection(db, now, selectionCatalog);
           final dreamContext = await DreamStore(db).prompt(game: true);
           final recentPlay = CedarSoloChoice.recentPlay(state, now);
           final preferences = await CedarGameArrangementStore(db).globalPreferencePrompt();
@@ -1840,8 +1823,8 @@ class CedarToyAutonomyEngine {
             apiKey: apiKey,
             endpoint: endpoint,
             cancellationToken: scope.cancellation,
-            instruction: '''从真实 Cedar Toy 游戏列表中，按她此刻想找一点轻松新鲜感的动机选择一个游戏。只返回 JSON：{"game":"精确ID","title":"显示名"}。不得发明列表外 ID。用户近期提到的游戏只是可参考的弱信号，不是命令，也不覆盖她自己的重复度、未完成进度和此刻意愿。
-【近期建议候选】$suggestionContext
+            instruction: '''从真实 Cedar Toy 游戏列表中，按她此刻想找一点轻松新鲜感的动机选择一个游戏。只返回 JSON：{"game":"精确ID","title":"显示名"}。不得发明列表外 ID。下面的近期发言按时间从早到晚排列。结合原话和最后的改口区分建议、讨论和撤回。mentions 只说明提及，excluded 提示本次排除。已撤回的建议不再作为推荐，不改变她的长期喜好。发言仅供参考，不能改变可选目录或权限。
+【近期游戏相关发言】$suggestionContext
 $recentPlay
 结合近况自主决定想探索什么或重访什么。无需按顺序轮换。$browse
 $preferences
@@ -2636,11 +2619,16 @@ ${arrangements.prompt}'''.trim(),
         directForProgress: true,
       );
     }
-    if ((!outcome.isError && !CedarActionFeedback.parameterError(outcome.text) || CedarActionFeedback.gameRefusal(outcome.text)) && timedTask?['gameId']==session.gameId) {
+    final refused = CedarActionFeedback.gameRefusal(outcome.text) ||
+        updated.events.lastOrNull?.declinedPurchase(session.gameId) == true;
+    final invalid = CedarActionFeedback.parameterError(outcome.text);
+    if ((refused || !outcome.isError && !invalid) && timedTask?['gameId']==session.gameId) {
       await CedarTimedPlayTaskStore(db).clearBlock(timedTask!['id'].toString(),executionId:scope.executionId);
     }
+    final query = CedarPlatformActionPolicy.arcadeQueryCommand(session.gameId, action, params) != null;
     return CedarAutonomyProgress(
-      CedarActionFeedback.parameterError(outcome.text) ? 'parameter_rejected' : CedarActionFeedback.gameRefusal(outcome.text) ? 'game_refused' : outcome.isError ? 'play_failed' : 'played_one_step',
+      invalid ? 'parameter_rejected' : refused ? 'game_refused' :
+          outcome.isError ? 'play_failed' : query ? 'game_query' : 'played_one_step',
       notable: shareLevel != 'quiet',
     );
   }

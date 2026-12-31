@@ -40,9 +40,9 @@ void main() {
         executionId: execution, keepExecution: execution.isNotEmpty,
       );
 
-  Future<Map<String, dynamic>> startTask() async {
+  Future<Map<String, dynamic>> startTask({String game = 'bar'}) async {
     final task = <String, dynamic>{
-      'id': 'cedar-task:r19', 'gameId': 'bar', 'sessionId': (await store.loadSession('bar'))!.id,
+      'id': 'cedar-task:r19', 'gameId': game, 'sessionId': (await store.loadSession(game))!.id,
       'startedAt': DateTime.now().millisecondsSinceEpoch, 'progressCount': 0,
       'minutes': 1, 'usedMs': 0, 'turnId': 'r19',
     };
@@ -154,6 +154,55 @@ void main() {
     expect(CedarPlatformActionPolicy.isReadOnlyCall('cmd', {'command': 'get_result; serve'}), isFalse);
     expect(CedarPlatformActionPolicy.isReadOnlyCall('get_result', {'message': '你好'}), isFalse);
   });
+
+  for (final purchased in [false, true]) {
+    test('R29.7.18 prize receipts agree across live and recovered progress, bought=$purchased', () async {
+      const game = 'arcade';
+      const short = '🎩 礼帽 要 100 winnings——你只赢到 20。';
+      const owned = '🎩 礼帽？你已经有了。prize mine 看看。';
+      const paid = '🎲 幸运骰\n拿到骰子。\n（图鉴已记录）\n💰 筹码 900 ｜ 🏆 winnings 75';
+      await store.recordGuide(gameId: game, guide: '单人游戏，每游戏5槽，slot=1-5，cmd chips / prize buy');
+      final task = await startTask(game: game);
+      final book = CedarPlayOutcomeBookkeeper(db);
+      for (final step in [
+        (command:'prize buy hat', response:short, refused:true, query:false),
+        (command:'prize buy hat', response:owned, refused:true, query:false),
+        (command:'prize mine', response:'【我的兑奖券】', refused:false, query:true),
+        if (purchased) (command:'prize buy dice', response:paid, refused:false, query:false),
+      ]) {
+        final params = {'command':step.command, 'slot':1};
+        final outcome = CedarPlatformActionPolicy.normalizeOutcome(_text(step.response));
+        expect(outcome.isError, isFalse); // Successful MCP transport, no model verdict.
+        final session = await store.recordPlay(gameId:game, action:'cmd', submittedParams:params,
+            mode:CedarParticipationMode.solo, nextActor:'companion', receiptAccount:'fixture',
+            outcome:outcome, shareLevel:'quiet', invitationApproved:false);
+        final event = session.events.last;
+        expect(event.kind, 'outcome');
+        expect(event.isQueryFor(game), step.query);
+        expect(event.declinedPurchase(game), step.refused);
+        expect(event.declinedPurchase('other'), isFalse);
+        if (step.refused) {
+          expect(event.isReadOnly, isFalse);
+          expect(CedarGameEvent.fromJson({...event.toJson(), 'target_identity': {'slot':2}})
+              .declinedPurchase(game), isFalse);
+          expect(session.receiptNotes.values.single.issue(step.command, DateTime.now()), isNotEmpty);
+        }
+        await book.record(now:DateTime.now(), session:session, action:'cmd',
+            outcome:outcome, origin:CedarPlayBookkeepingOrigin.autonomous);
+        final count = step.response == paid ? 1 : 0;
+        expect((await book.loadSoloEpisode())!.stateChangeCount, count);
+        expect((await store.loadState()).completedPlayRounds, count);
+        expect((await tasks.active())!['progressCount'], count);
+      }
+      // Simulate interruption between storing the last event and updating the task.
+      await db.setSetting(CedarTimedPlayTaskStore.activeKey, jsonEncode(task));
+      expect(await tasks.finish(task, usedMs:60000, reason:'budget_complete'), isTrue);
+      final report = (await tasks.pendingReports()).single;
+      expect(report['reason'], purchased ? 'budget_complete' : 'no_progress');
+      expect(report['progressCount'], purchased ? 1 : 0);
+      expect((report['outcomes'] as List).map((e) => e['text']), purchased ? [paid] : <String>[]);
+    });
+  }
 
   for (final advanced in [false, true]) {
     test('24-2 live and recovered counts exclude refusals and repeated reads ($advanced)', () async {

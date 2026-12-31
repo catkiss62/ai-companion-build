@@ -49,12 +49,13 @@ void main() {
   };
 
   Future<List<MemoryItem>> extract(String text, String answer,
-      List<Map<String, Object>> proposals, {required bool verified}) async {
+      List<Map<String, Object>> proposals, {required bool verified, String species = ''}) async {
     final at = DateTime.now().subtract(const Duration(minutes: 1));
     final user = ChatMessage(id: 'u', role: 'user', content: text,
         createdAt: at.add(const Duration(seconds: 1)));
     final assistant = ChatMessage(id: 'a', role: 'assistant', content: answer,
-        worldBookContextJson: WorldBookTurnContext(valleyCast: verified).encode(),
+        worldBookContextJson: WorldBookTurnContext(valleyCast: verified).encode(
+            verifiedClause: ValleyMemoryOrigin.answerClause(answer, species)),
         createdAt: at.add(const Duration(seconds: 2)));
     await db.insertMessage(user);
     await db.insertMessage(assistant);
@@ -86,6 +87,50 @@ void main() {
     expect(memories, hasLength(proposals.length));
     return memories;
   }
+
+  for (final answer in ['「鲫鱼」跑掉了。', '鲫鱼。', '哎，鲫鱼又溜了！']) {
+    test('R29.7.18 verified short answer retains just its own source $answer', () async {
+      final items = await extract(question, '$answer$dinner',
+          [proposal('那一竿遇到了鲫鱼。', ['游戏']), proposal(dinner, ['晚饭'])],
+          verified: true, species: '鲫鱼');
+      final game = items.singleWhere((m) => m.content.contains('鲫鱼'));
+      final meal = items.singleWhere((m) => m.content == dinner);
+      expect(ValleyMemoryOrigin.scoped(game), isTrue);
+      expect(ValleyMemoryOrigin.scoped(meal), isFalse);
+      expect(await db.recallExperienceSources([meal], requireStoredSeed: true), isEmpty);
+      final record = (await db.messageById('a'))!;
+      expect(record.worldBookContextJson, isNot(contains('鲫鱼')));
+      expect(ValleyMemoryOrigin.original(record.content, record.worldBookContextJson), isTrue);
+    });
+  }
+
+  test('R29.7.18 repeating a species in a meal does not inherit a game source', () {
+    const text = '鲫鱼。今天晚饭买了鲫鱼。';
+    final origin = ValleyMemoryOrigin.forTurn(question, text, verifiedCast: true,
+        clause: ValleyMemoryOrigin.answerClause(text, '鲫鱼'));
+    expect(origin.confirmed([
+      proposal('今天晚饭买了鲫鱼。', ['晚饭']),
+      proposal('鲫鱼。', ['游戏']),
+      proposal('那一竿遇到了鲫鱼。', ['游戏']),
+    ]), [1, 2]);
+  });
+
+  test('R29.7.18 a cast marker alone cannot turn any short answer into a game experience', () {
+    const base = WorldBookTurnContext();
+    const escaped = '「河豚」跑掉了。';
+    final old = base.encode(verifiedValleyCast: true);
+    expect(ValleyMemoryOrigin.original(escaped, old), isTrue);
+    expect(ValleyMemoryOrigin.original(escaped, ''), isFalse);
+    final clue = ValleyMemoryOrigin.answerClause('河豚。晚饭吃鱼。', '河豚');
+    final marked = base.encode(verifiedValleyCast: true, verifiedClause: clue);
+    expect(ValleyMemoryOrigin.original('河豚。', marked), isTrue);
+    expect(ValleyMemoryOrigin.original('河豚。', base.encode(verifiedClause: clue)), isFalse);
+    expect(ValleyMemoryOrigin.original('晚饭吃鱼。', marked), isFalse);
+    expect(ValleyMemoryOrigin.original('鲤鱼。', marked), isFalse);
+    expect(ValleyMemoryOrigin.answerClause('游戏厅的河豚。', '河豚'), isEmpty);
+    expect(ValleyMemoryOrigin.original('河豚。', const WorldBookTurnContext(
+        roleplaySessionId: 'rp').encode(verifiedValleyCast: true, verifiedClause: clue)), isFalse);
+  });
 
   test('核对过的短答保留来源，混合话题和模型伪造标记不会污染其他记忆', () async {
     final items = await extract('$question$dinner', fish,
@@ -133,6 +178,9 @@ void main() {
   });
 
   for (final (mixed, daily) in [
+    ('「鲫鱼」跑掉了。$dinner', dinner),
+    ('鲫鱼，$dinner', dinner),
+    ('鲫鱼又溜了。$dinner', dinner),
     ('我钓到了一条鲫鱼，放进背包了。$dinner', dinner),
     ('我钓到了一条鲫鱼，放进背包了，$dinner', dinner),
     ('我钓到了鲫鱼，今天晚饭买了包子。', '今天晚饭买了包子。'),
@@ -145,7 +193,8 @@ void main() {
           content:'我在现实里钓到了一条鲢鱼。',createdAt:said));
       await db.insertMessage(ChatMessage(id:'mixed',role:'assistant',
           content:mixed,createdAt:said.add(const Duration(seconds:1)),
-          worldBookContextJson:const WorldBookTurnContext(valleyCast:true).encode()));
+          worldBookContextJson:const WorldBookTurnContext(valleyCast:true).encode(
+              verifiedClause:ValleyMemoryOrigin.answerClause(mixed, '鲫鱼'))));
       final reader = ConversationHistoryReader(db);
       Future<String> day(String q) => reader.recallDay(said, query:q, anchor:now);
       const meal = '昨天聊过的晚饭是什么？';

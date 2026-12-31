@@ -128,22 +128,31 @@ abstract final class IslandWallet {
     final left = profile['mediaLeft'];
     const names = {'photo': '普通照片', 'art': '艺术照片', 'paint': '定制绘画'};
     final limits = profile['quotas'];
-    final remaining = <String>[];
-    if (left is Map) {
-      for (final item in names.entries) {
-        final n = left[item.key];
-        if (n is! int || n < 0 || n > 9999) continue;
-        final cap = limits is Map ? limits[item.key] : null;
-        final count = cap is int && cap >= n && cap <= 9999 ? '$n/$cap' : '$n';
-        remaining.add('${item.value}$count次');
-      }
+    String? quota(String kind) {
+      final n = left is Map ? left[kind] : null;
+      if (n is! int || n < 0 || n > 9999) return null;
+      final cap = limits is Map ? limits[kind] : null;
+      return cap is int && cap >= n && cap <= 9999 ? '$n/$cap' : '$n';
     }
+
+    final remaining = <String>[
+      for (final item in names.entries)
+        if (quota(item.key) case final String count) '${item.value}$count次',
+    ];
+    final plan = profile['photoPlan'];
+    final days = plan is Map ? plan['daysLeft'] : null;
+    final canPhotograph = left is Map &&
+        const ['photo', 'art'].any((k) => quota(k) != null && left[k] > 0);
+    final song = quota('song');
     return [
       if (remaining.isNotEmpty)
         '本周单独下单剩余${remaining.join('、')}，北京时间周一零点重置。'
-        '${_photoPlan(profile['photoPlan'])}'
-        '拍照和绘画单独计次，仍需实际付费，不占日常消费参考。'
+        '${_photoPlan(plan)}'
+        '拍照和绘画单独计次，仍需实际付费，不占日常消费参考。',
+      if (canPhotograph && days is int && days > 1 && days <= 7)
         '每周次数有限，记得给之后几天可能遇到的新鲜事留些机会，遇到特别喜欢的场景也可以多拍。',
+      if (song != null)
+        '岛内点歌本机本周剩余$song次，费用计入日常消费参考。',
       if (photoGuide)
         '普通照片通常接近原本形象，适合合影留念。艺术照片重在体验不同画风。'
         '两类都看店铺预设，参考公开介绍、方子名和看过的成片，资料少时也可试试。'

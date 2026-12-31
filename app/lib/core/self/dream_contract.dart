@@ -14,18 +14,22 @@ class DreamSource {
     this.fresh = false,
     this.conditioned = false,
     this.valleyCast = false,
+    this.valleyClause = '',
     this.revision = 0,
     this.formContextJson = '',
   });
   final String id, kind, text;
   final int at, revision;
   final bool fresh, conditioned, valleyCast;
-  final String formContextJson;
+  final String formContextJson, valleyClause;
   bool get valley => (kind == 'user_text' || kind == 'assistant_text') &&
       (ValleyMemoryOrigin.experience(text) ||
-          (valleyCast && ValleyMemoryOrigin.castDetail(text)));
+          (valleyCast && kind == 'assistant_text' && ValleyMemoryOrigin.verifiedDetail(text, valleyClause)));
+  bool valleyEvidence(Object? quote) => valley &&
+      (!valleyCast || quote is! String || ValleyMemoryOrigin.experience(text) ||
+          ValleyMemoryOrigin.verifiedQuote(text, valleyClause, quote));
   String get fingerprint =>
-      sha256.convert(utf8.encode('$kind|$at|$conditioned|$text${formContextJson.isEmpty ? '' : '|form:$formContextJson'}${revision == 0 ? '' : '|revision:$revision'}${valleyCast ? '|valley_cast' : ''}')).toString();
+      sha256.convert(utf8.encode('$kind|$at|$conditioned|$text${formContextJson.isEmpty ? '' : '|form:$formContextJson'}${revision == 0 ? '' : '|revision:$revision'}${valleyCast ? '|valley_cast' : ''}${valleyClause.isEmpty ? '' : '|clause:$valleyClause'}')).toString();
   Map<String, Object?> toJson() => {
     'id': id,
     'kind': kind,
@@ -94,7 +98,7 @@ understanding/choice写能带往其他场景的理解，不写具体历史人名
     if (insight['game_source'] == ValleyMemoryOrigin.tag) return true;
     return records(insight['evidence']).any((ref) {
       final s = available[ref['id']];
-      return s != null && s.fingerprint == ref['fingerprint'] && s.valley;
+      return s != null && s.fingerprint == ref['fingerprint'] && s.valleyEvidence(ref['quote']);
     });
   }
 
@@ -159,7 +163,7 @@ understanding/choice写能带往其他场景的理解，不写具体历史人名
       if (c['basis'] == 'new_experience' &&
           !evidence.any((r) => available[r['id']]!.fresh))
         return null;
-      final fromValley = verified.any((r) => available[r['id']]!.valley);
+      final fromValley = verified.any((r) => available[r['id']]!.valleyEvidence(r['quote']));
       final wasValley = old != null && valleyInsight(old, available);
       if (action == 'retire') {
         if (fromValley && !wasValley) continue;

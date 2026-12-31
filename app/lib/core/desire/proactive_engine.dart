@@ -1240,7 +1240,7 @@ class ProactiveEngine {
         heartbeatKey: heartbeatKey,
         behaviorKind: behaviorKind,
         sourceType: selection?.sourceType ?? 'internal',
-        intentKind: selection?.intentKind ?? intent.wantAction,
+        intentKind: selection?.recordedIntentKind ?? intent.wantAction,
         topicKey: behaviorTopicKey,
         reasonTag: selection?.cooldownPenalty == 0
             ? 'ordinary_selection'
@@ -1285,30 +1285,9 @@ class ProactiveEngine {
                   now: evaluationStartedAt,
                   selfReset: intent.wantAction == 'self_reset_and_resume',
                 );
-          final progressIsWait = const <String>{
-                'not_due',
-                'no_continuation',
-                'waiting',
-                'action_in_progress',
-                'resume_checkpoint_missing',
-                'autonomous_session_already_active',
-                'autonomous_session_complete',
-                'play_clock_changed',
-                'user_task_active',
-              }.contains(progress.state) ||
-              progress.state.startsWith('continuation_');
           await db.finishAutonomousBehavior(
             autonomousBehaviorEventId,
-            status: progressIsWait
-                ? 'wait'
-                : progress.state.endsWith('failed') ||
-                    progress.state == 'execution_failed'
-                ? 'failed'
-                : progress.state.contains('not_authorized') ||
-                        progress.state.contains('missing') ||
-                        progress.state == 'anti_addiction_locked'
-                    ? 'blocked'
-                    : 'completed',
+            status: ProactiveSelectionPolicy.gameOutcomeStatus(progress.state),
             reasonTag: progress.state,
           );
           return ProactiveDecision(

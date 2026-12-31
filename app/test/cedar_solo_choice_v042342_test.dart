@@ -13,6 +13,7 @@ import 'package:ai_companion_localfirst/core/mcp/cedar_toy_activity.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_toy_autonomy_engine.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_toy_client.dart';
 import 'package:ai_companion_localfirst/core/mcp/mcp_protocol.dart';
+import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/storage/secure_config.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -157,6 +158,29 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
   });
+
+  for (final reverse in [false, true]) {
+    test('R29.7.18 the chooser sees ordered references without changing the available games, reversed=$reverse', () async {
+      const suggest = '去玩街机厅吧';
+      const withdraw = '别玩街机厅了';
+      final messages = reverse ? [withdraw, suggest] : [suggest, withdraw];
+      for (var i = 0; i < messages.length; i++) {
+        await db.insertMessage(ChatMessage(id:'choice-$i', role:'user', content:messages[i],
+            createdAt:clock.subtract(Duration(minutes:2-i))));
+      }
+      // A dropped recommendation is not a permanent ban on her own choice.
+      selected = _table;
+      expect((await engine.progress(now:clock)).state, 'guide_ready');
+      final menu = menus.single;
+      expect(menu.indexOf(messages.first), greaterThanOrEqualTo(0));
+      expect(menu.indexOf(messages.last), greaterThan(menu.indexOf(messages.first)));
+      expect(menu, contains('arcade·街机厅·目录'));
+      expect(menu, contains('garden·花园·目录'));
+      expect(menu, isNot(contains('近期建议候选')));
+      expect(game.guides, [_table]);
+      expect(game.moves, 0);
+    });
+  }
 
   Future<CedarGameSession> table({String last = _finished}) async {
     await store.recordGuide(gameId: _table, guide: _guide);

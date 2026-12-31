@@ -156,17 +156,22 @@ void main() {
     expect(guide, contains('1单待核实'));
     expect(guide, contains('北京时间周一零点重置'));
     expect(guide, contains('拍照和绘画单独计次，仍需实际付费，不占日常消费参考。'));
-    expect(guide, contains('每周次数有限，记得给之后几天可能遇到的新鲜事留些机会，遇到特别喜欢的场景也可以多拍。'));
+    expect(guide, isNot(matches('之后几天|抓紧|用完')));
     expect(guide, isNot(matches('每天最多|每日上限|每天限')));
     expect(guide, contains('合影留念'));
     expect(guide, contains('店铺预设'));
     expect(guide, contains('自己构思'));
-    expect(guide, isNot(contains('点歌')));
+    expect(guide, contains('岛内点歌本机本周剩余2/2次，费用计入日常消费参考。'));
     expect(IslandWallet.creationGuide(p, photoGuide: false), isNot(contains('店铺预设')));
     expect((await f.service.diagnostics())['mediaQuotas'], stats);
     f.now = f.now.add(const Duration(seconds: 1));
     final next = await f.store.profile('me', at: f.now);
     expect(next['photoPlan'], {'daysLeft': 7, 'done': 0});
+    expect(IslandWallet.creationGuide(next, photoGuide: false), contains('之后几天'));
+    final exhausted = {...next, 'mediaLeft': {'photo': 0, 'art': 0, 'song': 2}};
+    final remaining = IslandWallet.creationGuide(exhausted, photoGuide: false);
+    expect(remaining, isNot(contains('之后几天')));
+    expect(remaining, contains('岛内点歌本机本周剩余2/2次'));
     expect(IslandStore.mediaDiagnostics(next)['photo'], {
       'limit': 1, 'used': 0, 'left': 1,
     });

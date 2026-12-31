@@ -24,7 +24,7 @@ String _date(int millis) {
 /// Only the identity digest goes into the device binding. No result cache.
 class FishingSnapshot {
   const FishingSnapshot._(this.identity, this.savedAt, this.day,
-      this.eventSavedAt, this.at, this.result, this.eventKey);
+      this.eventSavedAt, this.at, this.result, this.eventKey, [this.species]);
   final String identity;
   final int savedAt;
   final int day;
@@ -32,6 +32,7 @@ class FishingSnapshot {
   final int? at;
   final String? result;
   final String? eventKey;
+  final String? species;
   String get label => identity.substring(0, 8).toUpperCase();
   String get saved => _date(savedAt);
   String get gameTime {
@@ -94,15 +95,16 @@ class FishingSnapshot {
     }
     if (outcome == 'caught') text('itemId');
     if (outcome != 'caught' && outcome != 'escaped' && row['itemName'] != null) bad();
+    final species = outcome == 'caught' || outcome == 'escaped' ? fishName() : null;
     final result = switch (outcome) {
-      'caught' => '钓到「' + fishName() + '」' + number('sizeCm').toString() +
+      'caught' => '钓到「' + species! + '」' + number('sizeCm').toString() +
           ' 厘米，' + (kept ? '当时已放入背包。' : '当时没有放入背包。'),
-      'escaped' => '「' + fishName() + '」跑掉了。',
+      'escaped' => '「' + species! + '」跑掉了。',
       'empty' => '这一竿没有鱼咬钩。',
       'interrupted' => '这一竿中断了。',
       _ => bad(),
     };
-    return FishingSnapshot._(id, saved, day, first, at, result, _hash([id, seq]));
+    return FishingSnapshot._(id, saved, day, first, at, result, _hash([id, seq]), species);
   }
 }
 

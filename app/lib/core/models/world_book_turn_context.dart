@@ -41,11 +41,14 @@ class WorldBookTurnContext {
     this.sources = const <WorldBookSourceRef>[],
     this.roleplaySessionId = '',
     this.valleyCast = false,
+    this.valleyClause = '',
   });
 
   // Local provenance of a single verified game read. No resident, save ID
   // or result text is copied. Older contexts have no such evidence.
   final bool valleyCast;
+  // Digest of an answer clause containing the verified species, never a save key.
+  final String valleyClause;
   final List<WorldBookSourceRef> sources;
   final String roleplaySessionId;
 
@@ -58,12 +61,14 @@ class WorldBookTurnContext {
   List<WorldBookSourceRef> get knowledgeSources =>
       sources.where((item) => item.isKnowledge).toList(growable: false);
 
-  String encode({bool verifiedValleyCast = false}) {
+  String encode({bool verifiedValleyCast = false, String? verifiedClause}) {
+    final clause = verifiedClause ?? valleyClause;
     final cast = !hasRoleplay && (verifiedValleyCast || valleyCast);
     if (sources.isEmpty && roleplaySessionId.isEmpty && !cast) return '';
     return jsonEncode(<String, Object?>{
       'v': 1,
       if (cast) 'valley_cast_v1': true,
+      if (cast && clause.length == 64) 'valley_clause_v1': clause,
       'sources': sources.map((item) => item.toJson()).toList(growable: false),
       if (roleplaySessionId.isNotEmpty)
         'roleplay_session_id': roleplaySessionId,
@@ -123,6 +128,8 @@ class WorldBookTurnContext {
       return WorldBookTurnContext(
         sources: sources,
         valleyCast: map['valley_cast_v1'] == true,
+        valleyClause: map['valley_clause_v1'] is String && (map['valley_clause_v1'] as String).length == 64
+            ? map['valley_clause_v1'] as String : '',
         roleplaySessionId: map['roleplay_session_id']?.toString() ?? '',
       );
     } catch (_) {

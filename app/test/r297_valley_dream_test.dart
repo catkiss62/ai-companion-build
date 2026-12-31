@@ -4,6 +4,7 @@ import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/models/world_book_turn_context.dart';
 import 'package:ai_companion_localfirst/core/self/dream_contract.dart';
+import 'package:ai_companion_localfirst/core/memory/valley_memory_origin.dart';
 import 'package:ai_companion_localfirst/core/self/dream_material.dart';
 import 'package:ai_companion_localfirst/core/self/dream_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -66,6 +67,29 @@ void main() {
       expect(view.containsKey('game_source'), isFalse);
       expect(view['revision'], 1);
       expect(DreamContract.prompt([view]), contains('不同的场景'));
+    }
+  });
+
+  test('R29.7.18 verified escape, short reply and independent dinner keep separate dream evidence', () {
+    DreamSource saved(String text, String role, {bool verified = true}) => DreamStore.chatSource({
+      'id': 'short', 'role': role, 'content': text, 'created_at': now.millisecondsSinceEpoch,
+      'worldbook_context_json': WorldBookTurnContext(valleyCast: verified)
+          .encode(verifiedClause: ValleyMemoryOrigin.answerClause(text, '鲫鱼')),
+    }, fresh: true)!;
+    for (final text in ['「鲫鱼」跑掉了。', '鲫鱼。', '鲫鱼又溜了。']) {
+      expect(saved(text, 'assistant').valley, isTrue);
+      expect(saved(text, 'assistant').toJson()['game_source'], ValleyMemoryOrigin.tag);
+      expect(saved(text, 'user').valley, isFalse);
+      expect(saved(text, 'assistant', verified: false).valley, isFalse);
+    }
+    final mixed = saved('鲫鱼又溜了。今晚一起吃面。', 'assistant');
+    final game = DreamContract.records(update(mixed, quote: '鲫鱼又溜了')['insights']).single;
+    expect(game['game_source'], ValleyMemoryOrigin.tag);
+    for (final quote in ['今晚一起吃面', '今晚一起吃面。']) {
+      final meal = DreamContract.records(update(mixed, quote: quote,
+          view: '我喜欢一起讨论晚饭吃什么。')['insights']).single;
+      expect(meal.containsKey('game_source'), isFalse);
+      expect(DreamContract.valleyInsight(meal, {mixed.id: mixed}), isFalse);
     }
   });
 

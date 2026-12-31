@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:ai_companion_localfirst/core/agent/turn_execution_contract.dart';
 import 'package:ai_companion_localfirst/core/agent/turn_execution_store.dart';
 import 'package:ai_companion_localfirst/core/agent/turn_task_intent.dart';
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
+import 'package:ai_companion_localfirst/core/mcp/cedar_conversation_context.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_conversation_target.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_timed_play_task.dart';
 import 'package:ai_companion_localfirst/core/mcp/cedar_toy_activity.dart';
@@ -76,6 +79,40 @@ void main() {
       }
     });
   }
+
+  test('R29.7.18 only current ordinary user remarks inform game selection, in order', () async {
+    final db = await AppDatabase.createForTesting(databaseFactoryFfi);
+    addTearDown(db.closeForTesting);
+    Future<void> say(int minutes, String content, {bool roleplay = false}) async {
+      await db.insertMessage(ChatMessage(id:'choice-$minutes', role:'user',
+          content:content, createdAt: now.subtract(Duration(minutes:minutes)),
+          worldBookContextJson: roleplay ? '{"roleplay_session_id":"fiction"}' : ''));
+    }
+    Future<String> load() => CedarConversationContext.selection(db, now, catalog);
+    await say(1440, '去玩白房间吧');
+    await say(11, '这局去玩白房间吧', roleplay:true);
+    await say(-1, '现在玩白房间吧');
+    await say(7, '群友说：“去玩白房间吧。”');
+    await say(6, '今天如果去吃火锅');
+    expect(await load(), isEmpty);
+    await say(5, '去玩白房间吧');
+    await say(4, '别玩白房间了');
+    await say(3, '白房间的游戏画面很漂亮');
+    await say(2, '去玩白房间吧，别玩白房间了');
+    await say(1, '算了。');
+    final history = (jsonDecode(await load()) as List).cast<Map>();
+    expect(history, hasLength(5));
+    expect(history.first['mentions'], ['white_room']);
+    expect(history[1]['excluded'], ['white_room']);
+    expect(history[1].containsKey('mentions'), isFalse);
+    expect(history[2]['text'], '白房间的游戏画面很漂亮');
+    expect(history[3]['excluded'], ['white_room']);
+    expect(history[3].containsKey('mentions'), isFalse);
+    expect(history.last['text'], '算了。');
+    await db.setSetting('conversation_context_reset_at', now.millisecondsSinceEpoch.toString());
+    expect(await load(), isEmpty);
+    expect((await db.recentMessages()).any((m) => m.content == '别玩白房间了'), isTrue);
+  });
 
   test('explicit exclusion beats inherited choice, alias, planner and fallback guesses', () {
     String target(String text,{String old='去钓鱼'}) => CedarConversationTarget.recentGameId(

@@ -73,6 +73,10 @@ class ProactiveSelectionResult {
   final double oldContextPenalty;
   final double opportunityBoost;
 
+  // MCP presentation may be a social share. The initial claim is for play;
+  // its result identifies any puzzle question actually written to chat.
+  String get recordedIntentKind => behaviorKind == 'play_game' ? behaviorKind : intentKind;
+
   // A re-ranked or reclassified candidate should never inherit another
   // candidate's repetition history. Similar intent need not mean same topic.
   String repetitionHintFor(String finalIntentKind) {
@@ -432,6 +436,30 @@ class ProactiveSelectionPolicy {
   static bool _isRest(DesireIntent intent) =>
       intent.drive == DriveKey.fatigue || intent.wantAction == 'rest';
 
+  // A game action can consume the heartbeat and incur another-play friction
+  // without completing a step, let alone contacting the user.
+  static const _gameAttempts = {
+    'no_available_game': 'blocked',
+    'invalid_game_choice': 'failed',
+    'game_refused': 'blocked',
+    'parameter_rejected': 'failed',
+    'puzzle_question_not_delivered': 'failed',
+  };
+
+  static String gameOutcomeStatus(String state) {
+    final attempt = _gameAttempts[state];
+    if (attempt != null) return attempt;
+    if (const {
+      'not_due', 'no_continuation', 'waiting', 'action_in_progress',
+      'resume_checkpoint_missing', 'autonomous_session_already_active',
+      'autonomous_session_complete', 'play_clock_changed', 'user_task_active',
+    }.contains(state) || state.startsWith('continuation_')) return 'wait';
+    if (state.endsWith('failed')) return 'failed';
+    if (state.contains('not_authorized') || state.contains('missing') ||
+        state == 'anti_addiction_locked') return 'blocked';
+    return 'completed';
+  }
+
   static String behaviorKindFor(
     DesireIntent intent, {
     String sourceType = '',
@@ -547,13 +575,34 @@ class ProactiveSelectionPolicy {
       if (age.isNegative || age > const Duration(hours: 24)) continue;
       final previousBehavior = event['behavior_kind']?.toString() ?? '';
       final previousStatus = event['status']?.toString() ?? '';
+      var previousIntent = event['intent_kind']?.toString() ?? '';
+      final reason = event['reason_tag'];
+      final repeatPlay = previousBehavior == 'play_game' && behaviorKind == 'play_game';
+      final playRetry = repeatPlay && _gameAttempts[reason] == previousStatus;
       // A cooldown is evidence that an action really happened, not that it was
       // merely selected. Gate waits, unavailable tools, failures and rest must
       // not pretend that a topic was already handled.
-      if (previousStatus != 'completed' ||
+      if ((previousStatus != 'completed' && !playRetry) ||
           previousBehavior == 'rest' ||
           previousBehavior == 'wait') {
         continue;
+      }
+      if (previousBehavior == 'play_game') {
+        if (repeatPlay) {
+          // Retain the previous pacing of another attempt, even on refusal.
+          previousIntent = intentKind;
+        } else if (const {'puzzle_ask', 'delivered', 'send_uncertain'}.contains(reason)) {
+          // Puzzle help writes to private chat before notifying. A missing
+          // notification does not undo that contact. Other shares have
+          // their own game_share receipt and must not be inferred from play.
+          previousIntent = 'social_share';
+        } else if (previousIntent == 'play_game' || _gameAttempts.containsKey(reason) ||
+            const {'played_one_step', 'game_query', 'guide_ready',
+              'guide_refreshed', 'invitation_staged'}.contains(reason)) {
+          // Pre-upgrade rows can say social_share even for local work.
+          // Preserve ambiguous historical rows unless the result is known.
+          continue;
+        }
       }
       if (previousBehavior == 'public_web_discovery' &&
           behaviorKind == previousBehavior &&
@@ -576,7 +625,7 @@ class ProactiveSelectionPolicy {
           age < const Duration(hours: 6)) {
         return 1.0;
       }
-      if ((event['intent_kind']?.toString() ?? '') == intentKind &&
+      if (previousIntent == intentKind &&
           age < const Duration(minutes: 90)) {
         // Keep the larger of the two charges for this send. Another event
         // can still impose its full cooldown, regardless of iteration order.

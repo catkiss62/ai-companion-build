@@ -2,6 +2,12 @@
 
 核对基线：2026-12-15 / +586。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.18 选游建议和真实进展
+
+[近期聊天](../../lib/core/mcp/cedar_conversation_context.dart)把 24 小时内最近 12 条中的有效依据按顺序交给原选游模型，保留原话、提及和排除。检查重置时间、来源及 QQ 发言归属。提过再撤回不应继续算近期推荐，也不会永久禁玩。明确暂停、疲劳、偏好、实际目录及游戏权限仍单独生效。
+
+[奖柜回执](../../lib/core/mcp/cedar_arcade_receipt.dart)由游戏事件复用。明确没换到、已经持有、余额或次数不足、只读查询均不能凭通用工具成功增加游戏进展。实际消耗与尝试照记，定时任务和中断恢复也走同一判断。未知成功文案仍有误判可能，不能靠反复下单确认。联查[主动联系](AUTONOMY.md)与[成组验证](VERIFICATION.md)。
+
 ## R29.7.13 按游戏来源处理拒读
 
 [游戏记录查询](../../lib/core/agent/game_record_query.dart)可能早于规划器运行。本地直达、来源排除、上轮话题和重试复用[拒绝读取判断](../../lib/core/agent/read_instruction.dart)。明确要求“别核对山谷最近一竿”时不得从预判或旧话题恢复该查询。明确另查游戏厅时保留独立入口，不能因山谷被排除就把其他游戏也关闭。用[模拟设备](../../test/valley_fishing_test.dart)、[记录查询](../../test/game_record_query_test.dart)和[主聊执行](../../test/r2972_game_route_test.dart)一起核对。

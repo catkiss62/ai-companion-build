@@ -5980,6 +5980,7 @@ class AppDatabase {
         'intent_kind',
         'topic_hash',
         'status',
+        'reason_tag',
         'started_at',
         'finished_at',
       ],

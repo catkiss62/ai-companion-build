@@ -71,7 +71,8 @@ abstract final class CedarExecutionRepair {
       if (event.kind != 'outcome' && event.kind != 'failure') continue;
       if (CedarActionFeedback.parameterError(event.summary)) { failures.add(event); }
       else if (event.kind == 'outcome' && event.isQueryFor(session.gameId) == false &&
-          !CedarActionFeedback.noProgress(event.summary)) { failures.clear(); }
+          !CedarActionFeedback.noProgress(event.summary) &&
+          !event.declinedPurchase(session.gameId)) { failures.clear(); }
     }
     return failures;
   }

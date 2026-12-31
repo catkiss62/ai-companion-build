@@ -59,10 +59,7 @@ abstract final class CedarSoloChoice {
       _pending.hasMatch(session.lastOutcome);
 
   static bool _played(String gameId, CedarGameEvent event) =>
-      event.kind == 'outcome' &&
-      event.isQueryFor(gameId) == false &&
-      CedarSoloEpisodePolicy.isStateChangingAction(event.action) &&
-      !CedarActionFeedback.noProgress(event.summary);
+      event.countsAsProgress(gameId);
 
   // Only offer the existing local pause/browse options when the last real
   // move was already settled. A timeout or a lost write is never settlement.
@@ -75,8 +72,8 @@ abstract final class CedarSoloChoice {
       if (e.summary.isEmpty || _pending.hasMatch(e.summary)) return false;
       if (!matchedLast && !game.lastOutcome.startsWith(e.summary)) return false;
       matchedLast = true;
-      if (e.kind == 'failure' &&
-          CedarActionFeedback.repairableRejection(game.gameId, e.action, e.summary)) {
+      if (e.declinedPurchase(game.gameId) ||
+          e.kind == 'failure' && CedarActionFeedback.repairableRejection(game.gameId, e.action, e.summary)) {
         refused++;
         continue;
       }

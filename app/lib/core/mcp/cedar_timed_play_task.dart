@@ -9,8 +9,6 @@ import '../agent/turn_execution_store.dart';
 import '../models/desire_state.dart';
 import 'cedar_play_session_policy.dart';
 import 'cedar_play_transition_log.dart';
-import 'cedar_game_protocol.dart';
-import 'cedar_solo_episode_policy.dart';
 import 'cedar_toy_activity.dart';
 
 /// A user-authorized task is metadata for the existing Cedar continuation
@@ -433,11 +431,7 @@ class CedarTimedPlayTaskStore {
   // Use the same test both live and during recovery. An MCP outcome records
   // receipt of a reply, even when the game explicitly declined to advance.
   static bool _countsProgress(String gameId, CedarGameEvent event) =>
-      event.kind == 'outcome' && event.isQueryFor(gameId) == false &&
-      CedarSoloEpisodePolicy.isStateChangingAction(event.action) &&
-      !const {'wait', 'poll'}.contains(event.action) &&
-      !CedarPlatformActionPolicy.explicitlyRejected(event.summary) &&
-      !CedarActionFeedback.noProgress(event.summary);
+      event.countsAsProgress(gameId);
 
   Future<void> recordProgress(CedarGameSession session) async {
     if (session.events.isEmpty) return;

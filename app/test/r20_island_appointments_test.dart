@@ -209,10 +209,89 @@ void main() {
       {...promise('丁', '书店见面'), 'when_zh': '改到明天'},
       promise('戊', '中午一起去书店，改到东街了'),
       promise('己', '中午一起去书店，改成三点'),
+      promise('庚', '取消在海边见面的约定'),
+      promise('辛', '原本不取消，后来还是取消了海边见面'),
+      {...promise('壬', '下雨也不取消，在海边见面'), 'cancelled': true},
+      {...promise('癸', '下雨也不取消，在海边见面'), 'state': 'cancelled'},
     ];
     await check();
     expect(host.wakes, 0);
     expect(await service.appointmentCue('fish', 'A', epoch, {}), isEmpty);
+  });
+
+  for (final (what, when) in [
+    ('下雨也不取消，在海边见面', ''),
+    ('在海边见面，我带上书店买的明信片', '今天中午，不会改期'),
+    ('不在书店见面，约在海边见面', ''),
+  ]) {
+    test('R29.7.18 one chance to consider the original promise: $what', () async {
+      meets = [];
+      ties = [{...promise('甲', what), 'when_zh': when}];
+      busy = true;
+      await check();
+      final cue = await service.appointmentCue('fish', 'A', epoch, {});
+      expect(cue, contains(what));
+      if (when.isNotEmpty) expect(cue, contains(when));
+      expect(cue, contains('否定和改口'));
+      expect(host.wakes, 0);
+      busy = false;
+      line = '正在前往书店';
+      await check();
+      expect(host.wakes, 0);
+      line = '在书店';
+      await check();
+      await check();
+      expect(host.wakes, 1);
+      final row = (await db.query('island_meeting_checks')).single;
+      expect(row['requested'], 1);
+      expect(row['planned'], 0);
+      expect(row['arrived'], 0);
+    });
+  }
+
+  for (final destination in ['海边', '书店']) {
+    test('R29.7.18 only the actual meeting place covers the wake: $destination', () async {
+      meets = [];
+      ties = [promise('甲', '在海边见面，我带上书店买的明信片')];
+      line = '在海边';
+      await check();
+      expect(host.wakes, 0);
+      await service.recordAppointmentPlan('fish', epoch, {
+        'answer': jsonEncode({'world': {'do': 'walk', 'to': destination}}),
+      });
+      line = '在港口';
+      await check();
+      await check();
+      final same = destination == '海边';
+      expect(host.wakes, same ? 0 : 1);
+      final row = (await db.query('island_meeting_checks')).single;
+      expect(row['planned'], same ? 1 : 0);
+      expect(row['requested'], same ? 0 : 1);
+      expect(row['arrived'], 0);
+    });
+  }
+
+  test('R29.7.18 a shorter place name is not proof of being at the rendezvous', () async {
+    meets = [];
+    ties = [promise('甲', '去山间书店见面')];
+    line = '在山间书店';
+    await check();
+    expect(host.wakes, 0);
+    line = '在书店';
+    await check();
+    expect(host.wakes, 1);
+    expect((await db.query('island_meeting_checks')).single['arrived'], 0);
+  });
+
+  test('R29.7.18 a later formal stop is not the earlier postcard meeting', () async {
+    meets = [{...meeting(0), 'with': '甲', 'due': due ~/ 1000 + 3 * 3600}];
+    ties = [promise('甲', '在海边见面，我带上山间书店买的明信片')];
+    await check();
+    await check();
+    expect(host.wakes, 1);
+    final cue = await service.appointmentCue('fish', 'A', epoch, {});
+    expect(cue, contains('小手机已确认'));
+    expect(cue, contains('关系约定'));
   });
 
   test('distinct live promises keep separate deduplication keys', () async {

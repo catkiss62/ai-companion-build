@@ -160,6 +160,7 @@ class AgentToolResult {
     this.submittedArguments = const <String, Object?>{},
     this.historySources = const <QualifiedConversationSource>[],
     this.memoryToolLines = const [],
+    this.valleyFish,
     this.qqEvidence,
     this.goalSatisfied,
   });
@@ -168,6 +169,8 @@ class AgentToolResult {
   final AgentToolStatus status;
   final String displayText;
   final String promptData;
+  // Ephemeral, from the validated local read only. Never included in tool logs.
+  final String? valleyFish;
   final int resultCount;
   final String errorCode;
   /// Null is legacy/unknown, not proof that a multi-step user goal finished.

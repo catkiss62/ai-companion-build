@@ -268,6 +268,51 @@ void main() {
     expect(await shared('lamp'), -1);
   });
 
+  for (final (result, status, retry) in [
+    ('catalog_failed', 'failed', false),
+    ('no_available_game', 'blocked', true),
+    ('invalid_game_choice', 'failed', true),
+    ('game_refused', 'blocked', true),
+    ('game_query', 'completed', true),
+    ('played_one_step', 'completed', true),
+    ('invitation_staged', 'completed', true),
+  ]) {
+    test('R29.7.18 $result records game work without a contact penalty', () async {
+      await add('record', '没想到这回真的破纪录了。', kind: 'service');
+      final ticket = (await stories.offer(now))!;
+      final at = now.subtract(const Duration(minutes: 30));
+      ProactiveSelectionResult play(DateTime clock, List<Map<String, Object?>> history) =>
+          ProactiveSelectionPolicy.select(candidates: const [
+            DesireIntent(drive: DriveKey.curiosity, score: .76, reason: '自主游玩',
+                wantAction: 'play_game', reasonSource: 'mcp/cedar_game:desire'),
+          ], thoughtsById: const {}, recentBehaviors: history, now: clock)!;
+      final selected = play(at, const []);
+      expect(selected.recordedIntentKind, 'play_game');
+      Future<String?> claim() => app.claimAutonomousBehavior(
+          heartbeatKey: 'turn', behaviorKind: selected.behaviorKind,
+          sourceType: selected.sourceType, intentKind: selected.recordedIntentKind, now: at);
+      final id = await claim();
+      expect(id, isNotNull);
+      expect(await claim(), isNull);
+      await app.finishAutonomousBehavior(id, reasonTag: result, now: at,
+          status: ProactiveSelectionPolicy.gameOutcomeStatus(result));
+      expect(await claim(), isNull);
+      final history = await app.recentAutonomousBehaviors(now: now);
+      expect(history.single['status'], status);
+      expect(history.single['reason_tag'], result);
+      expect(play(now, history).cooldownPenalty, closeTo(retry ? .18 : .0, .0001));
+      expect(await app.recentDeliveredProactiveSourceTypes(now: now), isEmpty);
+      expect(await app.recentProactiveFeedback(), isEmpty);
+      final island = await rank(ticket);
+      expect(island.intent.score, closeTo(.69, .0001));
+      expect(island.cooldownPenalty, 0);
+      expect((await rank(ticket, sameGame: true)).cooldownPenalty, 0);
+      expect((await rank(ticket, rest: true)).intent.wantAction, 'rest');
+      expect(await shared('record'), 0);
+      expect(prompts, isEmpty);
+    });
+  }
+
   test('R29.7.11 replay two game shares before and after a reply', () async {
     await add('lamp', detail);
     await priorShare(180);
@@ -306,12 +351,23 @@ void main() {
     expect(result.intent.score, closeTo(.58, .0001));
     expect((await rank(ticket, sameGame: true)).cooldownPenalty, 1);
 
-    // A second, unrelated action must retain its own cooldown.
+    // Internal play cannot undo deduplication of the real share.
     final other = await app.claimAutonomousBehavior(
       heartbeatKey: 'played', behaviorKind: 'play_game', sourceType: 'mcp',
       intentKind: 'social_share', now: now.subtract(const Duration(minutes: 12)),
     );
-    await app.finishAutonomousBehavior(other, status: 'completed', reasonTag: 'played', now: now);
+    await app.finishAutonomousBehavior(other, status: 'completed', reasonTag: 'played_one_step', now: now);
+    expect((await rank(ticket)).cooldownPenalty, closeTo(.08, .0001));
+    // A separate puzzle question has a real chat write, even without a
+    // notification or a generic social-share feedback row.
+    final at = now.subtract(const Duration(minutes: 8));
+    final question = await app.claimAutonomousBehavior(heartbeatKey: 'puzzle',
+        behaviorKind: 'play_game', sourceType: 'mcp', intentKind: 'play_game', now: at);
+    await app.insertMessage(ChatMessage(id: 'cedar-puzzle-test', role: 'assistant', content: '给点提示？',
+        createdAt: at, isProactive: true, proactiveIntent: 'cedar_puzzle_help', expectsReply: true));
+    await app.finishAutonomousBehavior(question, status: 'completed', reasonTag: 'puzzle_ask', now: at);
+    expect((await app.messageById('cedar-puzzle-test'))?.content, '给点提示？');
+    expect(await app.recentProactiveFeedback(), hasLength(1));
     expect((await rank(ticket)).cooldownPenalty, closeTo(.18, .0001));
   });
 
@@ -454,19 +510,26 @@ void main() {
   });
 
   const own = '我竟然给每朵浪花都取了名字。';
-  Future<IslandStory> syncVisit({bool archive = false, bool isPrivate = false}) async {
+  Future<IslandStory> syncVisit({bool archive = false, bool isPrivate = false,
+      String summary = '在海边散步。', bool spoke = true}) async {
     final visit = {
       'state': 'done', 'place': 'isle', 'visit_id': 'v_1',
       'with': {'fish_id': 'other', 'name': '同伴'},
-      'summary': '在海边散步。',
+      'summary': summary,
+      if (!spoke) 'lines': 1,
       if (isPrivate) 'private': true,
     };
-    const dialogue = [
+    final dialogue = [
       {'fish_id': 'other', 'text': '我竟然在这里碰见了你。'},
-      {'fish_id': 'fish1', 'text': '我的密码竟然被猜中了。'},
-      {'fish_id': 'fish1', 'private': true, 'text': '我竟然睡了整整半天。'},
-      {'fish_id': 'fish1', 'deleted': true, 'text': '我竟然忘记带书出门。'},
-      {'fish_id': 'fish1', 'text': own},
+      if (spoke) ...[
+        {'fish_id': 'fish1', 'text': '我的密码竟然被猜中了。'},
+        {'fish_id': 'fish1', 'private': true, 'text': '我竟然睡了整整半天。'},
+        {'fish_id': 'fish1', 'deleted': true, 'text': '我竟然忘记带书出门。'},
+        {'fish_id': 'fish1', 'draft': true, 'text': '我竟然写了一首歌。'},
+        {'fish_id': 'fish1', 'sent': false, 'text': '我竟然跳进了海里。'},
+        {'fish_id': 'fish1', 'recalled': true, 'text': '我竟然放飞了气球。'},
+        {'fish_id': 'fish1', 'text': own},
+      ],
     ];
     events = [{
       'kind': 'visit', 'id': 1, 'ts': now.millisecondsSinceEpoch ~/ 1000,
@@ -476,6 +539,45 @@ void main() {
     await service.dshBackground('n', 'sync', cancelled: () async => false);
     return (await stories.offer(now))!;
   }
+
+  // Isolate ranking from the later, voluntary share. A low-ranked story
+  // may lose in the scheduler; here we replay it only once it has won.
+  for (final (summary, score) in [
+    ('聊到海浪，挥手道别。', .27),
+    ('聊到海浪，吹得好凉快，挥手道别。', .76),
+  ]) {
+    test('R29.7.18 confirmed own detail survives a greeting summary at $score', () async {
+      final ticket = await syncVisit(summary: summary);
+      expect(IslandStories.impulse(ticket), score);
+      expect(ticket.fact, isNot(contains(own)));
+      decision = {'share': true, 'rich': true, 'thought': '想起海边的小事', 'text': own};
+      expect(await deliver(ticket), ticket.id);
+      expect(prompts.single['本人公开发言'], own);
+      expect(requests, ['events']);
+      expect(outbox.drafts, [own]);
+      expect((await app.messageById(ticket.id))!.content, own);
+      expect(await shared(ticket.row['rid'] as String), isPositive);
+      expect(await stories.offer(now), isNull);
+    });
+  }
+
+  test('R29.7.18 an available detail never promotes a greeting-only draft', () async {
+    final ticket = await syncVisit(summary: '聊到海浪，吹得好凉快，挥手道别。');
+    decision = {'share': true, 'rich': true, 'thought': '想说一件事', 'text': '聊到海浪，挥手道别。'};
+    expect(await deliver(ticket), isNull);
+    expect(prompts.single['本人公开发言'], own);
+    expect(outbox.drafts, isEmpty);
+    expect(await app.messageById(ticket.id), isNull);
+  });
+
+  test('R29.7.18 another speaker cannot supply our share hint or a claimed reply', () async {
+    final ticket = await syncVisit(spoke: false);
+    decision = {'share': true, 'rich': true, 'thought': '想说一件事', 'text': '我说了一句话。'};
+    expect(await deliver(ticket), isNull);
+    expect(prompts.single.containsKey('本人公开发言'), isFalse);
+    expect(outbox.drafts, isEmpty);
+    expect(await app.messageById(ticket.id), isNull);
+  });
 
   for (final archive in [false, true]) {
     test('one confirmed public line, no extra read or stored transcript (archive=$archive)', () async {

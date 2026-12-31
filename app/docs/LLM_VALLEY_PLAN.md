@@ -2,6 +2,12 @@
 
 2026-12-29 · **主 App 0.42.388+632 [已构建](https://github.com/catkiss62/ai-companion-build/actions/runs/52527643786)，山谷沿用 +5，待真机复测。** 已安装的 R29.5 能手动核对，单问答对，复合提问曾误选游戏厅。本文记录方向和验收条件，过程与验证依据见[项目总账](ledger/AI_Companion_总账_v4.md)。上游 [DightEndless/LLMValley](https://github.com/DightEndless/LLMValley) · [固定 v0.2.0](https://github.com/DightEndless/LLMValley/releases/tag/v0.2.0) · [最新发布](https://github.com/DightEndless/LLMValley/releases/latest)。
 
+## R29.7.18 既有查询的短答来源
+
+主 App +635 后的开发分支改动，山谷仍为 +5。单独查到最近一竿后，工具将核验过的鱼名临时传给生成流程。最终正文第一处匹配子句的 SHA-256 摘要值写入原有消息上下文的可选字段 valley_clause_v1，仍需 valley_cast_v1。没有另存鱼名、工具正文或存档标识。查到鱼名只说明有对应来源，不证明鱼已入包。旧档和中断稿没有这一摘要值，只沿用已识别的动作或游戏规范跑鱼表述，无法可靠还原孤立鱼名。
+
+[记忆和梦境](maintenance/MEMORY.md)按原话、整理候选和引用分别核对。真机对照跑鱼、只答鱼名、换话题谈晚饭、拒读、缺失存档和普通聊天召回。本轮未增加权限、写档或自主游玩。
+
 ## 一分钟接班
 
 - 目标是手机上能独立游玩的山谷。你有空可以加入，小鲸鱼也能自己玩。主 App 和游戏各有存档，一方关闭、卸载或更新失败，另一方仍能使用。鱼缸岛继续保留。

@@ -22,6 +22,9 @@ class CedarConversationTarget {
     r'(?:撤回|撤销|取消)(?:刚才|之前|上面|这个|那句|这句|刚刚|前面)?(?:说的|的)?(?:话|要求|命令|指令|请求|操作|那句话)?)'
     r'(?:了|吧|啊|啦)?$');
 
+  static bool withdrawsReference(String text) =>
+      _withdraw.hasMatch(text.trim().replaceFirst(RegExp(r'[，,。；;！!？?.]+$'), '').trimRight());
+
   static bool pauseVetoed(String text) {
     var blocked = false;
     for (final part in text.split(RegExp(r'[，,。；;！!？?\n]+'))) {

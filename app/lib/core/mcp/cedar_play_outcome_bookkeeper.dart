@@ -7,7 +7,6 @@ import '../database/app_database.dart';
 import '../desire/desire_satisfaction_ledger.dart';
 import '../desire/fatigue_affect_controller.dart';
 import '../models/desire_state.dart';
-import 'cedar_game_protocol.dart';
 import 'cedar_solo_episode_policy.dart';
 import 'cedar_toy_activity.dart';
 import 'cedar_live_share_policy.dart';
@@ -77,11 +76,9 @@ class CedarPlayOutcomeBookkeeper {
     required McpToolOutcome outcome,
     required CedarPlayBookkeepingOrigin origin,
   }) async {
-    final successfulStateChange =
-        !outcome.isError && !CedarPlatformActionPolicy.explicitlyRejected(outcome.text) &&
-        !CedarActionFeedback.noProgress(outcome.text) &&
-        session.events.isNotEmpty && session.events.last.isQueryFor(session.gameId) == false &&
-        CedarSoloEpisodePolicy.isStateChangingAction(action);
+    final successfulStateChange = !outcome.isError && session.events.isNotEmpty &&
+        session.events.last.action == action &&
+        session.events.last.countsAsProgress(session.gameId, fullText: outcome.text);
     final realtime = (session.mode.supportsSharedParticipation &&
             session.invitationApproved) ||
         session.hasPendingRoomMessage ||

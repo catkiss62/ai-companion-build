@@ -158,6 +158,7 @@ void main() {
       final result = await ValleyFishingTool.run(d.link, question, () async => true);
       expect(result.status, AgentToolStatus.succeeded);
       expect(result.resultCount, 1);
+      expect(result.valleyFish, outcome == 'caught' || outcome == 'escaped' ? '鲫鱼' : null);
       expect(result.promptData, contains(role));
       expect(result.promptData, contains('我在拉拉米山谷'));
       expect(result.promptData, contains('第1天 08:30'));

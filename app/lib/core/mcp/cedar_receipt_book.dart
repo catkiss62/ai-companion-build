@@ -100,9 +100,7 @@ class CedarReceiptNote {
       facts.add({'kind': 'parameter', 'at': stamp});
     }
     if (game == 'arcade') {
-      final raw = params['command'];
-      final command = action == 'cmd' && raw is String &&
-          params.keys.every((k) => k == 'slot' || k == 'command') ? raw : '';
+      final command = CedarArcadeReceipt.commandFor(action, params);
       final result = CedarArcadeReceipt.parse(
           command: command, text: text, failed: failed);
       // Keep the verified lookup route independently of the observed amount.

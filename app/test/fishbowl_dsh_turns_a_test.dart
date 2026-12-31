@@ -436,6 +436,30 @@ void main() {
     },
   );
 
+  test('R29.7.18 current photo week and separate song balance reach the agency model', () async {
+    await visit.store.configure(_name, 150, {...islandQuotas, 'song': 1});
+    await visit.run('agency', {'action': 'none'});
+    final first = visit.prompts.single;
+    expect(first, contains('本周还剩1天（含今天）'));
+    expect(first, isNot(contains('之后几天')));
+    expect(first, contains('岛内点歌本机本周剩余1/1次，费用计入日常消费参考。'));
+    for (final category in ['photo', 'song']) {
+      await visit.db.insert('island_media_requests', {
+        'fish': _name, 'ref': 'pending_$category', 'category': category,
+        'phase': 'making', 'week': islandWeek(visit.now),
+        'reserved_until': visit.now.millisecondsSinceEpoch + 60000,
+      });
+    }
+    visit.id = 'ot_02';
+    await visit.run('agency', {'action': 'none'});
+    final next = visit.prompts.last;
+    expect(next, contains('另有1单制作中'));
+    expect(next, contains('岛内点歌本机本周剩余0/1次，费用计入日常消费参考。'));
+    expect(next, isNot(matches('之后几天|抓紧|pending_song')));
+    expect(visit.calls, 2);
+    expect(await visit.db.query('media_orders'), isEmpty);
+  });
+
   test(
     'only agency receives a soft App preference, no extra decision request',
     () async {

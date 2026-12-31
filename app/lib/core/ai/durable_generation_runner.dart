@@ -54,6 +54,7 @@ import '../agent/arcade_record_read.dart';
 import '../agent/game_record_query.dart';
 import '../agent/game_chat_route.dart';
 import '../valley/valley_fishing.dart';
+import '../memory/valley_memory_origin.dart';
 import '../agent/agent_tool_runner.dart';
 import '../agent/agent_task_loop.dart';
 import '../agent/agent_tool_text_envelope.dart';
@@ -384,6 +385,7 @@ class DurableGenerationRunner {
     var creativePlayEvidence = const CreativePlayEvidence();
     var generationFormContext = const FormContextSnapshot();
     var generationWorldBook = '';
+    String? verifiedFish;
     final preparedAgentAttachments = <MessageAttachment>[];
     final preparedAgentMediaUsageKeys = <String>[];
     final visibleTranscript = VisibleReasoningTranscript();
@@ -2174,6 +2176,7 @@ $finalGenerationReminder
             agentToolResults.last.status == AgentToolStatus.succeeded &&
             agentToolResults.last.resultCount == 1) {
           generationWorldBook = promptBuild.worldBookContext.encode(verifiedValleyCast: true);
+          verifiedFish = agentToolResults.last.valleyFish;
         }
       }
       final islandReply = gameQuery != null ? null : await privateIsland?.run(
@@ -2938,6 +2941,10 @@ $finalGenerationReminder
         invalidPlan:agentLoopInvalidPlan);
       if (expressingIsland && !await privateIsland!.current) {
         throw const GenerationSuspendedException('本轮岛上绑定已切换');
+      }
+      if (verifiedFish != null) {
+        generationWorldBook = promptBuild.worldBookContext.encode(verifiedValleyCast: true,
+            verifiedClause: ValleyMemoryOrigin.answerClause(finalContent, verifiedFish));
       }
       final baseAssistant = ChatMessage(
         id: job.assistantMessageId,

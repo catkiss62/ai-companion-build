@@ -47,6 +47,43 @@ DesireIntent intent({
 void main() {
   final now = DateTime.utc(2026, 8, 29, 8);
 
+  test('R29.7.18 recognize old game-only results while preserving contacts and uncertain receipts', () {
+    const offer = DesireIntent(drive: DriveKey.social, score: .69, reason: '岛上经历',
+        wantAction: 'share_thought', reasonSource: 'fishbowl_share');
+    double after(String reason, {String kind = 'social_share', int minutes = 30}) =>
+        ProactiveSelectionPolicy.select(candidates: const [offer], thoughtsById: const {}, now: now,
+          recentBehaviors: [{
+            'behavior_kind': 'play_game', 'source_type': 'mcp', 'status': 'completed',
+            'intent_kind': kind, 'reason_tag': reason,
+            'started_at': now.subtract(Duration(minutes: minutes)).millisecondsSinceEpoch,
+          }])!.intent.score;
+    for (final tag in ['no_available_game', 'invalid_game_choice', 'played_one_step', 'guide_ready',
+      'game_refused', 'invitation_staged', 'puzzle_question_not_delivered']) {
+      expect(after(tag), closeTo(.69, .0001), reason: tag);
+    }
+    for (final tag in ['puzzle_ask', 'delivered', 'send_uncertain']) {
+      for (final kind in ['social_share', 'play_game']) {
+        expect(after(tag, kind: kind), closeTo(.51, .0001), reason: tag);
+        expect(after(tag, kind: kind, minutes: 90), closeTo(.69, .0001), reason: tag);
+      }
+    }
+    expect(after('unclassified_legacy_result'), closeTo(.51, .0001));
+    expect(after(''), closeTo(.51, .0001));
+  });
+
+  test('R29.7.18 play, resume and reset are separate from a real game share', () {
+    for (final action in ['play_game', 'play_game_session', 'resume_game_session',
+      'resume_game', 'self_reset_and_resume', 'share_thought', 'wildcard_share']) {
+      final choice = ProactiveSelectionPolicy.select(candidates: [
+        DesireIntent(drive: DriveKey.curiosity, score: .75, reason: '活动',
+            wantAction: action, reasonSource: 'mcp/cedar_game:fishing'),
+      ], thoughtsById: const {}, now: now)!;
+      final share = action == 'share_thought' || action == 'wildcard_share';
+      expect(choice.behaviorKind, share ? 'game_share' : 'play_game');
+      expect(choice.recordedIntentKind, share ? 'social_share' : 'play_game');
+    }
+  });
+
   test('R29.7.16 no offer is not a decision to wait', () {
     expect(ProactiveSelectionPolicy.select(candidates: const [], thoughtsById: const {}, now: now), isNull);
     final waiting = ProactiveSelectionPolicy.select(

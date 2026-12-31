@@ -2,6 +2,17 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## R29.7.18 游戏和岛上自主选择
+
+~~~sh
+flutter test --timeout 150s test/cedar_solo_choice_v042342_test.dart test/r19_cedar_intent_test.dart test/r19_cedar_state_test.dart test/cedar_proactive_delivery_v042104_test.dart
+flutter test --timeout 150s test/proactive_selection_policy_v0403_test.dart test/island_share_quality_v595_test.dart test/r20_island_appointments_test.dart
+flutter test --timeout 150s test/fishbowl_spending_v597_test.dart test/fishbowl_dsh_turns_a_test.dart test/r20_island_billing_test.dart
+flutter test --timeout 150s test/valley_fishing_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/r2972_game_route_test.dart
+~~~
+
+按顺序核对改口、暂停和奖柜拒绝，尝试未发送与猜谜已求助，本人可公开原话与撤回，不取消与次要地点，周日到周一及点歌余量，跑鱼短答与同轮晚饭。模拟服务不能验证实际到账、到达、送达或模型选择。
+
 ## R29.7.17 QQ 的资料、发言人与回复对象
 
 ~~~sh

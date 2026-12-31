@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.7.18 游戏尝试与私聊联系
+
+[主动引擎](../../lib/core/desire/proactive_engine.dart)保留选游意图和结果，近期记录投影读取已有 reason_tag。[分享冷却](../../lib/core/desire/proactive_selection_policy.dart)依据是否联系过用户。目录无可玩项、选择无效、仅在本机玩或查询都可能留下尝试，未发消息不应压低其他分享机会。继续计算投入、疲劳和重试限制。猜谜求助写入私聊、已送达、发送结果不确定以及无法区分的旧记录仍保守防重。不要由一次本机游戏推断已打扰用户，也不要由发送失败反推游戏未执行。
+
 ## R29.7.17 分享 QQ 见闻给本人
 
 [领取和候选筛选](../../lib/integrations/qq_private/qq_share_store.dart)共用冷却检查。[当前 QQ 领取](../../lib/core/database/qq_share_contract.dart)在调用发送前遇到技术失败，记 generation_failed，其他见闻退避一分钟。明确 WAIT 记 skipped，发送前检查发现已失效按 interrupted 处理。原条目均不改道重发。已发、部分发送、归档未决、送达不明、权限失败与无法判断发送阶段的旧 failed 保留六小时保护。App 未发领取仍按 R29.7.16 处理。见[分享回放](../../test/qq_media_share_v042137_test.dart)。

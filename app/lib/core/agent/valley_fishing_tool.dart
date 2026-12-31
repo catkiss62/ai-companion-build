@@ -37,6 +37,7 @@ class ValleyFishingTool {
         toolId: id,
         status: snapshot.result == null ? AgentToolStatus.noResult : AgentToolStatus.succeeded,
         resultCount: snapshot.result == null ? 0 : 1,
+        valleyFish: snapshot.species,
         displayText: snapshot.result == null ? '山谷还没有已保存的钓鱼记录' : '已核对山谷最近一竿',
         promptData: snapshot.result == null
             ? '拉拉米山谷，${snapshot.summary}不能当作空竿，也不要沿用旧记录。'

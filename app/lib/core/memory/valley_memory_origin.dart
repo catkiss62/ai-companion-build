@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 
 import '../models/memory_item.dart';
 import '../models/world_book_turn_context.dart';
@@ -35,6 +36,46 @@ class ValleyMemoryOrigin {
 
   static bool castDetail(String text) => _cast.hasMatch(text);
 
+  // The runner supplies a validated species only for a successful isolated
+  // read. Keep a fingerprint of the reply clause, not the result or fish name.
+  static final _answerParts = RegExp(r'[，,。！？!?\n；;]+');
+  static String _digest(String s) => sha256.convert(utf8.encode(s.trim())).toString();
+
+  static String answerClause(String answer, String species) {
+    if (species.isEmpty) return '';
+    for (final part in answer.split(_answerParts)) {
+      if (part.contains(species) && !_other.hasMatch(part)) return _digest(part);
+    }
+    return '';
+  }
+
+  // Old saves have only the single-game receipt. Recover the game's own
+  // escaped-result format, without guessing the species from everyday speech.
+  static final _escaped = RegExp(r'^「[^」]{1,36}」跑掉了$');
+  static bool verifiedDetail(String text, String clause) =>
+      castDetail(text) || text.split(_answerParts).any((part) {
+        final s = part.trim();
+        return s.isNotEmpty && !_other.hasMatch(s) &&
+            (clause.isNotEmpty ? _digest(s) == clause : _escaped.hasMatch(s));
+      });
+
+  // A mixed answer can support two independent observations. Use the
+  // actual quoted clause for dream evidence, keeping ambiguous overlaps scoped.
+  static bool verifiedQuote(String text, String clause, String quote) {
+    if (quote.isEmpty || verifiedDetail(quote, clause)) return true;
+    final parts = text.split(_answerParts);
+    var matched = false;
+    for (final fragment in quote.split(_answerParts)) {
+      final piece = fragment.trim();
+      if (piece.isEmpty) continue;
+      for (final part in parts.where((p) => p.contains(piece))) {
+        if (verifiedDetail(part, clause)) return true;
+        matched = true;
+      }
+    }
+    return !matched;
+  }
+
   static bool experience(String text) {
     if (!_name.hasMatch(text) && !_game.hasMatch(text)) return false;
     return text.split(_parts).any((part) =>
@@ -65,9 +106,13 @@ class ValleyMemoryOrigin {
           RegExp(r'那次|那件事|那一竿|那条鱼|接着说|后来呢|然后呢').hasMatch(owner) &&
           topic(query));
 
-  static bool original(String content, String context) =>
-      experience(content) || (context.contains('valley_cast_v1') &&
-          WorldBookTurnContext.decode(context).valleyCast && castDetail(content));
+  static bool original(String content, String context) {
+    if (experience(content)) return true;
+    if (!context.contains('valley_cast_v1')) return false;
+    final provenance = WorldBookTurnContext.decode(context);
+    return provenance.valleyCast && !provenance.hasRoleplay &&
+        verifiedDetail(content, provenance.valleyClause);
+  }
 
   static const historyLabel = '原消息含拉拉米山谷游戏经历，游戏收获不代表现实经历';
 
@@ -76,6 +121,7 @@ class ValleyMemoryOrigin {
   static String ordinaryExcerpt(String text, String context,
       {required bool Function(String) matchesTopic}) {
     if (!original(text, context)) return text;
+    final source = WorldBookTurnContext.decode(context);
     final kept = StringBuffer();
     var from = 0, omitted = false;
     void keep(String part) {
@@ -92,6 +138,7 @@ class ValleyMemoryOrigin {
         // independently matched topics even if they use a common action verb.
         for (final clause in part.split(RegExp(r'(?<=[，,])'))) {
           if (matchesTopic(clause) && !castDetail(clause) &&
+              !(source.valleyCast && verifiedDetail(clause, source.valleyClause)) &&
               !_name.hasMatch(clause) && !_game.hasMatch(clause)) {
             keep(clause);
           } else {
@@ -111,7 +158,7 @@ class ValleyMemoryOrigin {
   }
 
   static ValleyMemoryOrigin forTurn(String user, String assistant,
-      {required bool verifiedCast}) {
+      {required bool verifiedCast, String clause = ''}) {
     final evidence = <String>[];
     // Only the generated answer can inherit a read's provenance. A player
     // talking about their own catch never proves the resident did it.
@@ -122,8 +169,14 @@ class ValleyMemoryOrigin {
       }
     }
     if (verifiedCast) {
-      evidence.addAll(assistant.split(_parts).where((s) =>
-          castDetail(s) && !_other.hasMatch(s) && !_unconfirmed.hasMatch(s.trim())));
+      for (final sentence in assistant.split(_parts)) {
+        if (_other.hasMatch(sentence) || _unconfirmed.hasMatch(sentence.trim())) continue;
+        if (castDetail(sentence)) {
+          evidence.add(sentence);
+        } else {
+          evidence.addAll(sentence.split(_answerParts).where((s) => verifiedDetail(s, clause)));
+        }
+      }
     }
     if (evidence.isEmpty && !topic(user) && !topic(assistant) && !verifiedCast) return none;
     return ValleyMemoryOrigin._(evidence,
@@ -157,10 +210,18 @@ class ValleyMemoryOrigin {
       if (text is! String || item['kind'] != 'shared_experience' ||
           (item['semantic'] ?? 'shared_experience') != 'shared_experience' ||
           (item['action'] ?? 'append') != 'append' || _other.hasMatch(text) ||
-          _project.hasMatch(text) || _unconfirmed.hasMatch(text) ||
-          !(castDetail(text) || _event.hasMatch(text))) continue;
-      if (_evidence.any((s) => castDetail(text) == castDetail(s) &&
-          (s.contains(text) || _same(text, s)))) indices.add(index);
+          _project.hasMatch(text) || _unconfirmed.hasMatch(text)) continue;
+      if (_evidence.any((s) {
+        // A terse verified answer can support a matching recollection even
+        // when just one side says “这一竿”. Keep distinct everyday clauses out.
+        if (!experience(s) && !castDetail(s)) {
+          if (castDetail(text)) return _same(text, s);
+          final detail = s.replaceAll(_remove, '');
+          return detail.isNotEmpty && text.replaceAll(_remove, '') == detail;
+        }
+        return (castDetail(text) || _event.hasMatch(text)) &&
+            castDetail(text) == castDetail(s) && (s.contains(text) || _same(text, s));
+      })) indices.add(index);
     }
     return indices;
   }

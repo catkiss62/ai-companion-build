@@ -20,6 +20,7 @@ import 'cedar_game_protocol.dart';
 import 'cedar_play_session_policy.dart';
 import 'cedar_play_transition_log.dart';
 import 'cedar_receipt_book.dart';
+import 'cedar_arcade_receipt.dart';
 import 'cedar_solo_episode_policy.dart';
 import 'cedar_solo_choice.dart';
 import 'cedar_state_merge.dart';
@@ -157,24 +158,46 @@ class CedarGameEvent {
 
   // Historical read_only describes transport safety. Derive progress from
   // complete inputs without rewriting the stored receipt or its fingerprint.
-  ({String command, int? slot})? _arcadeQuery(String gameId) {
+  Map<String, dynamic>? _arcadeParams(String gameId) {
     if (gameId != 'arcade' || action != 'cmd') return null;
     try {
       final args = jsonDecode(inputJson);
       if (args is! Map<String, dynamic>) return null;
-      final command = CedarPlatformActionPolicy.arcadeQueryCommand(gameId, action, args);
-      if (command == null) return null;
       final target = targetIdentity;
       if (target != null && (target.keys.any((k) => k != 'slot') ||
           target['slot'] != args['slot'])) return null;
-      return (command: command, slot: args['slot'] as int?);
+      return args;
     } on FormatException {
       return null;
     }
   }
 
+  ({String command, int? slot})? _arcadeQuery(String gameId) {
+    final args = _arcadeParams(gameId);
+    if (args == null) return null;
+    final command = CedarPlatformActionPolicy.arcadeQueryCommand(gameId, action, args);
+    return command == null ? null : (command: command, slot: args['slot'] as int?);
+  }
+
   bool? isQueryFor(String gameId) =>
       _arcadeQuery(gameId) != null ? true : isReadOnly;
+
+  // Use the same exact command and business receipt as the slot notebook.
+  // A refusal is still a real response, never a read or a replay permission.
+  bool declinedPurchase(String gameId) {
+    final params = _arcadeParams(gameId);
+    if (params == null) return false;
+    return CedarArcadeReceipt.parse(command: CedarArcadeReceipt.commandFor(action, params),
+        text: summary, failed: kind == 'failure').declinedPurchase;
+  }
+
+  // Apply the same progress test at commit, bookkeeping and timed recovery.
+  bool countsAsProgress(String gameId, {String? fullText}) =>
+      kind == 'outcome' && isQueryFor(gameId) == false &&
+      CedarSoloEpisodePolicy.isStateChangingAction(action) &&
+      !const {'wait', 'poll'}.contains(action) &&
+      !CedarPlatformActionPolicy.explicitlyRejected(fullText ?? summary) &&
+      !CedarActionFeedback.noProgress(fullText ?? summary) && !declinedPurchase(gameId);
 
   final List<String> contentKinds;
   final String viewerUrl;
@@ -2138,8 +2161,9 @@ class CedarToyActivityStore {
         mode: mode, goal: investigationGoal, actor: normalizedActor,
         serverTurn: explicitTurn?.nextActor ?? '', scheduled: scheduledWait || continuation != null,
         succeeded: !outcome.isError && !CedarPlatformActionPolicy.explicitlyRejected(fullText));
+    final declinedPurchase = event.declinedPurchase(gameId);
     final settled = resetSuccessful && !CedarPlatformActionPolicy.explicitlyRejected(fullText) &&
-        !CedarActionFeedback.noProgress(fullText);
+        !CedarActionFeedback.noProgress(fullText) && !declinedPurchase;
     final slot = CedarReceiptNote.slotFor(existing.guide, submittedParams);
     final receiptsBySlot = Map<String, CedarReceiptNote>.from(existing.receiptNotes);
     final reset = RegExp(r'(?:^|[_.:-])(new|reset|import)$', caseSensitive: false).hasMatch(action);
@@ -2236,13 +2260,7 @@ class CedarToyActivityStore {
             updatedAt: now,
           )
         : next;
-    final playedRound = !outcome.isError &&
-        !CedarPlatformActionPolicy.isGameQuery(gameId, action, submittedParams) &&
-        !CedarPlatformActionPolicy.explicitlyRejected(fullText) &&
-        !CedarActionFeedback.noProgress(fullText) &&
-        CedarSoloEpisodePolicy.isStateChangingAction(action) &&
-        !CedarPlatformActionPolicy.isResultSnapshot(action) &&
-        !const {'wait', 'poll'}.contains(action);
+    final playedRound = event.countsAsProgress(gameId, fullText: fullText);
     final reachedCandleEnding = gameId == 'candle' && !outcome.isError &&
         CedarToyActivityState.isCandleEnding(fullText) &&
         !CedarToyActivityState.isCandleEnding(existing.lastOutcome);
@@ -2257,7 +2275,7 @@ class CedarToyActivityStore {
       updatedAt: now,
     );
     state = _withExtractedNotices(state, storedNext, onlyEvent: event);
-    final receipts = outcome.isError || CedarPlatformActionPolicy.isGameQuery(gameId, action, submittedParams) ||
+    final receipts = outcome.isError || declinedPurchase || CedarPlatformActionPolicy.isGameQuery(gameId, action, submittedParams) ||
         CedarPlatformActionPolicy.explicitlyRejected(fullText) ||
         CedarPlatformActionPolicy.isPlatformAction(action) ? null :
         WishGameEvidence.append(raw: await db.getSetting(WishGameEvidence.key) ?? '',

@@ -25,6 +25,14 @@ class CedarArcadeReceipt {
   final String? alreadyOwned;
   final String? insufficient;
 
+  bool get declinedPurchase => alreadyOwned != null || insufficient != null;
+
+  static String commandFor(String action, Map<String,Object?> params) {
+    final raw = params['command'];
+    return action == 'cmd' && raw is String &&
+        params.keys.every((k) => k == 'slot' || k == 'command') ? raw : '';
+  }
+
   bool get isEmpty => winnings == null && prices.isEmpty &&
       owned.isEmpty && ownedNames.isEmpty;
 

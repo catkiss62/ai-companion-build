@@ -4,6 +4,8 @@
 
 ## 当前接班快照
 
+- 2026-12-31 · **R29.7.18 已修改，待无包回归。** `agent/v042107-review-recovery`，游戏和岛上自主选择、山谷短答来源。主 App 0.42.391+635 / schema 67，山谷 +5。R29.7.12～18 尚未合包。下一轮 R29.7.19 愿望、创作与兴趣，未启动。
+
 - 2026-12-31 · **R29.7.17 已推送，无包回归通过。** `agent/v042107-review-recovery`，本轮实现 [4d34ecd](https://github.com/catkiss62/ai-companion-build/commit/4d34ecd6e531732eb49af12fdffc425bda15dc09)，最终验证 [cd9480d](https://github.com/catkiss62/ai-companion-build/commit/cd9480dc5da622aa33d537a345654ef25552ff85)。[系统 #914](https://github.com/catkiss62/ai-companion-build/actions/runs/52844933216)和[文档 #670](https://github.com/catkiss62/ai-companion-build/actions/runs/52844933181)通过。QQ 资料、发言人和回复对象见[维护卡](../maintenance/QQ.md)。主 App 0.42.391+635 / schema 67、山谷 +5，+635 尚不含 R29.7.12～17，待合包真机验收。下一轮 R29.7.18 游戏和岛上自主选择，未启动。
 
 - 2026-12-31 · **R29.7.16 已推送，无包回归通过。** `agent/v042107-review-recovery`，最终代码和测试 [`c547f3b`](https://github.com/catkiss62/ai-companion-build/commit/c547f3bb59773bb922b16340ee1b3627a5fa8197)，[系统 #910 第二次运行](https://github.com/catkiss62/ai-companion-build/actions/runs/52826175973/attempts/2)和[文档 #665](https://github.com/catkiss62/ai-companion-build/actions/runs/52826175966)通过。已区分主动沉默、技术失败、用户回来、具体回复和私聊送达。主 App 0.42.391+635 / schema 67，山谷 +5。+635 尚不含 R29.7.12～16，待合包真机验收。下一轮 R29.7.17 QQ 的资料、发言人和回复对象，未启动。
@@ -8507,3 +8509,12 @@ P9 汇总后再按证据和影响面排修复轮次。可复现的错误与明�
 - **多群测试准备。** [ccefd49](https://github.com/catkiss62/ai-companion-build/commit/ccefd494144007b0e370254e4c8aa266b42730ab) 通过文档 #669、范围 #2372。[系统 #913](https://github.com/catkiss62/ai-companion-build/actions/runs/52841168203)的修订正反例、第 43 步分析和第 72 步 QQ 参与判断均通过。第 76 步新分享用例在准备第二群时触发 qq_options_stale。初始化已保存第一版，直接拿新建的第零版覆盖被拒。改由 QqOptions.update 在写入租期内基于最新设置增补第二群，断言两群均在，再验证技术退避。未修改运行时的设置保护。
 - **最终验证。** [cd9480d](https://github.com/catkiss62/ai-companion-build/commit/cd9480dc5da622aa33d537a345654ef25552ff85) 的[系统 #914](https://github.com/catkiss62/ai-companion-build/actions/runs/52844933216)、[文档 #670](https://github.com/catkiss62/ai-companion-build/actions/runs/52844933181)、[范围检查 #2373](https://github.com/catkiss62/ai-companion-build/actions/runs/52844933257)通过，build-apk 跳过。已核第 17、19、21、25、27、28、43、72、76、77、78 步，含镜头八组对照、记忆归属与修订、Dart 全量分析、QQ 档案与分享。Flutter 选择覆盖全部 745 个测试文件。本地受保护文件检查、27 个版本流程用例、30 个独立文档用例通过。
 - **验收边界。** 模拟验证同人连图与异人发图、12 秒分组边界、九人三条选路、已回复后旁听、混批重启后的迟到提及、名片乱序、本人偏好与修订、双群分享 59 秒和 1 分钟及 6 小时冷却。未连接真实 QQ 或付费模型，未出包。真机仍需看平台是否按不同事件独立提供昵称或空名片、迟到提及与回执顺序、图文实际理解及本人分享。拥挤时仍会节选，归属不明或只摘了半句的偏好可能不记。停在本轮，R29.7.18 未启动。
+
+## R29.7.18 游戏和岛上自主选择
+
+- **开工。** 2026-12-31，用户确认。起点 e9baeef，已核系统 #914 和文档 #670、#671 均通过。按[核心架构](../../../ARCHITECTURE.md)与验收表处理 P5-03～10，核对提议及撤回、尝试和进展、用户实际收到的分享、赴约依据、消费提示和山谷来源。保留疲劳和稳定偏好、主动沉默、预算、正式行程及防重。仅模拟外部服务，不执行真实操作或构建 APK。
+
+- **P5-03～05。** 近期建议按时序保留并过滤重置前和来源不合格的材料，交原选游模型判断改口，不永久排除喜好。奖柜原本可能把传输成功当进展，改为复用已有拒绝、已持有及额度结果，查询与真实游玩分记，联查定时、修复路径。主动记录区分意图、尝试和实际联系，未开局或仅本机游玩且未发送不占分享联系冷却，保留投入、疲劳、求助和发送不明防重。数据库仅给近期主动记录多读已有 reason_tag，复核单行差异后同步连接退役校验摘要，未动表结构。
+- **P5-06～09。** 更正原审查归因，最终寒暄判断读分享草稿，摘要只影响候选排序。用可公开本人原话、隐私、异人和撤回对照锁定行为，不改分享排序及准入。非正式约定保留“不取消”，核对见面地点与顺带提到的地点，保留正式行程、忙碌、在途和防重。点歌余量单列，周日或无拍照余量时不再提示留次数。只改事实提示，未改费用、额度或下单。
+- **P5-10。** 主 App 单独成功查到最近一竿时，使用已核验鱼名与最终回答匹配子句的摘要值，贯穿原话、记忆整理与梦境。独立复查发现带句号的晚饭引文会回落到整条出处，同鱼名晚饭也可能因两字重合误入游戏，已改为分片核对引用，并收紧短答匹配，补反例。没有新增模型调用、山谷自主游玩或存档迁移。仅有旧标记、中断稿、完全省略鱼名和动作的自由改写仍可能缺来源。未知回执、复杂改口或否定仍可能误判。
+- **复查入口。** [成组用例](../maintenance/VERIFICATION.md)及 [Cedar](../maintenance/CEDAR.md)、[主动](../maintenance/AUTONOMY.md)、[记忆](../maintenance/MEMORY.md)、[岛上指南](../FISHBOWL_TOWN_PLAN.md)、[山谷](../LLM_VALLEY_PLAN.md)。本地无 Flutter，运行证据以对应提交的无包工作流为准。

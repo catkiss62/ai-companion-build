@@ -71,6 +71,7 @@ class DreamStore {
       revision: DreamContract.number(row['source_revision']),
       formContextJson: row['form_context_json'] as String? ?? '',
       valleyCast: role == 'assistant' && provenance.valleyCast,
+      valleyClause: role == 'assistant' && provenance.valleyCast ? provenance.valleyClause : '',
       text: text,
       at: DreamContract.number(row['created_at']),
       fresh: fresh,
