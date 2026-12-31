@@ -169,6 +169,8 @@ void main() {
   }
 
   Future<LegacyIslandStories> story() async {
+    // Exercise identity checks inside the daytime sharing window.
+    now = now.copyWith(hour: 12, minute: 0, second: 0);
     await local.insert('island_stories', {
       'fish': 'fish1',
       'rid': 'event:visit:1',
