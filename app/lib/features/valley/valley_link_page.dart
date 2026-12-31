@@ -7,10 +7,14 @@ import '../../core/valley/valley_fishing.dart';
 import '../../core/valley/valley_notebook.dart';
 import '../../core/valley/valley_play.dart';
 import '../../core/valley/valley_sharing.dart';
+import '../../core/valley/valley_vision.dart';
 import 'valley_notebook_page.dart';
 
+enum _VisionAction { allow, status, revoke }
+
 class ValleyLinkPage extends StatefulWidget {
-  const ValleyLinkPage({super.key, this.link, this.play, this.sharing, this.decision, this.notebook});
+  const ValleyLinkPage({super.key, this.link, this.play, this.sharing, this.decision, this.notebook, this.vision});
+  final ValleyVision? vision;
   final ValleyDecisionGrant? decision;
   final ValleyNotebook? notebook;
   final ValleyFishingLink? link;
@@ -23,6 +27,10 @@ class ValleyLinkPage extends StatefulWidget {
 
 class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObserver {
   late final _link = widget.link ?? ValleyFishingLink.local(AppDatabase.instance);
+  late final _vision = widget.vision ??
+      (widget.link == null ? ValleyVision(AppDatabase.instance, link: _link) : null);
+  bool? _visionGranted;
+  String? _visionNotice;
   late final _notebook = widget.notebook ??
       (widget.link == null ? ValleyNotebook(AppDatabase.instance, link: _link) : null);
   late final _decision = widget.decision ?? (widget.link == null ? ValleyDecisionGrant(_link) : null);
@@ -67,6 +75,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       _playNotice = null;
       _shareNotice = null;
       _decisionNotice = null;
+      _visionNotice = null;
       _snapshot = null;
       _facts = null;
       _notice = null;
@@ -82,11 +91,13 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     } catch (_) {
       _notice = '无法读取本机绑定，请稍后重试。';
     }
+    await _readLocalVision();
     if (mounted) setState(() => _busy = false);
   }
 
   Future<bool> _confirm(String label, int day) async {
     if (!mounted) return false;
+    final epoch = _foreground;
     // Keep the read locked, but stop animating behind a consent dialog.
     setState(() => _confirming = true);
     try {
@@ -105,7 +116,8 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
           ],
         ),
       );
-      if (!mounted || accepted!=true) return false;
+      if (!mounted || epoch != _foreground || accepted!=true) return false;
+      if (_identity != null || _visionGranted == true) await _stopVision();
       if (_identity != null) {
         await _stopDecision();
         await _stopSharing();
@@ -135,6 +147,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     });
     try {
       if (disconnect) {
+        await _stopVision();
         await _stopDecision();
         await _stopSharing();
         final last = await _play?.disable();
@@ -163,6 +176,107 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     }
     if (mounted) setState(() => _busy = false);
   }
+
+  Future<void> _stopVision() async {
+    await _vision?.disable();
+    _visionGranted = false;
+    _visionNotice = null;
+  }
+
+  Future<void> _manageVision(_VisionAction action) async {
+    final vision = _vision;
+    if (_busy || vision == null) return;
+    final epoch = _foreground;
+    final identity = _identity;
+    bool here() => mounted && _foreground == epoch && _identity == identity;
+    setState(() { _busy = true; _visionNotice = null; });
+    try {
+      if (action == _VisionAction.revoke) {
+        // Never require a response from the other app to revoke local consent.
+        await _stopVision();
+        return;
+      }
+      final binding = await _link.bindingEpoch();
+      Future<bool> current() async => here() && identity != null && binding != null &&
+          await _link.binding() == identity && await _link.bindingEpoch() == binding && here();
+      if (!await current()) throw const FishingFailure('changed');
+      if (action == _VisionAction.status) {
+        final session = await vision.session(current);
+        final stage = await vision.lastStage();
+        if (!await session.current() || !here()) throw const FishingFailure('changed');
+        _visionNotice = stage == null ? '双方授权有效，暂无识图记录。' : '最近一次识图进度 · $stage';
+        return;
+      }
+      // Access metadata only. This never transfers an image or invokes a model.
+      final seen = await vision.access();
+      if (seen.identity != identity || !await current()) throw const FishingFailure('changed');
+      if (!mounted) return;
+      setState(() => _confirming = true);
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          scrollable: true,
+          title: const Text('允许小鲸鱼看这个存档的画面？'),
+          content: Text('当前绑定 · ${seen.identity.substring(0, 8).toUpperCase()} · ${seen.gameTime}\n\n'
+              '你问到时，或她在山谷游玩时，可按需查看保存点的俯视图、3D 风景和本人外观。她可以换个角度看，也可以再看细节。\n\n'
+              '图片和关注点交给第一通道识别，可能多次消耗订阅额度或官方余额。使用订阅时，仅在确认额度用尽后，才可转到已配置的 DeepSeek 官方接口。识别摘要可供当前聊天模型或游戏决策参考。\n\n'
+              '仅授权本机当前绑定。看图不会打开游戏界面或推进时间，也不会自动分享图片。关闭后，已发出的请求仍可能产生费用。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('确认授权识图')),
+          ],
+        ),
+      );
+      if (accepted != true) return;
+      if (!await current()) throw const FishingFailure('changed');
+      await vision.enable(seen, current);
+      if (here()) _visionNotice = '已允许第一通道识别本档画面。';
+    } catch (error) {
+      if (here()) _visionNotice = action == _VisionAction.revoke
+          ? '未能确认关闭，请重试。' : valleyVisionFailure(error);
+    } finally {
+      await _readLocalVision();
+      if (mounted) setState(() { _busy = false; _confirming = false; });
+    }
+  }
+
+  Future<void> _readLocalVision() async {
+    try {
+      _visionGranted = await _vision?.hasPermission();
+    } catch (_) {
+      _visionGranted = null;
+    }
+  }
+
+  Widget _visionPanel(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('山谷识图', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 8),
+        Text(switch (_visionGranted) {
+          true => '本机有授权记录，取图前还要核对山谷的许可和当前存档。换档或重新授权后请再次确认。',
+          false => '本机未授权。请先在山谷开启 AI 识图并授权保存点画面，再允许第一通道识别。',
+          null => '暂时无法核对本机授权，可尝试关闭或重新授权。',
+        }),
+        if (_visionNotice != null) Padding(
+          padding: const EdgeInsets.only(top: 8), child: Text(_visionNotice!),
+        ),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, runSpacing: 4, children: [
+          if (_identity != null && _visionGranted == true)
+            OutlinedButton(onPressed: _busy ? null : () => _manageVision(_VisionAction.status),
+                child: const Text('核对识图状态')),
+          if (_identity != null)
+            OutlinedButton(onPressed: _busy ? null : () => _manageVision(_VisionAction.allow),
+                child: Text(_visionGranted == false ? '允许山谷识图' : '重新授权识图')),
+          if (_visionGranted != false)
+            TextButton(onPressed: _busy ? null : () => _manageVision(_VisionAction.revoke),
+                child: const Text('关闭山谷识图')),
+        ]),
+      ]),
+    ),
+  );
 
   Future<void> _stopSharing() async {
     await _sharing?.disable();
@@ -528,6 +642,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
                   ),
                 ),
             ],
+            if (_vision != null && (_identity != null || _visionGranted == true)) _visionPanel(context),
             if (_identity != null && _decision != null) _decisionPanel(context),
             if (_identity!=null && _play!=null) _playPanel(context),
             if (_identity != null && _sharing != null) _sharingPanel(context),

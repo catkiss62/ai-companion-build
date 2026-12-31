@@ -34,18 +34,21 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
     init {
         channel.setMethodCallHandler { call, result ->
             val topic = call.arguments as? String
+            val view = ValleyViewContract.endpoint(call.method, call.arguments)
             when {
                 call.method == "releaseValleyPlay" && call.arguments == null ->
                     result.success(ValleyPlayConnection.release())
                 call.method == "playValley" -> play(call.arguments, result)
-                call.method != "latestFishing" && call.method != "savedFacts" -> result.notImplemented()
+                call.method in ValleyViewContract.methods && view == null ->
+                    result.error("unsupported_version", null, null)
+                view == null && call.method != "latestFishing" && call.method != "savedFacts" -> result.notImplemented()
                 call.method == "latestFishing" && call.arguments != null ->
                     result.error("unsupported_version", null, null)
                 call.method == "savedFacts" && !ValleyFishingContract.supports(topic) ->
                     result.error("unsupported_version", null, null)
                 Build.VERSION.SDK_INT < 31 -> result.error("unsupported_android", null, null)
                 active != null || !busy.compareAndSet(false, true) -> result.error("busy", null, null)
-                else -> start(result, topic)
+                else -> start(result, topic, view)
             }
         }
     }
@@ -78,7 +81,7 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
         return peer
     }
 
-    private fun start(result: MethodChannel.Result, topic: String?) {
+    private fun start(result: MethodChannel.Result, topic: String?, view: String?) {
         val signal = CancellationSignal()
         active = signal
         reply = result
@@ -88,7 +91,7 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
         thread(name = "valley-fishing-read", isDaemon = true) {
             var error: String? = null
             val data = try {
-                read(signal, topic)
+                read(signal, topic, view)
             } catch (failure: Exception) {
                 error = when (failure) {
                     is PackageManager.NameNotFoundException -> "not_installed"
@@ -139,25 +142,32 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
         pending.toList().forEach { it.stop() }
     }
 
-    private fun read(signal: CancellationSignal, topic: String?): Map<String, Any?> {
+    private fun read(signal: CancellationSignal, topic: String?, view: String?): Map<String, Any?> {
         val peer = verifyProvider()
         signal.throwIfCanceled()
-        val (withOrigin, opened) = ValleyFishingContract.open(topic) { endpoint ->
+        fun query(endpoint: String): Cursor? {
             signal.throwIfCanceled()
             if (endpoint == "v1/latest" && peer != verifyProvider()) throw ValleyReadFailure("untrusted_provider")
             val uri = Uri.parse("content://${ValleyFishingContract.AUTHORITY}/$endpoint")
-            app.contentResolver.query(uri, null, null, null, null, signal)
+            return app.contentResolver.query(uri, null, null, null, null, signal)
         }
+        // Unsupported visual grants never downgrade to a text or file read.
+        val (withOrigin, opened) = if (view != null) false to query(view)
+            else ValleyFishingContract.open(topic, ::query)
         val row = opened?.use { cursor ->
             if (!cursor.moveToFirst()) throw ValleyReadFailure("unsupported_version")
-            ValleyFishingContract.row(cursor.count, cursor.columnNames, topic, withOrigin) { index ->
+            fun field(index: Int): Any? =
                 when (cursor.getType(index)) {
                     Cursor.FIELD_TYPE_NULL -> null
                     Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(index)
                     Cursor.FIELD_TYPE_STRING -> cursor.getString(index)
+                    Cursor.FIELD_TYPE_BLOB ->
+                        if (view?.startsWith("v4/view/") == true && cursor.getColumnName(index) == "png")
+                            cursor.getBlob(index) else throw ValleyReadFailure("unsupported_version")
                     else -> throw ValleyReadFailure("unsupported_version")
                 }
-            }
+            if (view != null) ValleyViewContract.row(view, cursor.count, cursor.columnNames, ::field)
+            else ValleyFishingContract.row(cursor.count, cursor.columnNames, topic, withOrigin, ::field)
         } ?: throw ValleyReadFailure("unavailable")
         signal.throwIfCanceled()
         // Never use an answer across a package update or a change of authority owner.

@@ -386,6 +386,10 @@ class GameRecordQuery {
     return retry;
   }
 
+  // Reserves the private final-answer path without authorizing text archives.
+  static GameRecordQuery viewOnly(String text) => GameRecordQuery._(
+      text, const {GameSource.valley}, const {}, false, false, true, const {});
+
   static GameRecordQuery? parse(String raw) {
     final namedValley = _names[GameSource.valley]!.hasMatch(raw);
     if (!namedValley && !_outcome.hasMatch(raw) && !_records.hasMatch(raw) && !_views.hasMatch(raw)) {
@@ -504,6 +508,7 @@ class GameRecordQuery {
   /// A mismatched capability may be corrected once. Empty or failed reads
   /// never authorize searching other games for a more interesting answer.
   Future<String> answer({
+    bool separateViews = false,
     required List<String> recent,
     required bool arcadeRecent,
     required bool valleyBound,
@@ -528,7 +533,7 @@ class GameRecordQuery {
       '记录和游戏内当前状态可能不同，未核实的部分直说，不用旧聊天补全。',
       if (candidates.contains(GameSource.island))
         '鱼缸岛的战绩须与问题中的项目对应，项目不同不能推断本次鱼获。',
-      if (unsupported) '主 App 看不到拉拉米山谷的俯视图、3D 场景或人物形象。',
+      if (unsupported && !separateViews) '本轮没有取图，看不到具体画面。山谷与主 App 均单独授权后可按需识别保存点俯视图、3D 风景和本人外观。不能看实时界面。',
       if (named.contains(GameSource.valley) && !allows(GameSource.valley) && !unsupported)
         '山谷这项记录没有核实。',
     ];

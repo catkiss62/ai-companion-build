@@ -20,7 +20,7 @@ class FirstChannelTrace {
     'cedar_puzzle_question', 'cedar_room_dialogue', 'cedar_room_final_reply',
     'fishbowl_event_share', 'fishbowl_visit', 'fishbowl_agency',
     'fishbowl_chat_plan', 'fishbowl_recap', 'fishbowl_report',
-    'fishbowl_photo_vision',
+    'fishbowl_photo_vision', 'vision_valley',
     'creative_build', 'creative_inspiration', 'creative_visual_review',
     'creative_illustration_planning', 'creative_completion_final',
     'agent_tool_planning', 'commission_final_reply', 'commission_research_planning',

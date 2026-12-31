@@ -17,6 +17,8 @@ import '../storage/secure_config.dart';
 import 'valley_decision_grant.dart';
 import 'valley_fishing.dart';
 import 'valley_notebook.dart';
+import 'valley_game_views.dart';
+import 'valley_vision.dart';
 import 'valley_play.dart';
 
 typedef _Json = Map<String, Object?>;
@@ -24,7 +26,7 @@ typedef _Json = Map<String, Object?>;
 // Only the decision model sees the adopted traits and scoped, short notes.
 // Neither the original chat nor the notebook is returned to the game.
 List<_Json> _residentTurn(List<_Json> messages, Map<String, String> settings, bool automatic,
-    ValleyNotebookSnapshot? notes) {
+    ValleyNotebookSnapshot? notes, ValleyGameViews? visual) {
   final base = PersonalityCatalog.base(settings['personality_base_key'] ?? '');
   final posture = PersonalityCatalog.posture(settings['personality_posture_key'] ?? '');
   final identity = [
@@ -38,6 +40,7 @@ List<_Json> _residentTurn(List<_Json> messages, Map<String, String> settings, bo
     if (posture.key != PersonalityCatalog.noneKey) '与玩家相处时，${posture.description}',
     automatic ? '这段游戏由你自主发起。' : '这段游戏由用户推进，你决定角色怎么做。',
     '游戏里的事件和约定留在游戏情境中。按实际回执区分计划和经历。',
+    if (visual != null) '\n${visual.prompt}',
     if (notes != null) '\n主聊笔记仅供自己参考，不向居民复述。必要时查阅游戏内的主题笔记。\n${notes.prompt}',
   ].join('');
   // Keep a single leading system instruction and preserve every game tool
@@ -56,7 +59,7 @@ String _status(String id, String status) => jsonEncode({'v': 1, 'id': id, 'statu
 /// Runs only on a previously started, recovered engine. It never wakes the
 /// companion, starts a chat turn or invokes a tool on the companion's behalf.
 class ValleyDecision {
-  ValleyDecision(this.db, this.grant, this.play, this.current, {SecureConfig? secure, this.clientFactory})
+  ValleyDecision(this.db, this.grant, this.play, this.current, {SecureConfig? secure, this.clientFactory, this.vision})
       : secure = secure ?? SecureConfig.instance;
   final AppDatabase db;
   final ValleyDecisionGrant grant;
@@ -64,6 +67,7 @@ class ValleyDecision {
   final Future<bool> Function(String id) current;
   final SecureConfig secure;
   final DeepSeekClient Function()? clientFactory;
+  final ValleyVision? vision;
   final _active = <String, ({String hash, GenerationCancellationToken cancel, Future<String> result})>{};
   static const _channel = MethodChannel('ai_companion/valley_decision');
 
@@ -164,13 +168,16 @@ class ValleyDecision {
     final automatic = key['origin'] == 'auto';
     final notebook = ValleyNotebook(db, link: grant.link);
     ValleyNotebookSnapshot? notes;
+    ValleyGameViews? visual;
     String? owner;
     bool live() => !cancellation.isCancelled && remaining() > 0;
     Future<bool> connected() async => live() && await current(id) && live();
-    Future<bool> authorized({bool opening = false}) async {
+    Future<bool> authorized({bool opening = false, bool recheckView = true}) async {
       if (!await connected() || !await db.brainWorkFenceCurrent(fence)) return false;
       final saved = await grant.link.inspect(currentTurn: connected);
       if (saved.identity != identity || saved.revision != key['revision']) return false;
+      final look = visual;
+      if (recheckView && look != null && !await look.session.current()) return false;
       final attached = notes;
       if (attached != null && !await notebook.current(attached, verifiedIdentity: identity)) return false;
       final state = automatic ? await play.status() : null;
@@ -199,6 +206,20 @@ class ValleyDecision {
       abortWhen: () async => !live() || !await db.brainWorkFenceCurrent(fence) || await grant.token() != token,
       onUsage: (event) => ModelUsageTelemetry.record(db, event));
     try {
+      if (data['savedViews'] == true && (names.contains('see') || names.contains('wardrobe'))) {
+        try {
+          final session = await (vision ?? ValleyVision(db,link:grant.link)).session(
+              () => authorized(recheckView:false));
+          if (session.scope.identity == identity && session.scope.revision == key['revision']) {
+            visual = ValleyGameViews(session,wake,seq);
+          }
+        } catch (_) {
+          // Text-only play remains available when the user has not allowed images.
+        }
+        await visual?.observe(data['looks'],messages,request);
+        if (visual != null && !await authorized()) return denied();
+        await visual?.session.adopted('used');
+      }
       var posts = 0;
       late final FirstChannelSession route;
       bool maySend() => posts == 0 || (posts == 1 && route.routeDecision == 'exhausted' &&
@@ -224,7 +245,7 @@ class ValleyDecision {
       await for (final delta in client.streamChat(
         apiKey: profile.apiKey, endpoint: profile.endpoint, requestProvider: ChatApiProvider.deepSeek,
         model: await FirstChannelModel.read(db), effort: await FirstChannelModel.readEffort(db),
-        firstChannelSession: route, messages: _residentTurn(messages, fence.expectedSettings, automatic, notes),
+        firstChannelSession: route, messages: _residentTurn(messages, fence.expectedSettings, automatic, notes, visual),
         tools: tools, sourceCurrent: beforeSend,
         cancellationToken: cancellation, requestTimeout: Duration(milliseconds: remaining()),
         usageLane: 'valley_decision', usageExecutionId: request,
@@ -245,11 +266,14 @@ class ValleyDecision {
         if (args is! _Json) return failed;
         output.add({'id': call.id, 'name': call.name, 'arguments': args});
       }
+      final tickets = visual?.tickets(output);
       final reply = jsonEncode({'v': 1, 'id': id, 'status': 'ok',
+          if (tickets != null && tickets.isNotEmpty) 'looks':tickets,
           'content': content.isEmpty ? null : content.toString(), 'toolCalls': output});
       if (utf8.encode(reply).length > 98304) return failed;
       if (!await authorized() || !await grant.transition(token, session, request, 'sent', 'returned') ||
           !await connected()) return denied();
+      await visual?.session.adopted('game');
       return reply;
     } on GenerationSuspendedByRuntimeGateException {
       return denied();

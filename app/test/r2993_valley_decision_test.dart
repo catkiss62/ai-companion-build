@@ -21,6 +21,7 @@ import 'package:uuid/uuid.dart';
 import 'r2981_valley_consent_test.dart' show Console;
 import 'package:ai_companion_localfirst/core/valley/valley_notebook.dart';
 import 'r2995_valley_notebook_test.dart' show plantNote, suggestion;
+import 'r2996_valley_views_test.dart' show ViewDevice;
 import 'valley_fishing_test.dart' show original;
 
 typedef _Json = Map<String, Object?>;
@@ -63,11 +64,13 @@ void main() {
     posts.add(request);
     return answer();
   });
+  late ViewDevice pictures;
   Future<void> connect() async {
     storage = await databaseFactoryFfi.openDatabase('${dir.path}/gate.db');
     grant = ValleyDecisionGrant(console.d.link, storage: storage);
+    pictures = ViewDevice(console.d);
     service = ValleyDecision(db, grant, console.play, (_) async => connected,
-        secure: secure, clientFactory: () => DeepSeekClient(
+        vision: pictures.host(db, storage), secure: secure, clientFactory: () => DeepSeekClient(
           secureConfig: secure, client: wire(), streamClientFactory: wire,
           jsonClientFactory: wire, thirdClientFactory: () => throw StateError('third channel'),
           onUsage: (e) async { usage.add(e); },
@@ -114,6 +117,35 @@ void main() {
     await dir.delete(recursive: true);
     await db.closeForTesting();
     FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  test('R29.9.6 authorized see feeds the next decision without returning pictures or descriptions', () async {
+    await allow();
+    await check();
+    final views = pictures.host(db, storage);
+    await views.enable(await views.access(), () async => true);
+    _Json step(int seq) {
+      final data = jsonDecode(request(seq: seq)) as _Json;
+      data['savedViews'] = true;
+      (data['tools'] as List).add({
+        'type': 'function', 'function': {'name': 'see', 'parameters': {'type': 'object'}},
+      });
+      return data;
+    }
+    answer = () async => _response(name: 'see');
+    final seen = await run(jsonEncode(step(1)));
+    expect(seen['status'], 'ok');
+    expect(seen['looks'], hasLength(1));
+    expect(pictures.requests, 0);
+    final next = step(2)..['looks'] = seen['looks'];
+    (next['messages'] as List).add({'role': 'tool','tool_call_id': 'walk-1','content':'{"ok":true}'});
+    answer = () async => _response();
+    final result = await run(jsonEncode(next));
+    expect(result['status'], 'ok');
+    expect(pictures.requests, 1);
+    expect(utf8.decode(posts.last.bodyBytes), contains('左上有一片蓝色'));
+    expect(jsonEncode(result), isNot(contains('左上有一片蓝色')));
+    expect(jsonEncode(result), isNot(contains('iVBOR')));
   });
 
   test('R29.9.5 deleted notes cannot be posted again on JSON repair', () async {

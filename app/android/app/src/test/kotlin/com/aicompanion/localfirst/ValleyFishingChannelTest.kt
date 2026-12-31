@@ -226,4 +226,58 @@ class ValleyFishingChannelTest {
             denied("unsupported_version") { read(caught + ("status" to status)) }
         }
     }
+
+    private fun readVisual(path: String, row: Map<String, Any?>): Map<String, Any?> {
+        val names = row.keys.toTypedArray()
+        return ValleyViewContract.row(path, 1, names) { row[names[it]] }
+    }
+
+    @Test fun savedViewsHaveNoCallerSuppliedPathOrImplicitAuthority() {
+        assertEquals("v4/access", ValleyViewContract.endpoint("savedViewAccess", null))
+        assertNull(ValleyViewContract.endpoint("savedViewAccess", "map"))
+        for (topic in listOf("map", "self", "scene")) {
+            assertEquals("v4/view/$topic", ValleyViewContract.endpoint("savedView", topic))
+            assertEquals("v4/stamp/$topic", ValleyViewContract.endpoint("savedViewStamp", topic))
+            assertNull(ValleyViewContract.endpoint("savedFacts", topic))
+        }
+        for (bad in listOf(null, "../map", "map#self", "/map", "scene?file=x", "%73elf", mapOf("view" to "self"))) {
+            assertNull(ValleyViewContract.endpoint("savedView", bad))
+            assertNull(ValleyViewContract.endpoint("savedViewStamp", bad))
+        }
+    }
+
+    @Test fun savedViewsRejectWrongGrantsDisguisedFallbacksAndUnexpectedBytes() {
+        val access = caught.filterKeys { it in columns.take(10) } + mapOf(
+            "version" to 4L, "grant" to "ddcb916f-1234-1234-1234-123456789abc",
+        )
+        val png = java.util.Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgZGIGAAAOAAfXb+R4AAAAAElFTkSuQmCC",
+        )
+        val digest = "f8b784c85c7c8173fdcfc74daee9fc36f7f209d8b145abd05e2918619420edae"
+        val stamp = access + mapOf(
+            "requested" to "scene", "view" to "map", "kind" to "layout", "location" to "农场",
+            "appearance" to "", "digest" to digest, "width" to 1L, "height" to 1L, "generatedAt" to 1800000009999L,
+        )
+        val full = stamp + ("png" to png)
+        assertEquals(access, readVisual("v4/access", access))
+        assertEquals(stamp, readVisual("v4/stamp/scene", stamp))
+        assertEquals(full, readVisual("v4/view/scene", full))
+        val self = full + mapOf("requested" to "self", "view" to "self", "kind" to "outfit", "appearance" to digest)
+        assertEquals(self, readVisual("v4/view/self", self))
+        denied("unsupported_version") { readVisual("v4/view/self", self + ("appearance" to "")) }
+        denied("unsupported_version") { readVisual("v4/view/self", full) }
+        denied("unsupported_version") { readVisual("v4/stamp/scene", full) }
+        denied("unsupported_version") { readVisual("v4/access", full) }
+        denied("unsupported_version") { readVisual("v4/view/scene", stamp) }
+        for (change in listOf(
+            "version" to 3L, "grant" to "", "day" to -1L, "time" to null, "kind" to "scene",
+            "requested" to "map", "location" to "a\nb", "height" to 2L, "width" to 1537L,
+            "digest" to "0".repeat(64), "png" to png.reversedArray(), "png" to ByteArray(716801),
+        )) denied("unsupported_version") { readVisual("v4/view/scene", full + change) }
+        for (state in listOf("disabled", "stale", "empty", "updating", "unsupported")) {
+            val error = mapOf("version" to 4L, "status" to state)
+            assertEquals(error, readVisual("v4/view/scene", full.mapValues { error[it.key] }))
+            denied("unsupported_version") { readVisual("v4/view/scene", full + error) }
+        }
+    }
 }

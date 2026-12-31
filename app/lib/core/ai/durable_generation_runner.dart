@@ -55,6 +55,8 @@ import '../agent/game_record_query.dart';
 import '../agent/game_chat_route.dart';
 import '../valley/valley_fishing.dart';
 import '../valley/valley_notebook.dart';
+import '../valley/valley_view_query.dart';
+import '../valley/valley_vision.dart';
 import '../memory/valley_memory_origin.dart';
 import '../agent/agent_tool_runner.dart';
 import '../agent/agent_task_loop.dart';
@@ -391,7 +393,8 @@ class DurableGenerationRunner {
     final agentToolResults = <AgentToolResult>[];
     final notebook = ValleyNotebook(db);
     ValleyNotebookSnapshot? attachedNotes;
-    bool hasValleyRead() => attachedNotes != null || agentToolResults.any((result) => result.valleyCurrent != null);
+    ValleyVisionSession? visualRead;
+    bool hasValleyRead() => visualRead != null || attachedNotes != null || agentToolResults.any((result) => result.valleyCurrent != null);
     final preparedAgentAttachments = <MessageAttachment>[];
     final preparedAgentMediaUsageKeys = <String>[];
     final visibleTranscript = VisibleReasoningTranscript();
@@ -522,8 +525,10 @@ class DurableGenerationRunner {
       final photoQuestion = nsfwRoute.islandPhotoView == null && nsfwRoute.islandPhotoHint == null
           ? localPhoto
           : photoIntent(hint: nsfwRoute.islandPhotoHint, view: nsfwRoute.islandPhotoView);
-      final gameQuery = explicitRecord ?? (canAskGame && nsfwRoute.toolRoute.kind == 'game_record'
-          ? GameRecordQuery.forTurn(user, history, recordHint: true) : null);
+      final recordHint = nsfwRoute.toolRoute.kind == 'game_record';
+      final viewQuery = canAskGame ? ValleyViewQuery.forTurn(user,history,hinted:recordHint) : null;
+      final gameQuery = explicitRecord ?? (viewQuery != null ? GameRecordQuery.viewOnly(user.content) :
+          canAskGame && recordHint ? GameRecordQuery.forTurn(user, history, recordHint: true) : null);
       final gameRetry = gameQuery?.isRetry == true ? gameQuery : null;
       final canRead = canAskGame && gameQuery == null;
       final workspaceContinuation = canRead &&
@@ -669,6 +674,8 @@ class DurableGenerationRunner {
       // The last result may be another game. Keep every successful projection
       // (including an authorized empty result) bound to its original save.
       Future<bool> valleyReadsCurrent({bool inTransaction = false}) async {
+        final view = visualRead;
+        if (view != null && !await view.current(inTransaction: inTransaction)) return false;
         final notes = attachedNotes;
         if (!inTransaction && notes != null && !await notebook.current(notes)) return false;
         for (final result in agentToolResults) {
@@ -2140,6 +2147,11 @@ $finalGenerationReminder
         Future<bool> currentRead() async {
           if (effectiveCancellation.isCancelled ||
               !await originalAttempt.matches(await db.database)) return false;
+          if (viewQuery?.followUp == true) {
+            final recent = await db.messagesBefore(user.createdAt, limit: 2,
+                notBefore: await db.conversationContextResetAt());
+            if (!viewQuery!.stillAdjacent(recent)) return false;
+          }
           if (gameRetry == null) return true;
           final fresh = await db.messagesBefore(user.createdAt,
               limit: GameRecordQuery.historyLimit, notBefore: await db.conversationContextResetAt());
@@ -2151,6 +2163,7 @@ $finalGenerationReminder
             ArcadeRecordRead(await secureConfig.readCedarToyToken() ?? '',
                 originalAttempt.brainFence.identity).recentFishing(cedarState, user.createdAt);
         gameAnswer = await gameQuery.answer(
+          separateViews: viewQuery != null,
           recent: recentIslandContext,
           arcadeRecent: arcadeHint,
           valleyBound: gameQuery.named.isEmpty && await link.linked(),
@@ -2199,6 +2212,41 @@ $finalGenerationReminder
           },
         );
         if (!await currentRead()) throw const GenerationSuspendedException('游戏查询已停止');
+        if (viewQuery != null) {
+          final observations = <String>[];
+          try {
+            final session = await ValleyVision(db, link:link).session(currentRead);
+            if (!viewQuery.permits(session)) throw const FishingFailure('changed');
+            final selected = await viewQuery.choose((messages,tools) async {
+              if (agentProgress.stalled || agentPlanningRounds >= planningRoundLimit()) return [];
+              agentPlanningRounds++;
+              final choice = await generateInternal(messages,tools:tools);
+              effectiveCancellation.throwIfCancelled();
+              return choice.toolCalls;
+            });
+            for (final angle in selected) {
+              if (agentToolCalls >= toolCallLimit() || agentProgress.stalled) break;
+              agentToolCalls++;
+              try {
+                observations.add(await session.look(angle, requestId: user.id, focus:viewQuery.focus));
+              } on FishingFailure catch (error) {
+                observations.add('${valleyViews[angle]}：${valleyVisionFailure(error)}');
+              }
+            }
+            // Protect every result through fallback, repair and commit.
+            if (session.accessed) {
+              visualRead = session;
+              await session.adopted('used');
+            }
+          } catch (error) {
+            observations.add(valleyVisionFailure(error));
+          }
+          effectiveCancellation.throwIfCancelled();
+          if (!await currentRead() || !await valleyReadsCurrent()) throw const GenerationSourceChangedException();
+          gameAnswer = [gameAnswer, '【山谷画面】只根据本次取得的识别摘要谈可见细节。未发送图片给用户。',
+            if (observations.isEmpty) '未选定画面，尚未看图。可向用户确认想看的视角。',
+            ...observations].join('\n');
+        }
         // Preserve the scope of a terse answer even if it omits the game
         // name. A multi-game comparison requires attribution per statement.
         if (!gameQuery.compare && agentToolResults.isNotEmpty &&
@@ -2987,6 +3035,11 @@ $finalGenerationReminder
       if (turnBook != null && !expressingIsland) {
         generationWorldBook = turnBook.stamp(generationWorldBook, user, job.assistantMessageId, finalContent);
       }
+      final viewSession = visualRead;
+      if (viewSession != null) {
+        generationWorldBook = ValleyViewQuery.attach(generationWorldBook, viewSession, user,
+            job.assistantMessageId, finalContent);
+      }
       final baseAssistant = ChatMessage(
         id: job.assistantMessageId,
         sourceRevision: job.assistantSourceRevision,
@@ -3170,7 +3223,8 @@ $finalGenerationReminder
                 priorReads: videoReads
                     .where((r) => r.submittedArguments['handle'] == selectedVideoId)
                     .map((r) => r.promptData)) ? videoResponseKey : null,
-          recallSnapshot: promptBuild.recallTrace?.snapshot(submittedMessages,
+          recallSnapshot: promptBuild.recallTrace?.snapshot(visualRead == null ? submittedMessages :
+              submittedMessages.where((m) => !(m['content']?.toString().contains('【山谷画面】') ?? false)).toList(),
               finalTextFromThird ? 'third' : finalTextFromGemini ? 'second' : 'first',
               memoryToolLines: agentToolResults.expand((result) => result.memoryToolLines),
               historyTools: {for (final r in agentToolResults)
@@ -3208,6 +3262,7 @@ $finalGenerationReminder
         return const GenerationRunResult(status: 'suspended');
       }
       agentAttachmentsCommitted = true;
+      if (viewSession != null) await viewSession.adopted('chat');
       if (expressingIsland && gameQuery == null && gameRoute.allowIslandWrites) {
         try { await privateIsland?.committed(assistant.content); }
         catch (_) { /* An optional receipt marker cannot roll back a committed answer. */ }
