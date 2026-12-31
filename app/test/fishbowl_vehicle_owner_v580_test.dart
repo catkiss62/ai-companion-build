@@ -116,6 +116,7 @@ void main() {
     for (final (i, tail) in [
       '，但要等我确认',
       '，但下单前要等我确认',
+      '，但要我确认后，才能下单',
       '，但先问问价格',
       '。但是 需要 先等我同意。',
       '，本次购车授权作废',
@@ -162,13 +163,11 @@ void main() {
       ], id:'case$i');
       final offered = f.passes.first.contains('本轮车务授权');
       final sent = f.host.sent.length;
-      // Only synthetic case indices and counts. Compare the middle cases
-      // with both controls in the review before deciding about a release.
-      // ignore: avoid_print
-      print('R29720 order=$i grant=$grant offered=$offered sends=$sent passes=${f.passes.length}');
-      expect(sent,lessThanOrEqualTo(1));
-      if (!grant || !offered || i==0) expect(sent,0);
-      if (sent>0 || i==tailCases.length-1) expect(f.host.sent.map((m)=>m['world']),[buy]);
+      final allowed = i==tailCases.length-1;
+      expect(grant,allowed,reason:tail);
+      expect(offered,allowed,reason:tail);
+      expect(sent,allowed ? 1 : 0,reason:tail);
+      if (allowed) expect(f.host.sent.single['world'],buy);
     });
   }
   test('R29.7.12 quoted names and a different errand keep their own scope', () {
@@ -178,6 +177,11 @@ void main() {
       '去鱼缸岛买一辆「星海 GT」，下单后给小澄发私信，等我确认后再发。',
       '去鱼缸岛买一辆「星海 GT」。给小澄带话「本次购车授权作废」。',
       '去鱼缸岛买一辆「星海 GT」，但是上牌等我确认。',
+      '去鱼缸岛买一辆「星海 GT」，先问我再上牌。',
+      '去鱼缸岛买一辆「星海 GT」，先问我再买保险。',
+      '去鱼缸岛买一辆「星海 GT」，不用先问我，直接买。',
+      '去鱼缸岛买一辆「星海 GT」，给小澄带话「下单前先问我」。',
+      '去鱼缸岛买一辆「星海 GT」，我确认了，买回来自己开。',
       '去鱼缸岛买一辆「星海 GT」，不用等我确认，买回来自己开吧。',
     ]) {
       expect(admit(line)?.model, '星海 GT', reason: line);

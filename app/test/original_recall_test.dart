@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../lib/core/agent/read_instruction.dart';
 import '../lib/core/database/app_database.dart';
 import '../lib/core/history/conversation_history_reader.dart';
 import '../lib/core/memory/local_semantic_index.dart';
@@ -511,18 +512,36 @@ void main(){
       expect(await search('普通船票是哪个编号？'),contains('T713'));
       expect(connections,greaterThan(0));
       // Exercise enabled live recall separately, with a warm, synthetic index.
-      for (final (i,raw) in [
-        '别查昨天的聊天原话，只聊船票',
-        '别翻昨天的原话，只聊船票',
-      ].indexed) {
-        final before=connections, ranked=api.rankings, seen=api.seen.length;
-        final output=await search(raw);
-        final connected=connections>before;
-        final embedded=api.seen.length>seen;
-        final reranked=api.rankings>ranked;
-        final found=output.contains('T713');
-        // ignore: avoid_print
-        print('R29720 live=$i connected=$connected embedded=$embedded reranked=$reranked found=$found');
+      for (final raw in ['别查昨天的聊天原话，只聊船票','别翻昨天的原话，只聊船票']) {
+        final before=(caches,connections,api.seen.length,api.rankings);
+        expect(await search(raw),isEmpty,reason:raw);
+        expect((caches,connections,api.seen.length,api.rankings),before,reason:raw);
+      }
+    });
+    test('R29.7.20 拒读原话只约束本人的指令与对应来源', () {
+      for (final raw in [
+        '别查昨天的聊天原话，只聊小夜灯',
+        '别翻昨天的原话，只聊小夜灯',
+        '别翻12月31日的原话，查昨天的网页原话',
+        '别翻上周三的原话，查昨天的QQ聊天原话',
+        '别查聊天原话，查看模型对谈的原话',
+        '别查记忆，查看模型对谈，查昨天的原话',
+      ]) {
+        final limits=ReadInstruction(raw);
+        expect(limits.blocks('memory.search'),isTrue,reason:raw);
+        expect(limits.blocks('chat_history.read'),isTrue,reason:raw);
+        expect(limits.blocks('room_history.read'),isFalse,reason:raw);
+      }
+      for (final raw in [
+        '她说「别翻昨天的原话」',
+        '别翻昨天的原话，还是查昨天的原话吧',
+        '别查昨天的模型对谈原话',
+        '查看模型对谈，别翻昨天的原话',
+        '别查记忆，查看模型对谈，改查普通聊天原话',
+        '别查昨天的QQ聊天原话',
+        '别查昨天的网页原话',
+      ]) {
+        expect(ReadInstruction(raw).noMemory,isFalse,reason:raw);
       }
     });
 
@@ -540,32 +559,22 @@ void main(){
           originalRequest:automatic ? const OriginalRequest.live() : null);
         return result.messages.map((m)=>m['content']).join('\n');
       }
-      for (final automatic in [false,true]) {
-        final text=await build('别翻昨天的聊天记录，只聊小夜灯',automatic:automatic);
-        expect(text,isNot(contains(marker)));
-        expect(text,contains('只聊小夜灯'));
-      }
       const title='【2025-12-31 普通聊天摘录】';
+      for (final automatic in [false,true]) {
+        for (final raw in [
+          '别翻昨天的聊天记录，只聊小夜灯',
+          '别查昨天的聊天原话，只聊小夜灯',
+          '别翻昨天的原话，只聊小夜灯',
+        ]) {
+          final text=await build(raw,automatic:automatic);
+          expect(text,isNot(contains(marker)),reason:raw);
+          expect(text,isNot(contains(title)),reason:raw);
+          expect(text,contains('只聊小夜灯'));
+        }
+      }
       final positive=await build('查昨天的聊天原话，只聊小夜灯');
       expect(positive,contains(title));
       expect(positive,contains(marker));
-      // R29.7.20. Compare both prompt entry points with the day-only
-      // positive control. Report presence only, never any conversation.
-      for (final (i,raw) in [
-        '别查昨天的聊天原话，只聊小夜灯',
-        '别翻昨天的原话，只聊小夜灯',
-      ].indexed) {
-        final byDate=await build(raw);
-        final auto=await build(raw,automatic:true);
-        expect(byDate,contains('只聊小夜灯'));
-        expect(auto,contains('只聊小夜灯'));
-        final dayTitle=byDate.contains(title);
-        final autoTitle=auto.contains(title);
-        // ignore: avoid_print
-        print('R29720 titles=$i day=$dayTitle auto=$autoTitle');
-        // ignore: avoid_print
-        print('R29720 read=$i day=${byDate.contains(marker)} auto=${auto.contains(marker)}');
-      }
       // The day reader is the only lookup path enabled here.
       expect(await build('昨天说过的船票编号是什么？'),contains(marker));
       final earlier = now.subtract(const Duration(minutes: 20));

@@ -1,3 +1,5 @@
+import '../memory/original_policy.dart' show SpokenWindow;
+
 /// Explicit limits on this user's turn. Never derive permission from a
 /// planner's paraphrase, a speaker's quoted dialogue or the tool arguments.
 class ReadInstruction {
@@ -47,6 +49,7 @@ class ReadInstruction {
 
   static final _memory = RegExp(r'记忆|以前聊过|之前说过|聊天(?:原文|记录)|(?:昨天|前天|昨日|昨晚|当天|那天|之前|以前)的?记录|普通聊天|我们.{0,10}(?:说过|聊过)');
   static final _room = RegExp(r'对谈|模型对话室|沉浸房间|两个模型');
+  static final _otherLookup = RegExp(r'QQ|群聊|群里|私聊|工作区|对谈|沉浸房间|相册|网页|上网|网上|联网|网站|记忆力|记忆测试',caseSensitive:false);
   static final _lookup = RegExp(r'查|检索|搜|翻|找|读|回看|看看|核对|调取');
   static final _denyRead = RegExp('(?:$negative|先不|不|停止|取消)'
       r'(?:继续|再)?(?:查|检索|搜|翻|找|读|回看|看|核对|调取|打开)');
@@ -62,11 +65,24 @@ class ReadInstruction {
   // "别查记忆，查模型对谈" still permits the second, independent read.
   bool _denied(RegExp source, {bool room = false}) {
     var denied = false;
+    var otherSource = false;
     for (final raw in instructionText.split(split)) {
       final clause = room ? raw.replaceAll(_excludedView, ' ') : raw;
-      if (_stop.hasMatch(clause) || (source.hasMatch(clause) && _denyRead.hasMatch(clause))) {
+      var named = source.hasMatch(clause);
+      if (!room) {
+        // Dated original words can refer to App chat, but cannot switch an
+        // explicitly named archive or reopen App chat from another source.
+        if (named) {
+          otherSource = false;
+        } else if (_room.hasMatch(clause) || _otherLookup.hasMatch(clause) || SpokenWindow.outside(clause)) {
+          otherSource = true;
+        } else if (!otherSource && clause.contains('原话')) {
+          named = clause.contains('聊天原话') || SpokenWindow.hasDate(clause);
+        }
+      }
+      if (_stop.hasMatch(clause) || (named && _denyRead.hasMatch(clause))) {
         denied = true;
-      } else if (source.hasMatch(clause) && _lookup.hasMatch(clause)) {
+      } else if (named && _lookup.hasMatch(clause)) {
         denied = false;
       }
     }
@@ -98,7 +114,7 @@ class ReadInstruction {
       (_roomScope.excludesOriginal && !_positiveView.hasMatch(_roomScope.words));
   bool get memoryRequest => !noTools && !noMemory && !discussion &&
       instructionText.split(split).any((c) => _memoryCommand.hasMatch(c) && !_denyRead.hasMatch(c) &&
-          !RegExp(r'QQ|群聊|群里|私聊|工作区|对谈|沉浸房间|相册|网页|上网|网上|联网|网站|记忆力|记忆测试',caseSensitive:false).hasMatch(c));
+          !_otherLookup.hasMatch(c));
 
   // Only explicit wording can override a suggested view. Excluding a view
   // (e.g. "不要摘要") is different from declining the entire lookup.

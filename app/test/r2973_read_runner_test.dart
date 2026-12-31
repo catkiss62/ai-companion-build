@@ -58,7 +58,10 @@ void main() {
       return (await runner.runPlan(plan, latestUserText: text, userMessageId: 'ask',
           requireExplicitRoomTarget: true)).single;
     }
-    for (final text in ['查看模型对谈摘要，不要读取原文', '查看模型对谈，只要摘要']) {
+    for (final text in [
+      '查看模型对谈摘要，不要读取原文', '查看模型对谈，只要摘要',
+      '查看模型对谈，昨天的原话只要摘要', '查看模型对谈，昨天的原话不要读',
+    ]) {
       final result = await read(text, 'transcript');
       expect(result.status, AgentToolStatus.succeeded);
       expect(result.promptData, contains('"view":"summary"'));

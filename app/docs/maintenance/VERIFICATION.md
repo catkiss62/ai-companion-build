@@ -2,6 +2,23 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## R29.7.20 跨模块独立复查
+
+~~~sh
+flutter test --timeout 150s test/on_demand_agent_v042127_test.dart test/first_channel_generation_v594_test.dart test/decision_tool_routing_v042119_test.dart test/third_channel_chat_v042149_test.dart
+flutter test --timeout 150s --reporter expanded test/fishbowl_vehicle_owner_v580_test.dart test/original_recall_test.dart test/r2973_read_runner_test.dart
+flutter test --timeout 150s test/qq_group_runtime_v042137_test.dart test/r14_feedback_test.dart test/r13_relationship_test.dart test/wish_exchange_evidence_test.dart test/dream_source_continuity_test.dart test/reply_revision_ownership_test.dart
+~~~
+
+[架构](../../../ARCHITECTURE.md)对应的四种配置为一通、一二通、一三通及三通全开。另测第一通道订阅。以正文请求顺序、规划次数、工具结果记录、草稿作者和落库消息交叉核对。模拟第三通道失败、第二通道重试后再失败，检查每位作者是否拿到了原查询结果。实际调用账单、网络中断和设备送达须另验。
+
+[无包 #921](https://github.com/catkiss62/ai-companion-build/actions/runs/52906971246) 是修复前的对照，可搜索 `R29720`。此后改用自动断言，任一反例重现都会让测试失败。
+
+- 购车 0 是“但要等我确认”，1～4 依次是“但必须等我确认”“下单前先问我”“但要我确认后才能下单”“先问过我再下单”，5 是“买回来自己开吧”。0～4 应无授权、无授权提示且零提交。5 允许提交，模拟重复提议共一笔。按最终模拟 HTTP 请求计数，逐例隔离数据库。
+- 拒读分别用“别查昨天的聊天原话”和“别翻昨天的原话”。最终提示中不得出现旧编号和日期标题。传入原文请求时仍可能走日期补取，另开模拟原文检索，比较查询前后缓存访问、连接、向量服务、重排次数和实际返回。拒读后不得新增调用，允许阅读的对照仍须能取到原文。
+
+其余按下方各轮入口复跑。撤回时核对独立证据、下一轮及回档，主动消息分别核对回来、回应对象、明确等待、技术失败、发送未知、消息入库和通知。验证结果及合包条件见[唯一总账](../ledger/AI_Companion_总账_v4.md)的 R29.7.20。
+
 ## R29.7.19 愿望、创作与兴趣
 
 ~~~sh
