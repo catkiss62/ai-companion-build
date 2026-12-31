@@ -13,6 +13,12 @@
 | [recovery_orchestrator.dart](../../lib/core/maintenance/recovery_orchestrator.dart) | 恢复调度 |
 | [background_main.dart](../../lib/background_main.dart) | 后台 worker 与命令服务 |
 
+## R29.9.6 保存点画面
+
+[山谷识图](../../lib/core/valley/valley_vision.dart)使用应用私有的 `valley-sight-v1.db` 保存本机授权校验值和近期请求阶段，不写入主存档。无须升级 schema。授权与绑定令牌、游戏端许可代次相关。撤权清除本机对应记录，恢复、重绑或换档须验证新旧身份。
+
+固定 v4 接口只读 access、stamp 和 view。两包核对对方身份及签名。画面独立于游戏存档，保留当前许可下的有效投影，按存档、分支、居民、版本及图片摘要校验。单图上限 700 KiB。主 App 只在内存解码，限制分辨率。旧缓存、损坏图片、旧外观回传不能拼入新版本。诊断和总账不留图片、识图正文、凭据与私有路径。
+
 ## R29.9.5 山谷记事本
 
 [存储](../../lib/core/valley/valley_notebook.dart)使用主 App 的 `settings.valley_notebook_v1`，schema 67 不变。单本最多 36 条，按设备绑定摘要隔离，换绑后的首次写入覆盖旧本。笔记保存短摘要，并用双向来源引用和指纹核对原聊天。正常保存不换本。恢复出的旧设置缺少本机原绑定，不能重新挂回。读时批量核验双方消息。生成任务 30 天清理后，允许仍互相匹配且未修改的原消息对继续证明既有笔记，新增仍须已完成的正式任务。

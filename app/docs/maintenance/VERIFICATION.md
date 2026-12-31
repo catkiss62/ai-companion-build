@@ -10,6 +10,16 @@
 flutter test test/r2994_valley_origin_test.dart test/r2993_valley_decision_test.dart test/r2993_valley_native_test.dart test/r2992_valley_decision_test.dart test/r2981_autonomous_play_test.dart test/r2991_*_test.dart test/r2982_cedar_feedback_test.dart test/r2982_valley_sharing_test.dart test/r298_valley_facts_test.dart test/valley_fishing_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart
 ```
 
+R29.9.6 先核对[画面种类与限制](../LLM_VALLEY_PLAN.md#r2996-山谷按需视觉)。在主 App 执行以下测试。
+
+```sh
+flutter test test/r2996_valley_views_test.dart test/r2996_valley_vision_client_test.dart test/r2996_valley_vision_page_test.dart test/r2993_valley_decision_test.dart
+```
+
+山谷仓库执行 `bash checks/verify-session.sh` 和 `python3 checks/provider.py --host-only`。重点复跑 valley-views、decision-views、decision-bridge、vision-evidence 与 link-ui。用隔离的双居民档先验证保存点简图，再验证旧衣、漏图、重复回执、丢失授权和连存覆盖。前端模拟回传只覆盖协议，不能替代真机画质验收。
+
+配对后在临时档逐项核对两端独立许可、旧包不支持、前台真实 3D 与本人图、退出山谷冷读、两端关闭、强停后恢复、换档同名、撤权期间模型迟到。对照两侧费用、调用次数、游戏时钟及存档大小。另跑 Android 的 `ValleyFishingChannelTest`，记录真机签名验证、耗时与耗电。
+
 R29.9.5 主 App 测试覆盖主聊整理、存储、查看删除、第一通道决策，以及权限失效后的迟到提交。先跑以下用例，再复跑上组相关测试。
 
 ```sh
@@ -35,7 +45,8 @@ R29.9.2 在山谷仓库另跑 `node checks/decision-bridge.mjs`。两端合成�
 | R29.9.1 来源与队列 | 公共农田与四种旧行动占满节选后再收草莓，核对最新本人结算。游戏买种子和现实买鸡蛋同句时能单独回忆晚饭。游戏厅同局 A 未发又来 B、旧单机排在共玩前，两组都测冷却中和节奏畅通，旧局仍不豁免 |
 | R29.9.3～R29.9.4 正式联机待验 | 手动夜间推进和自主推进各跑一回合，覆盖预排未执行、接管、暂停续玩、服务掉线重连、晚回、重放、双端版本不一。逐项核对主控身份、请求数、实际执行、游戏日、疲劳与费用。其他居民不串人设，停用或恢复不自动授权 |
 | R29.9.5 | 用跨日建议“有空去看龙”区分印象、接受、取消、发现和已告知。原档笔记保留，主 App 删除后不改游戏进度。回档和切分支时隔离，普通回忆与梦境不混入游戏操作 |
-| R29.9.6～R29.9.8 | 区分本人、地点、时间和游戏视角。测远观无战斗、交战、旧回放覆盖、农田变化、换装、小屋、后台和冷读。第一通道可重复看，不要求发。夜间有进展次日可参选，过期不补发。丢图、重试、撤权与通知恢复不重复投递 |
+| R29.9.6 | 只问能力、拒看和普通闲聊不发图。核对俯视、3D、本人外观与换视角。换档、换装和撤权后重试不得沿用旧图。工具成功且额度足够才能主动看 |
+| R29.9.7～R29.9.8 | 区分本人、地点、时间和游戏视角。测远观无战斗、交战、旧回放覆盖、农田变化、换装、小屋、后台和冷读。第一通道可重复看，不要求发。夜间有进展次日可参选，过期不补发。丢图、重试、撤权与通知恢复不重复投递 |
 | R29.9.9 | 合并下方 R29.7 至 R29.9 原有回归和各轮新增场景，独立核对升级、诊断及费用。构建另定，出包后再验 HyperOS 后台、真实视觉效果、实际费用及双端版本组合 |
 
 ## R29.9 山谷视觉认知评估与后续综合复查
