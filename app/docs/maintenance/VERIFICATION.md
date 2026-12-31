@@ -7,8 +7,10 @@
 先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。后续轮次的场景待实现。
 
 ```sh
-flutter test test/r2993_valley_decision_test.dart test/r2993_valley_native_test.dart test/r2992_valley_decision_test.dart test/r2981_autonomous_play_test.dart test/r2991_*_test.dart test/r2982_cedar_feedback_test.dart test/r2982_valley_sharing_test.dart test/r298_valley_facts_test.dart test/valley_fishing_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart
+flutter test test/r2994_valley_origin_test.dart test/r2993_valley_decision_test.dart test/r2993_valley_native_test.dart test/r2992_valley_decision_test.dart test/r2981_autonomous_play_test.dart test/r2991_*_test.dart test/r2982_cedar_feedback_test.dart test/r2982_valley_sharing_test.dart test/r298_valley_facts_test.dart test/valley_fishing_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart
 ```
+
+R29.9.4 在山谷端加跑 `node checks/whale-preset.mjs`、`node checks/auto-day.mjs`、`node checks/fishing-link.mjs`、`node checks/saved-facts.mjs` 和 `node checks/link-ui.mjs`，并复跑下列两轮入口。主 App 原生另查 `ValleyFishingChannelTest`。在双包真机对照深夜手动、同分钟接管、暂停后从标题继续和回溯。分别问“上次是谁推进的山谷？”“山谷最近收获了什么？”“你在山谷上一竿钓到了什么？”核对来源、行动、三种时刻与权限边界。用同名和改名的居民换绑，确认不串关系与语气。
 
 R29.9.3 在山谷仓库运行 `node checks/decision-grant.mjs`、`node checks/controlled-resident.mjs`、`node checks/lifecycle-android.mjs` 和 `python3 checks/provider.py`。覆盖两端分开授权、模拟与独立模型及混合模式、邻居隔离、晚回、故障恢复、接管、存档操作和通知栏。山谷测试在主控通信处使用替身，主 App 在 HTTP 与平台调用处使用替身。签名双包测试仍须独立执行。
 

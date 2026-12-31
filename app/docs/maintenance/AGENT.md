@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.4 谁推进与谁行动
+
+[提问范围](../../lib/core/agent/game_record_query.dart)的 `progress` 只选生活记录中已授权的日常结果摘要。[读取工具](../../lib/core/agent/valley_fishing_tool.dart)将“最近推进分段”与具体行动分开提供，只问一项不夹带另一项。界面、能力、拒读和要求开始游戏不应触发。授权、版本和原行内容仍须复核。[最近一竿](../../lib/core/valley/valley_fishing.dart)单独核对来源及发生时间，不因此读取更多栏目。
+
 ## R29.9.3 游戏和主聊的工具范围
 
 [第一通道游戏决策](../../lib/core/valley/valley_decision.dart)只向山谷返回本轮提供的游戏工具。工具名、参数与回执须留在游戏协议，不能按同名主 App 工具执行。普通聊天查询权限和规划触发不扩大。[能力自查](../../lib/core/agent/agent_self_reader.dart)说明两端另行授权与实际结算。不得从计划推测已发生的经历或发起者。

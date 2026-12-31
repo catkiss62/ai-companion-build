@@ -13,6 +13,10 @@
 | [recovery_orchestrator.dart](../../lib/core/maintenance/recovery_orchestrator.dart) | 恢复调度 |
 | [background_main.dart](../../lib/background_main.dart) | 后台 worker 与命令服务 |
 
+## R29.9.4 推进记录与旧包
+
+山谷在当前绑定摘要内保存最近 24 段的起止信息。任务号、分支和权限不进入可导出的游戏档。换绑、回溯和旧档不能凭姓名或保存时间补写身份。只读接口 `v3/latest` 增加这次收竿的来源和发生时间。仅旧提供端明确不支持该路径才回到 `v1/latest`，拒绝、损坏、取消均不降级。生活记录继续单独授权。主 App [查询](../../lib/core/valley/valley_fishing.dart)复核两字段是否同时有效且发生不晚于首次保存。schema 67 不变。
+
 ## R29.9.3 居民决策
 
 主 App 的[授权与去重](../../lib/core/valley/valley_decision_grant.dart)使用应用支持目录的 `valley-decision-v1.db`，与主库 schema 67 分开。授权关联本机绑定随机值和当前恢复范围。会话与请求只保留摘要、序号和阶段，不留游戏提示和回复内容，不随伴侣存档迁移。复验绑定、恢复代次、停用、旧会话、重复请求和换机，不能仅凭旧确认继续发包。

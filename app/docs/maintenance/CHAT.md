@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.4 绑定身份与游戏经历
+
+[居民决策](../../lib/core/valley/valley_decision.dart)将主 App 的简短身份和[已采用性格](../../lib/core/personality/personality_catalog.dart)的目录描述并入第一条系统消息。仅用确认过的性格、相处方式与本次发起方式，保留山谷规则、角色名和工具回执。空选项或未知键回落自然表达，不照抄设置值。发送及返回均核对设置，变更后拒收迟到结果。普通私聊不额外规划。游戏内旧口吻停用，既往经历保留。
+
 ## R29.9.3 游戏专用第一通道
 
 [决策服务](../../lib/core/valley/valley_decision.dart)沿用第一通道订阅与官方客户端，按 `valley_decision` 记收到的用量，[日费用分类](../../lib/core/diagnostics/daily_spend.dart)为 `valley`。游戏调用不经过正文、JEV 或工作模式。不再委托主聊 Agent 执行工具。普通聊天问起山谷仍走原有只读查询。订阅明确拒绝额度时可转官方，模糊失败不补发，不能按收到的回复数反推费用。见[主控方案](../LLM_VALLEY_PLAN.md#r2993-第一通道主控)。
