@@ -139,7 +139,10 @@ class ValleyDecision {
       final saved = await grant.link.inspect(currentTurn: connected);
       if (saved.identity != identity || saved.revision != key['revision']) return false;
       final state = automatic ? await play.status() : null;
-      if (state != null && (!state.enabled || !state.busy || state.task != key['task'])) return false;
+      // "unknown" keeps the game mutex busy, but is not proof of a live
+      // owner. A visible game or a manual takeover can also set a reason.
+      if (state != null && (!state.enabled || !const {'starting', 'running'}.contains(state.status) ||
+          state.reason.isNotEmpty || state.task != key['task'])) return false;
       final source = decisionHash([token, identity, key['origin'], key['task'], state?.epoch, fence.identity]);
       owner ??= source;
       return owner == source && await grant.token() == token &&
@@ -157,19 +160,23 @@ class ValleyDecision {
       abortWhen: () async => !live() || !await db.brainWorkFenceCurrent(fence) || await grant.token() != token,
       onUsage: (event) => ModelUsageTelemetry.record(db, event));
     try {
-      var sent = false;
+      var posts = 0;
       late final FirstChannelSession route;
+      bool maySend() => posts == 0 || (posts == 1 && route.routeDecision == 'exhausted' &&
+          FirstChannelFailure(200, int.tryParse(route.routeReason ?? '') ?? 0).fundsExhausted);
       route = FirstChannelSession(expectedPlanFingerprint: plan.fingerprint, onAttempt: () {
         // Only an explicit subscription quota denial is safe to follow by
         // an official request. No blind retry on disconnect or timeout.
-        if (sent && route.routeDecision != 'exhausted') throw const GenerationSourceChangedException();
+        if (!maySend()) throw const GenerationSourceChangedException();
       });
       Future<bool> beforeSend() async {
-        if (route.routeProvider != FirstChannelPlan.provider && !official) return false;
+        // Also guard the transport's optional-tool compatibility retry,
+        // which does not go through FirstChannelSession.onAttempt.
+        if (!maySend() || (route.routeProvider != FirstChannelPlan.provider && !official)) return false;
         if (!await authorized()) return false;
-        if (!sent && !await grant.transition(token, session, request, 'reserved', 'sent')) return false;
-        sent = true;
-        return connected();
+        if (posts == 0 && !await grant.transition(token, session, request, 'reserved', 'sent')) return false;
+        posts++;
+        return await connected() && await grant.token() == token && live();
       }
       final calls = AgentNativeToolCallAccumulator();
       final content = StringBuffer();

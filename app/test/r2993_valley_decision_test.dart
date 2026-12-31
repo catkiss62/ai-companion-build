@@ -161,10 +161,28 @@ void main() {
     for (final secret in [id, task, 'private-game-message', 'private-thinking', 'farm']) {
       expect(rows, isNot(contains(secret)));
     }
-    expect((await run(request(seq: 2)))['status'], 'ok');
+    final revision = uuid();
+    console.d.row = {...original, 'revision': revision};
+    expect((await run(request(seq: 2)))['status'], 'denied');
+    expect((await run(request(seq: 2, overrides: {'revision': revision})))['status'], 'ok');
     wake = uuid();
-    expect((await run(request()))['status'], 'ok');
+    expect((await run(request(overrides: {'revision': revision})))['status'], 'ok');
     expect(posts, hasLength(3));
+  });
+
+  test('revocation between reservation and dispatch invalidates both the claim and its session', () async {
+    await allow();
+    await check();
+    final token = (await grant.token())!;
+    final session = decisionHash(epoch);
+    final id = decisionHash(uuid());
+    expect(await grant.reserve(token, session, id, decisionHash('step'), decisionHash(wake), 1), isTrue);
+    await grant.disable();
+    await allow();
+    expect(await grant.transition(token, session, id, 'reserved', 'sent'), isFalse);
+    expect((await run(request(check: true)))['status'], 'denied');
+    expect((await storage.query('steps')).single['phase'], 'reserved');
+    expect(posts, isEmpty);
   });
 
   test('auto needs the active autonomous task in addition to independent consent', () async {
@@ -175,10 +193,32 @@ void main() {
     expect((await run(request(check: true, origin: 'auto')))['status'], 'denied');
     task = console.task;
     await check(origin: 'auto');
+    console.phase = 'unknown';
+    expect((await run(request(origin: 'auto')))['status'], 'denied');
+    console.phase = 'running';
     expect((await run(request(origin: 'auto')))['status'], 'ok');
     console.permit = null;
     expect((await run(request(origin: 'auto', seq: 2)))['status'], 'denied');
     expect(posts, hasLength(1));
+  });
+
+  test('preflight without a first channel refuses before any model request', () async {
+    await allow();
+    await secure.writeApiKey('');
+    expect((await run(request(check: true)))['status'], 'offline');
+    expect(posts, isEmpty);
+    expect(await storage.query('sessions'), isEmpty);
+  });
+
+  test('a subscription alone can return a complete first-channel game step', () async {
+    await allow();
+    await secure.writeApiKey('');
+    await const FirstChannelPlan(enabled: true, apiKey: 'fixture-success').save(secure);
+    await check();
+    expect((await run(request()))['status'], 'ok');
+    expect(posts.single.url.toString(), FirstChannelPlan.endpoint);
+    expect(usage.single.provider, FirstChannelPlan.provider);
+    expect(usage.single.lane, 'valley_decision');
   });
 
   test('a subscription disconnect does not retry or fall through to an official POST', () async {
