@@ -2,6 +2,14 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## R29.8 同机游戏存档查询
+
+```sh
+flutter test test/valley_fishing_test.dart test/r298_valley_facts_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart
+```
+
+按[联动方案](../LLM_VALLEY_PLAN.md)核对旧权限、逐项查询、拒读、跨存档、切后台、取消、解绑重绑、版本变化以及游戏和日常混合回答。Android 端检查 ValleyFishingChannelTest 及山谷提供器的主机测试。正式签名双包的升级、冷读、真机撤权须另验。
+
 ## R29.7.20 跨模块独立复查
 
 ~~~sh

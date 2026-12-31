@@ -87,7 +87,8 @@ R29.7.20 沿用[本轮读取边界](../../lib/core/agent/read_instruction.dart)�
 
 ### R29.7 拉拉米山谷的记忆范围
 
-- 主 App 只读最近一竿。单游戏核对成功时，回复的 WorldBookTurnContext 保存 valley_cast_v1 布尔值，不存授权、居民或存档标识。多游戏比较不把整轮归给一款游戏。
+- R29.8 的生活记录只在本次回答中提供节选。单游戏核对成功且回答有匹配分句时，valley_facts_v1 留下分句摘要值。存档摘录、授权、身份和版本号不写入这个字段。聊天正文仍按既有规则保留，整理与梦境要区分游戏自述和独立日常事实。
+- 最近一竿单游戏核对成功时，回复的 WorldBookTurnContext 保存 valley_cast_v1 布尔值，不存授权、居民或存档标识。多游戏比较不把整轮归给一款游戏。
 - [ValleyMemoryOrigin](../../lib/core/memory/valley_memory_origin.dart) 按正文与当前证据判断。MemoryExtractor 先剔除模型返回的本地标记，再按提议位置核对。符合条件的共同经历保留对话与修订来源，并写入 valley_experience_v1 和两个标签。旧条目不只凭标签归类。
 - 日常召回、主动回忆、原文候选与相邻片段分别核实。DreamContract 和 DreamStore 按证据指纹保留 game_source，梦境的背景材料不能单独作为新证据。普通山谷地名、用户介绍各游戏的用途和其他游戏的钓鱼记录都要分开。
-- 回归入口为 valley_fishing_test.dart、r297_valley_memory_test.dart 和 r297_valley_dream_test.dart。验证项目分工仍能正常提取、未核实结果不产生本地来源、历史修订保留范围、撤回证据后旧理解失效。真机步骤见[山谷联动计划](../LLM_VALLEY_PLAN.md)。
+- 回归入口为 r298_valley_facts_test.dart、valley_fishing_test.dart、r297_valley_memory_test.dart 和 r297_valley_dream_test.dart。验证项目分工仍能正常提取、未核实结果不产生本地来源、历史修订保留范围、撤回证据后旧理解失效。真机步骤见[山谷联动计划](../LLM_VALLEY_PLAN.md)。

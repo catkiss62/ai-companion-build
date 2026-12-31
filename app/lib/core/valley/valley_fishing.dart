@@ -12,6 +12,7 @@ import '../database/brain_work_fence.dart';
 
 typedef FishingRow = Map<String, Object?>;
 typedef FishingQuery = Future<FishingRow?> Function();
+typedef ValleyFactsQuery = Future<FishingRow?> Function(String topic);
 
 String _hash(List<Object?> fields) =>
     sha256.convert(utf8.encode(jsonEncode(fields))).toString();
@@ -21,20 +22,76 @@ String _date(int millis) {
   return '${d.year}-${_two(d.month)}-${_two(d.day)} ${_two(d.hour)}:${_two(d.minute)}';
 }
 
-/// Only the identity digest goes into the device binding. No result cache.
-class FishingSnapshot {
-  const FishingSnapshot._(this.identity, this.savedAt, this.day,
-      this.eventSavedAt, this.at, this.result, this.eventKey, [this.species]);
+/// The binding pins identity across saves. Revision pins the particular
+/// observation when two different categories are requested in the same turn.
+class _SaveStamp {
+  const _SaveStamp(this.identity, this.revision, this.savedAt, this.day, this.time);
   final String identity;
+  final String revision;
   final int savedAt;
   final int day;
+  final int time;
+}
+
+class _SavedRecord {
+  const _SavedRecord(this._stamp);
+  final _SaveStamp _stamp;
+  String get identity => _stamp.identity;
+  String get revision => _stamp.revision;
+  int get savedAt => _stamp.savedAt;
+  int get day => _stamp.day;
+  String get label => identity.substring(0, 8).toUpperCase();
+  String get saved => _date(savedAt);
+}
+
+class _RecordReader {
+  _RecordReader(this.row);
+  final FishingRow row;
+  static final _uuid = RegExp(r'^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$');
+  Never bad() => throw const FishingFailure('invalid');
+  int number(String key, {int min = 1, int max = 9007199254740991}) {
+    final v = row[key];
+    if (v is! int || v < min || v > max) bad();
+    return v;
+  }
+  String text(String key, {bool uuid = false}) {
+    final v = row[key];
+    if (v is! String || v.trim().isEmpty || v.length > 128 ||
+        RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]').hasMatch(v) ||
+        (uuid && !_uuid.hasMatch(v))) bad();
+    return v;
+  }
+
+  _SaveStamp stamp(int version) {
+    if (row['version'] != version || row['version'] is! int) {
+      throw const FishingFailure('unsupported_version');
+    }
+    final status = text('status');
+    if (status == 'unsupported') throw const FishingFailure('unsupported_version');
+    if (const {'disabled','updating','stale'}.contains(status)) {
+      if (version == 2 && status == 'disabled') throw const FishingFailure('facts_disabled');
+      throw FishingFailure(status);
+    }
+    if (status != 'ok' && status != 'empty') bad();
+    text('gameVersion');
+    final revision = text('revision', uuid: true);
+    final id = _hash([text('saveId', uuid: true), text('branch', uuid: true),
+      text('residentId')]);
+    final saved = number('savedAt', max: 253402300799999);
+    final day = number('day', max: 1000000);
+    final clock = number('time', min: 0, max: 1440000359);
+    return _SaveStamp(id, revision, saved, day, clock);
+  }
+}
+
+class FishingSnapshot extends _SavedRecord {
+  const FishingSnapshot._(_SaveStamp stamp,
+      this.eventSavedAt, this.at, this.result, this.eventKey, [this.species]) : super(stamp);
   final int? eventSavedAt;
   final int? at;
   final String? result;
   final String? eventKey;
   final String? species;
-  String get label => identity.substring(0, 8).toUpperCase();
-  String get saved => _date(savedAt);
   String get gameTime {
     final t = at!;
     final d = t < 360 ? 1 : (t - 360) ~/ 1440 + 1;
@@ -46,45 +103,19 @@ class FishingSnapshot {
     return '$result\n游戏时间 $gameTime · 首次保存 ' + _date(eventSavedAt!);
   }
 
-  static final _uuid = RegExp(r'^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$');
   static FishingSnapshot parse(FishingRow row) {
-    Never bad() => throw const FishingFailure('invalid');
-    int number(String key, {int min = 1, int max = 9007199254740991}) {
-      final v = row[key];
-      if (v is! int || v < min || v > max) bad();
-      return v;
-    }
-    String text(String key, {bool uuid = false}) {
-      final v = row[key];
-      if (v is! String || v.trim().isEmpty || v.length > 128 ||
-          RegExp(r'[\x00-\x1f\x7f\u2028\u2029]').hasMatch(v) ||
-          (uuid && !_uuid.hasMatch(v))) bad();
-      return v;
-    }
-    if (row['version'] != 1 || row['version'] is! int) {
-      throw const FishingFailure('unsupported_version');
-    }
-    final status = text('status');
-    if (status == 'unsupported') throw const FishingFailure('unsupported_version');
-    if (const {'disabled','updating','stale'}.contains(status)) {
-      throw FishingFailure(status);
-    }
-    if (status != 'ok' && status != 'empty') bad();
-    text('gameVersion');
-    text('revision', uuid: true);
-    final id = _hash([text('saveId', uuid: true), text('branch', uuid: true),
-      text('residentId')]);
-    final saved = number('savedAt', max: 253402300799999);
-    final day = number('day', max: 1000000);
-    final clock = number('time', min: 0, max: 1440000359);
+    final reader = _RecordReader(row);
+    final stamp = reader.stamp(1);
+    final bad = reader.bad, text = reader.text, number = reader.number;
+    final status = row['status'];
     if (status == 'empty') {
       if (const ['seq','eventSavedAt','at','outcome','landed','itemId','itemName','sizeCm']
           .any((key) => row[key] != null)) bad();
-      return FishingSnapshot._(id, saved, day, null, null, null, null);
+      return FishingSnapshot._(stamp, null, null, null, null);
     }
     final seq = number('seq');
-    final first = number('eventSavedAt', max: saved);
-    final at = number('at', min: 0, max: clock);
+    final first = number('eventSavedAt', max: stamp.savedAt);
+    final at = number('at', min: 0, max: stamp.time);
     final outcome = text('outcome');
     final kept = number('landed', min: 0, max: 1) == 1;
     if (outcome != 'caught' && (kept || row['itemId'] != null || row['sizeCm'] != null)) bad();
@@ -104,7 +135,43 @@ class FishingSnapshot {
       'interrupted' => '这一竿中断了。',
       _ => bad(),
     };
-    return FishingSnapshot._(id, saved, day, first, at, result, _hash([id, seq]), species);
+    return FishingSnapshot._(stamp, first, at, result, _hash([stamp.identity, seq]), species);
+  }
+}
+
+/// A short-lived view. Neither the row nor its text is stored as a binding.
+class ValleyFactsSnapshot extends _SavedRecord {
+  const ValleyFactsSnapshot._(_SaveStamp stamp, this.topic, this.facts) : super(stamp);
+  static const labels = <String, String>{
+    'schedule':'日程', 'commitments':'约定', 'chat':'聊天', 'diary':'日记', 'results':'日常结果',
+  };
+  static const topics = <String>{'schedule', 'commitments', 'chat', 'diary', 'results'};
+  final String topic;
+  final List<String> facts;
+  String get gameTime => '第$day天 ' + _two(_stamp.time ~/ 60 % 24) + ':' + _two(_stamp.time % 60);
+
+  static ValleyFactsSnapshot parse(FishingRow row, String topic) {
+    final reader = _RecordReader(row);
+    final stamp = reader.stamp(2);
+    if (!topics.contains(topic) || row['topic'] != topic) reader.bad();
+    final raw = row['facts'];
+    if (raw is! String || raw.length > 6144) reader.bad();
+    Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      reader.bad();
+    }
+    if (decoded is! List || decoded.length > 5 ||
+        decoded.isEmpty != (row['status'] == 'empty')) reader.bad();
+    final facts = <String>[];
+    for (final line in decoded) {
+      if (line is! String || line.trim().isEmpty || line.length > 180 ||
+          RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]').hasMatch(line) ||
+          line.runes.any((c) => c >= 0xd800 && c <= 0xdfff)) reader.bad();
+      facts.add(line);
+    }
+    return ValleyFactsSnapshot._(stamp, topic, List.unmodifiable(facts));
   }
 }
 
@@ -118,6 +185,7 @@ class FishingFailure implements Exception {
     'unsupported_version' => '山谷版本不兼容，请检查两个应用的版本。',
     'untrusted_provider' => '无法确认山谷应用的身份，已停止读取。',
     'permission_denied' => '没有读取权限，请检查是否安装了配套版本。',
+    'facts_disabled' => '山谷未开启生活记录读取。请在山谷存档设置中确认读取范围，重新授权后再绑定。',
     'disabled' => '山谷尚未授权。请在山谷的存档设置中选择居民并开启联动。',
     'updating' => '存档正在更新或上次保存中断。请稍后重试，持续出现时在山谷重新授权。',
     'stale' || 'invalid' => '这份记录暂时无法核实，请在山谷重新保存并检查授权。',
@@ -133,9 +201,10 @@ class FishingFailure implements Exception {
 /// One independently confirmed save, branch and resident per device.
 /// A restore starts a new scope, even when a backup contains the same chat.
 class ValleyFishingLink {
-  ValleyFishingLink({required this.query, required this.scope,
+  ValleyFishingLink({required this.query, this.queryFacts, required this.scope,
       required this.readToken, required this.writeToken});
   final FishingQuery query;
+  final ValleyFactsQuery? queryFacts;
   final Future<String> Function() scope;
   final Future<String?> Function() readToken;
   final Future<void> Function(String?) writeToken;
@@ -147,6 +216,7 @@ class ValleyFishingLink {
         '/valley-link-v1');
     return ValleyFishingLink(
       query: () => _channel.invokeMapMethod<String, Object?>('latestFishing'),
+      queryFacts: (topic) => _channel.invokeMapMethod<String, Object?>('savedFacts', topic),
       scope: () async {
         if (db.isSimulation) throw const FishingFailure('interrupted');
         final sql = await db.database;
@@ -185,7 +255,7 @@ class ValleyFishingLink {
     final parts = token.split('.');
     if (parts.length != 3 || parts.first != owner ||
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(parts[1]) ||
-        !FishingSnapshot._uuid.hasMatch(parts.last)) return null;
+        !_RecordReader._uuid.hasMatch(parts.last)) return null;
     return parts[1];
   }
 
@@ -194,17 +264,31 @@ class ValleyFishingLink {
     return token == null ? null : _identity(token, await scope());
   }
 
+  // Local nonce only. Never attach this to a tool result or persist it in chat.
+  Future<String?> bindingEpoch() async {
+    try {
+      final owner = await scope();
+      final token = await readToken();
+      if (token == null || _identity(token, owner) == null) return null;
+      return token.split('.').last;
+    } on FishingFailure {
+      rethrow;
+    } catch (_) {
+      throw const FishingFailure('interrupted');
+    }
+  }
+
   Future<bool> linked() async {
     try { return await binding() != null; } catch (_) { return false; }
   }
 
   Future<void> disconnect() => writeToken(null);
 
-  Future<FishingSnapshot> _read() async {
+  Future<T> _read<T>(FishingQuery fetch, T Function(FishingRow) parse) async {
     try {
-      final row = await query().timeout(const Duration(seconds: 3));
+      final row = await fetch().timeout(const Duration(seconds: 3));
       if (row == null) throw const FishingFailure('unavailable');
-      return FishingSnapshot.parse(row);
+      return parse(row);
     } on TimeoutException {
       throw const FishingFailure('timeout');
     } on PlatformException catch (e) {
@@ -217,6 +301,19 @@ class ValleyFishingLink {
   /// The UI asks for confirmation using the public short fingerprint, then
   /// checks the actual provider and local scope again before committing.
   Future<FishingSnapshot> inspect({
+    Future<bool> Function(String label, int day)? confirm,
+    Future<bool> Function()? currentTurn,
+  }) => _inspect(() => _read(query, FishingSnapshot.parse), confirm: confirm, currentTurn: currentTurn);
+
+  Future<ValleyFactsSnapshot> inspectFacts(String topic, {required Future<bool> Function() currentTurn}) async {
+    if (!ValleyFactsSnapshot.topics.contains(topic)) throw const FishingFailure('invalid');
+    final fetch = queryFacts;
+    if (fetch == null) throw const FishingFailure('unsupported_version');
+    return _inspect(() => _read(() => fetch(topic),
+        (row) => ValleyFactsSnapshot.parse(row, topic)), currentTurn: currentTurn);
+  }
+
+  Future<T> _inspect<T extends _SavedRecord>(Future<T> Function() read, {
     Future<bool> Function(String label, int day)? confirm,
     Future<bool> Function()? currentTurn,
   }) async {
@@ -232,7 +329,7 @@ class ValleyFishingLink {
         }
       }
       await check(previous);
-      final snapshot = await _read();
+      final snapshot = await read();
       await check(previous);
       if (bound == snapshot.identity) return snapshot;
       if (confirm == null) throw const FishingFailure('changed');
@@ -240,7 +337,7 @@ class ValleyFishingLink {
         throw const FishingFailure('cancelled');
       }
       await check(previous);
-      final fresh = await _read();
+      final fresh = await read();
       await check(previous);
       if (fresh.identity != snapshot.identity) throw const FishingFailure('changed');
       final token = [owner, fresh.identity, const Uuid().v4()].join('.');

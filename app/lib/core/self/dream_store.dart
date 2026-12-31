@@ -72,6 +72,7 @@ class DreamStore {
       formContextJson: row['form_context_json'] as String? ?? '',
       valleyCast: role == 'assistant' && provenance.valleyCast,
       valleyClause: role == 'assistant' && provenance.valleyCast ? provenance.valleyClause : '',
+      valleyFacts: role == 'assistant' && !provenance.hasRoleplay ? provenance.valleyFacts : const [],
       text: text,
       at: DreamContract.number(row['created_at']),
       fresh: fresh,

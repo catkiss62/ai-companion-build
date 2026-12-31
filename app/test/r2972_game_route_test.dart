@@ -36,8 +36,10 @@ void main() {
 
   const island = SemanticToolRoute(kind: 'island', available: true, multiStep: true);
   const withdrawn = '别核对山谷最近一竿';
+  const factsQuestion = '山谷里的草莓浇了吗，是你浇的吗';
   for (final (question, route) in const [
     (withdrawn, SemanticToolRoute(kind: 'game_record', available: true)),
+    (factsQuestion, island),
     ('好，再去查查', island),
     ('我说的是山谷，不是鱼缸岛', island),
     ('查错了，不是鱼缸岛，是山谷', island),
@@ -151,7 +153,10 @@ void main() {
         expect(offered, isNot(contains('valley_latest_fishing')));
         expect(sawUnbound, isFalse, reason: '拒读不应生成或注入山谷未绑定回执');
       } else {
-        expect(outcomes, [{'tool_id': 'valley.latest_fishing', 'status': 'no_result'}]);
+        expect(outcomes, [{
+          'tool_id': question == factsQuestion ? 'valley.saved_facts' : 'valley.latest_fishing',
+          'status': 'no_result',
+        }]);
         expect(offered, isEmpty, reason: '有明确来源，不应另开岛上行动或游戏选择');
         expect(sawUnbound, isTrue, reason: '正文必须收到本轮未绑定的真实结果');
       }

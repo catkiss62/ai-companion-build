@@ -41,6 +41,22 @@ class ValleyMemoryOrigin {
   static final _answerParts = RegExp(r'[，,。！？!?\n；;]+');
   static String _digest(String s) => sha256.convert(utf8.encode(s.trim())).toString();
 
+  // Mark only portions of a generated answer traceable to the verified
+  // projection. A sibling sentence about real life stays independent.
+  static List<String> factClauses(String answer, List<String> details) {
+    if (details.isEmpty) return const [];
+    final result = <String>{};
+    for (final part in answer.split(_answerParts)) {
+      if (part.trim().isEmpty || _other.hasMatch(part) || _project.hasMatch(part)) continue;
+      if (details.any((line) => _same(part, line))) result.add(_digest(part));
+      if (result.length == 16) break;
+    }
+    return result.toList(growable:false);
+  }
+
+  static bool factDetail(String text, List<String> facts) => facts.isNotEmpty &&
+      text.split(_answerParts).any((part) => part.trim().isNotEmpty && facts.contains(_digest(part)));
+
   static String answerClause(String answer, String species) {
     if (species.isEmpty) return '';
     for (final part in answer.split(_answerParts)) {
@@ -61,15 +77,17 @@ class ValleyMemoryOrigin {
 
   // A mixed answer can support two independent observations. Use the
   // actual quoted clause for dream evidence, keeping ambiguous overlaps scoped.
-  static bool verifiedQuote(String text, String clause, String quote) {
-    if (quote.isEmpty || verifiedDetail(quote, clause)) return true;
+  static bool verifiedQuote(String text, String clause, String quote,
+      {bool cast = true, List<String> facts = const []}) {
+    bool scoped(String part) => cast && verifiedDetail(part, clause) || factDetail(part, facts);
+    if (quote.isEmpty || scoped(quote)) return true;
     final parts = text.split(_answerParts);
     var matched = false;
     for (final fragment in quote.split(_answerParts)) {
       final piece = fragment.trim();
       if (piece.isEmpty) continue;
       for (final part in parts.where((p) => p.contains(piece))) {
-        if (verifiedDetail(part, clause)) return true;
+        if (scoped(part)) return true;
         matched = true;
       }
     }
@@ -108,10 +126,11 @@ class ValleyMemoryOrigin {
 
   static bool original(String content, String context) {
     if (experience(content)) return true;
-    if (!context.contains('valley_cast_v1')) return false;
+    if (!context.contains('valley_cast_v1') && !context.contains('valley_facts_v1')) return false;
     final provenance = WorldBookTurnContext.decode(context);
-    return provenance.valleyCast && !provenance.hasRoleplay &&
-        verifiedDetail(content, provenance.valleyClause);
+    return !provenance.hasRoleplay &&
+        (provenance.valleyCast && verifiedDetail(content, provenance.valleyClause) ||
+         factDetail(content, provenance.valleyFacts));
   }
 
   static const historyLabel = '原消息含拉拉米山谷游戏经历，游戏收获不代表现实经历';
@@ -139,6 +158,7 @@ class ValleyMemoryOrigin {
         for (final clause in part.split(RegExp(r'(?<=[，,])'))) {
           if (matchesTopic(clause) && !castDetail(clause) &&
               !(source.valleyCast && verifiedDetail(clause, source.valleyClause)) &&
+              !factDetail(clause, source.valleyFacts) &&
               !_name.hasMatch(clause) && !_game.hasMatch(clause)) {
             keep(clause);
           } else {
@@ -158,7 +178,7 @@ class ValleyMemoryOrigin {
   }
 
   static ValleyMemoryOrigin forTurn(String user, String assistant,
-      {required bool verifiedCast, String clause = ''}) {
+      {required bool verifiedCast, String clause = '', List<String> facts = const []}) {
     final evidence = <String>[];
     // Only the generated answer can inherit a read's provenance. A player
     // talking about their own catch never proves the resident did it.
@@ -178,7 +198,11 @@ class ValleyMemoryOrigin {
         }
       }
     }
-    if (evidence.isEmpty && !topic(user) && !topic(assistant) && !verifiedCast) return none;
+    if (facts.isNotEmpty) {
+      evidence.addAll(assistant.split(_answerParts).where((s) =>
+          factDetail(s, facts) && !_unconfirmed.hasMatch(s.trim()) && !_other.hasMatch(s)));
+    }
+    if (evidence.isEmpty && !topic(user) && !topic(assistant) && !verifiedCast && facts.isEmpty) return none;
     return ValleyMemoryOrigin._(evidence,
         '\n拉拉米山谷是共同玩的单机游戏。只把值得记住且有依据的游戏经历记为 shared_experience，'
         '正文写明拉拉米山谷、实际行动者及当时发生的事，独立标签写「拉拉米山谷」。'

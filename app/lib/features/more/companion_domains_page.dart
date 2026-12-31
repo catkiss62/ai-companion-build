@@ -121,7 +121,7 @@ class CapabilitiesDomainPage extends StatelessWidget {
           _DomainEntry(
             icon: Icons.landscape_outlined,
             title: '小鲸鱼山谷',
-            subtitle: '绑定本机居民，核对最近一竿',
+            subtitle: '绑定本机居民，核对鱼获和生活记录',
             onTap: () => _push(context, const ValleyLinkPage()),
           ),
           _DomainEntry(

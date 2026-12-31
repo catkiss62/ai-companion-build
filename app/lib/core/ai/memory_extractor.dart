@@ -525,7 +525,8 @@ ${previousAssistant.content}
                 worldBookContext.knowledgeSources.isNotEmpty || db.isSimulation
             ? ValleyMemoryOrigin.none
             : ValleyMemoryOrigin.forTurn(personalText, assistant.content,
-                verifiedCast: worldBookContext.valleyCast, clause: worldBookContext.valleyClause);
+                verifiedCast: worldBookContext.valleyCast, clause: worldBookContext.valleyClause,
+                facts: worldBookContext.valleyFacts);
         final islandOrigin = !memoryEnabled || usedQqReference || style.key.isNotEmpty ||
                 worldBookContext.knowledgeSources.isNotEmpty || db.isSimulation
             ? IslandMemoryOrigin.none

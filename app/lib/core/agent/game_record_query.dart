@@ -32,13 +32,19 @@ class GameRecordQuery {
   GameRecordQuery._(this.text, this.named, this.excluded, this.fishing,
       this.compare, this.unsupported, this._targets,
       {ChatMessage? turn, List<ChatMessage> evidence = const [],
-       this.needsReview = false})
+       this.needsReview = false, this.valleyTopics = const {}})
       : _turn = turn, _evidence = evidence;
 
   final ChatMessage? _turn;
   final List<ChatMessage> _evidence;
   bool get isRetry => _turn != null;
   final bool needsReview;
+  // Derived only from the owner's question. A planner may select a source,
+  // but cannot supply a topic, resident, save or arbitrary lookup arguments.
+  final Set<String> valleyTopics;
+  bool get valleyCast => fishing && _outcome.hasMatch(target(GameSource.valley));
+  static const maxValleyReads = 2;
+  static const factsTool = 'valley_saved_facts';
   static const historyLimit = 8;
 
   final String text;
@@ -109,6 +115,46 @@ class GameRecordQuery {
   // hints must all respect the same refusal to read a particular source.
   static bool _declined(String clause) => ReadInstruction.deniesRead(clause) ||
       ReadInstruction.decline.hasMatch(clause) || _exclude.hasMatch(clause);
+  // These scopes mirror the five bounded projections, not an action list.
+  // Ask for a record, not instructions, a feature or a new game operation.
+  static final _factSubjects = <String,RegExp>{
+    'commitments':RegExp(r'约定|约好|约了|有约|承诺|答应|约[的在]|约会'),
+    'chat':RegExp(r'聊天|聊[过到的了]|对话|说了什么|说了啥|说过什么|讲了什么|交谈'),
+    'diary':RegExp(r'日记'),
+    'schedule':RegExp(r'日程|行程|安排|计划|打算|准备(?:去|做)|接下来|去哪[儿里]?(?!了|过)'),
+    'results':RegExp(r'浇|农活|庄稼|作物|种子|种了|收成|收获|采收|买[到的过了]|花了|交易|采购|日常|做[了过]|干[了过]|去了|去过|去哪[里儿]?了|到哪|抵达|出行|位置|在哪[儿里]|刚才.{0,8}去哪'),
+  };
+  static final _recordInquiry = RegExp(
+      r'哪[儿里天]|去哪|几点|多久|干嘛|啥时|几包|多少钱|[呢没]$|'
+      r'^(?:请|麻烦|帮我|给我|再|改|只|你|那|先)*(?:查|看|翻|读|调取|回顾|核实)');
+  static final _notFactRequest = RegExp(
+      r'功能|设置|权限|有权|(?:能不能|可以|能)(?:看|读|查)|支持|怎么(?:查|看|玩|操作|写|浇|种|钓)|'
+      r'如何(?:查|玩|写|浇|种|钓)|攻略|教程|举个例|例句|台词|曾经问|以前问|之前问|我问过|原话|原文|普通聊天|现实|'
+      r'写(?:一篇|个|下|份)?日记|编(?:一篇|个)?日记|替我|帮我(?:去|给|种|浇|收|做|约)|'
+      r'去(?:种|收|浇)|买(?:一点|些|个|点)|开始(?:游戏|推进)|推进(?:游戏|一天)|存档路径|密钥|密码|全文|完整日记');
+  static Set<String> _factTopics(String part) {
+    if (_notFactRequest.hasMatch(part) ||
+        !(_asked(part) || _recordInquiry.hasMatch(part))) return const {};
+    final found = {for (final e in _factSubjects.entries) if (e.value.hasMatch(part)) e.key};
+    // “日记里写了哪些约定” asks for diary evidence only. Similar for
+    // game dialogue. Do not infer permission to read a second archive.
+    if (found.length > 1) {
+      final joint = RegExp(r'(日记|聊天|日程|约定|日常结果)(?:和|以及|、|跟|还有|与)(日记|聊天|日程|约定|日常结果)')
+          .firstMatch(part);
+      if (joint != null) {
+        return {for (final e in _factSubjects.entries)
+          if (e.value.hasMatch(joint[1]!) || e.value.hasMatch(joint[2]!)) e.key};
+      }
+    }
+    if (found.contains('diary')) return {'diary'};
+    if (found.contains('chat')) return {'chat'};
+    if (found.contains('commitments')) return {'commitments'};
+    if (found.contains('schedule') && !RegExp(r'去哪[里儿]?了|去过|刚才.{0,8}去哪').hasMatch(part)) {
+      return {'schedule'};
+    }
+    if (found.contains('results')) return {'results'};
+    return found;
+  }
   static final _compare = RegExp(r'对比|比较|分别|各自|各钓|哪个|哪边|两边|三个游戏|都查|和|以及|还有|、|与');
   static final _followUp = RegExp(r'^\s*(?:那|还有|那么|再)?\s*(?:呢|也查(?:一下)?|也看看)\s*$');
 
@@ -121,7 +167,7 @@ class GameRecordQuery {
 
   bool allows(GameSource s) => !excluded.contains(s) &&
       (named.isEmpty || named.contains(s)) &&
-      (s != GameSource.valley || fishing && _outcome.hasMatch(target(s)));
+      (s != GameSource.valley || valleyCast || valleyTopics.isNotEmpty);
 
   // A short utterance must itself be a retry or source correction. Never
   // concatenate a previous instruction, its quoted contents or its answers.
@@ -230,6 +276,23 @@ class GameRecordQuery {
     final direct = parse(user.content);
     if (direct != null || user.hasAttachments || cancelledRead(user.content)) return direct;
     final follow = _follow(user.content);
+    if (follow == null && recordHint && _factSubjects.values.any((re)=>re.hasMatch(user.content)) &&
+        sources(user.content).isEmpty) {
+      // For a fresh, unlabelled question, use only the adjacent completed
+      // owner question, never a model answer, a binding, or a guessed title.
+      final last = _completedUsers(user,history).firstOrNull;
+      final prior = last == null ? null : parse(last.content);
+      if (last != null && prior != null && prior.named.length == 1 &&
+          prior.allows(GameSource.valley) && !prior.unsupported) {
+        final q = parse('山谷，' + user.content);
+        if (q != null && q.valleyTopics.isNotEmpty && !q.fishing &&
+            !q.valleyTopics.any((t)=>t=='chat' || t=='diary')) {
+          return GameRecordQuery._(user.content, const {GameSource.valley}, const {},
+              false,false,false,q._targets,turn:user,evidence:[last],
+              needsReview:true,valleyTopics:q.valleyTopics);
+        }
+      }
+    }
     if (follow == null && (!recordHint || !_reviewable(user.content))) return null;
     final namedNow = sources(user.content);
     if (follow == null && namedNow.length > 1) return null;
@@ -242,6 +305,16 @@ class GameRecordQuery {
       evidence.add(row);
       final prior = parse(row.content);
       if (prior != null) {
+        if (prior.valleyTopics.isNotEmpty) {
+          // A deliberate retry may use the same scope. A vague classifier
+          // hint cannot reopen diary/chat or move a request to another game.
+          if (follow == null || prior.compare || prior.named.length != 1 ||
+              selected != null && selected != GameSource.valley ||
+              excluded.contains(GameSource.valley)) break;
+          return GameRecordQuery._(user.content, const {GameSource.valley}, excluded,
+              prior.fishing, false, prior.unsupported, prior._targets, turn:user,
+              evidence:List.unmodifiable(evidence),valleyTopics:prior.valleyTopics);
+        }
         // Keep a specific arcade title local to the original read. Only
         // fishing has a shared meaning across the three sources.
         if (!prior.fishing && (prior.unsupported || prior.named.length != 1 ||
@@ -300,19 +373,33 @@ class GameRecordQuery {
   }
 
   static GameRecordQuery? parse(String raw) {
-    if (!_outcome.hasMatch(raw) && !_records.hasMatch(raw) && !_views.hasMatch(raw)) {
+    final namedValley = _names[GameSource.valley]!.hasMatch(raw);
+    if (!namedValley && !_outcome.hasMatch(raw) && !_records.hasMatch(raw) && !_views.hasMatch(raw)) {
       return null;
     }
     final s = _direct(raw);
+    final valley = namedValley && _names[GameSource.valley]!.hasMatch(s);
+    final factInquiry = valley && !_notFactRequest.hasMatch(s) &&
+        s.split(ReadInstruction.split).any((p)=>_factTopics(p).isNotEmpty);
+    final domain = factInquiry && sources(s).length == 1 && _factSubjects['chat']!.hasMatch(s)
+        ? s.replaceAll(RegExp(r'聊天记录|说过'), '') : s;
     if (s.isEmpty || _stop.hasMatch(s) || s.startsWith(InspectionSections.command) ||
-        ReadInstruction(s).noTools || !_asked(s) ||
-        _otherDomain.hasMatch(s) || _requestsAction(s)) return null;
+        ReadInstruction(s).noTools || !(_asked(s) || factInquiry) ||
+        _otherDomain.hasMatch(domain) || _requestsAction(s)) return null;
 
+    final deniedTopics = <String>{};
     final excluded = <GameSource>{};
     final clauses = <String>[];
     for (final part in s.split(ReadInstruction.split)) {
       if (_declined(part)) {
         final denied = sources(part);
+        if (factInquiry && (denied.isEmpty || denied.length == 1 && denied.contains(GameSource.valley))) {
+          final topics = _factSubjects.entries.where((e)=>e.value.hasMatch(part)).map((e)=>e.key);
+          if (topics.isNotEmpty && !_outcome.hasMatch(part) && !_records.hasMatch(part)) {
+            deniedTopics.addAll(topics);
+            continue;
+          }
+        }
         // A blanket refusal cannot be undone by tools or prior messages.
         if (denied.isEmpty) return null;
         excluded.addAll(denied);
@@ -320,14 +407,16 @@ class GameRecordQuery {
         clauses.add(part);
       }
     }
-    final text = excluded.isEmpty ? s : clauses.join('，');
+    final text = excluded.isEmpty && deniedTopics.isEmpty ? s : clauses.join('，');
     final mentioned = sources(text)..removeAll(excluded);
-    if (!_asked(text) || (excluded.isNotEmpty && mentioned.isEmpty)) return null;
+    if (!(_asked(text) || factInquiry) ||
+        (excluded.isNotEmpty || deniedTopics.isNotEmpty) && mentioned.isEmpty) return null;
 
     // Resolve each request against its own subject. A view request for the
     // valley and a catch question for the arcade must not read both catches.
     final targets = <GameSource,String>{};
     var focus = <GameSource>{};
+    final topics = <String>{};
     var fishing = false, unsupported = false, compare = false, joint = false;
     for (final part in clauses) {
       final here = sources(part)..removeAll(excluded);
@@ -335,13 +424,16 @@ class GameRecordQuery {
         focus = here;
         joint = here.length > 1 && _compare.hasMatch(part);
       }
-      if (_general.hasMatch(part)) continue;
-      if (_views.hasMatch(part) && focus.contains(GameSource.valley)) unsupported = true;
-      final cast = _outcome.hasMatch(part);
-      final continuation = fishing && here.isNotEmpty && _alsoAsksCatch(part, here);
-      if (!cast && !_records.hasMatch(part) && !continuation) continue;
-      fishing = fishing || cast;
       final subject = focus.isEmpty && mentioned.length == 1 ? mentioned : focus;
+      final inValley = factInquiry && subject.length == 1 && subject.contains(GameSource.valley);
+      final facts = inValley ? _factTopics(part).difference(deniedTopics) : const <String>{};
+      if (_general.hasMatch(part) && facts.isEmpty) continue;
+      if (_views.hasMatch(part) && focus.contains(GameSource.valley)) unsupported = true;
+      final cast = _outcome.hasMatch(part) && !facts.any((t)=>t=='chat'||t=='diary'||t=='schedule');
+      final continuation = fishing && here.isNotEmpty && _alsoAsksCatch(part, here);
+      if (!cast && !_records.hasMatch(part) && !continuation && facts.isEmpty) continue;
+      if (!cast) topics.addAll(facts);
+      fishing = fishing || cast;
       if (targets.isNotEmpty && subject.any((g) => !targets.containsKey(g))) compare = true;
       if (subject.length > 1 && (joint || _compare.hasMatch(part))) compare = true;
       for (final g in subject) {
@@ -356,7 +448,8 @@ class GameRecordQuery {
     if (mentioned.length == 1 && !mentioned.contains(GameSource.valley) &&
         !fishing && excluded.isEmpty &&
         !RegExp(r'游戏战绩|游戏记录|游戏结果|比赛结果|最近战绩').hasMatch(text)) return null;
-    return GameRecordQuery._(text, named, excluded, fishing, compare, unsupported, targets);
+    return GameRecordQuery._(text, named, excluded, fishing, compare, unsupported, targets,
+        valleyTopics:Set.unmodifiable(topics));
   }
 
   /// Only the last couple of exchanges are useful for resolving "刚才".
@@ -370,12 +463,16 @@ class GameRecordQuery {
     return result.toList();
   }
 
-  static GameSource? _choice(DeepSeekToolCall c) {
+  GameSource? _choice(DeepSeekToolCall c) {
     if (c.id.isEmpty || c.arguments.length > 64) return null;
     try {
       final args = jsonDecode(c.arguments);
       if (args is! Map || args.isNotEmpty) return null;
     } on FormatException { return null; }
+    if (valleyTopics.isNotEmpty) {
+      if (c.name == factsTool) return GameSource.valley;
+      if (c.name == GameSource.valley.tool) return null;
+    }
     return GameSource.values.where((v) => v.tool == c.name).firstOrNull;
   }
 
@@ -407,9 +504,9 @@ class GameRecordQuery {
       '记录和游戏内当前状态可能不同，未核实的部分直说，不用旧聊天补全。',
       if (candidates.contains(GameSource.island))
         '鱼缸岛的战绩须与问题中的项目对应，项目不同不能推断本次鱼获。',
-      if (unsupported) '拉拉米山谷目前只接了最近一竿，主 App 看不到游戏的俯视图、3D 场景或人物形象。',
+      if (unsupported) '主 App 看不到拉拉米山谷的俯视图、3D 场景或人物形象。',
       if (named.contains(GameSource.valley) && !allows(GameSource.valley) && !unsupported)
-        '拉拉米山谷目前只支持核对最近一竿，未核实其他项目。',
+        '山谷这项记录没有核实。',
     ];
     if (candidates.isEmpty) {
       if (named.isEmpty) notes.add('无法确定是哪款游戏，先问清楚，尚未读取。');
@@ -422,18 +519,27 @@ class GameRecordQuery {
     final needsChoice = needsReview || (named.length != 1 && !compare);
     while (pending.isNotEmpty && canRead()) {
       var source = pending.first;
+      final reviewTopic = valleyTopics.isEmpty ? '鱼获' : '山谷生活记录';
       if (needsChoice) {
         if (!canPlan()) break;
         final calls = await plan([
           {'role':'system','content':
             '按本轮问题选一个匹配来源的只读工具。明确点名优先，其次紧邻对话，最后是近期活动。'
             '钓鱼可能在多个游戏里，绑定本身不表示刚玩过。无法判断时不调用。'
-            '${needsReview ? "前文只提供鱼获话题。先判断本句是否仍想核对鱼获，已换题或不确定时不调用。" : isRetry ? "本轮只复查之前提问的记录，不能操作游戏。" : ""}'
+            '${needsReview ? "前文只提供$reviewTopic话题。先判断本句是否仍想核对$reviewTopic，已换题或不确定时不调用。" : isRetry ? "本轮只复查之前提问的记录，不能操作游戏。" : ""}'
             '近期话题由近及远：${prior.map((s)=>s.label).join("、")}。'
             '${arcadeRecent ? "游戏厅近期有钓鱼活动。" : ""}'
             '${correction.isEmpty ? "" : "$correction只能改选剩余有依据的来源，不重复。"}'},
           {'role':'user','content':text},
-        ], [for (final option in pending) option.definition]);
+        ], [
+          for (final option in pending)
+            if (option == GameSource.valley && valleyTopics.isNotEmpty)
+              {'type':'function','function':{
+                'name':factsTool,'description':'仅核对当前问题涉及的拉拉米山谷居民已保存的生活记录。',
+                'parameters':{'type':'object','properties':<String,Object?>{},'additionalProperties':false},
+              }}
+            else option.definition,
+        ]);
         if (calls.isEmpty) break;
         final selected = calls.length == 1 ? _choice(calls.single) : null;
         if (selected == null || !pending.contains(selected)) {

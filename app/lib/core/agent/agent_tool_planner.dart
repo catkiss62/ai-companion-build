@@ -36,7 +36,7 @@ class AgentToolPlanner {
     if (request == null || !request.allows(GameSource.valley)) return null;
     if (!selected && request.named.length > 1) return null;
     if (request.named.isEmpty && !await link.linked()) return null;
-    return ValleyFishingTool.plan;
+    return request.valleyTopics.isEmpty ? ValleyFishingTool.plan : ValleyFishingTool.factsPlan;
   }
 
   static AgentToolPlan? routeLocally(String latestUserText) {
@@ -271,7 +271,7 @@ class AgentToolPlanner {
   /// only schema input tokens; it does not create a second planner API call.
   static List<Map<String, Object?>> get nativeToolDefinitions =>
       AgentToolRegistry.userTurnExecutable
-          .where((t)=>!FishbowlTools.owns(t.id))
+          .where((t)=>!FishbowlTools.owns(t.id) && t.id != ValleyFishingTool.factsId)
           .map(_nativeDefinition)
           .toList(growable: false);
 
@@ -394,6 +394,7 @@ class AgentToolPlanner {
     toolIds.removeWhere(FishbowlTools.owns);
     // Only the dedicated current-user route can issue this read.
     toolIds.remove(ValleyFishingTool.id);
+    toolIds.remove(ValleyFishingTool.factsId);
     toolIds.remove(AgentToolRegistry.arcadeRecent.id);
     toolIds.removeWhere(ReadInstruction(text).blocks);
     if (text.trimLeft().startsWith(InspectionSections.command)) {
@@ -444,7 +445,7 @@ class AgentToolPlanner {
     for (final native in nativeCalls) {
       if (calls.length >= boundedMaxCalls) break;
       final toolId = _toolIdByNativeName[native.name];
-      if (toolId == null) continue;
+      if (toolId == null || toolId == ValleyFishingTool.factsId) continue;
       // A provider may propose a non-advertised tool or change its scope.
       if (toolId == AgentToolRegistry.systemSelfRead.id &&
           latestUserText.trimLeft().startsWith(InspectionSections.command)) continue;
@@ -904,6 +905,7 @@ class AgentToolPlanner {
     'rules.read': 'rules_read',
     'memory.search': 'memory_search',
     'valley.latest_fishing': 'valley_latest_fishing',
+    'valley.saved_facts': GameRecordQuery.factsTool,
     'arcade.recent_results': 'arcade_recent_results',
     'workspace.lookup':'workspace_lookup',
     'qq_history.search':'qq_history_search',

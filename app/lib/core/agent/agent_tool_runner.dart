@@ -478,17 +478,18 @@ class AgentToolRunner {
       return ArcadeRecordRead(token, fence.identity)
           .read(snapshot, request.target(GameSource.arcade));
     }
-    if (call.toolId == ValleyFishingTool.id) {
+    if (call.toolId == ValleyFishingTool.id || call.toolId == ValleyFishingTool.factsId) {
+      final facts = call.toolId == ValleyFishingTool.factsId;
+      final query = GameRecordQuery.checked(latestUserText, gameRetry, userId: userMessageId);
       if (origin != AgentToolOrigin.userTurn || db.isSimulation ||
-          call.reasonTag != 'valley_fishing' ||
+          call.reasonTag != (facts ? 'valley_facts' : 'valley_fishing') ||
           call.arguments.isNotEmpty || userMessageId.isEmpty || call.validationError.isNotEmpty ||
-          GameRecordQuery.checked(latestUserText, gameRetry, userId: userMessageId)
-              ?.allows(GameSource.valley) != true) {
-        return const AgentToolResult(toolId: ValleyFishingTool.id, status: AgentToolStatus.blocked,
+          query == null || !query.allows(GameSource.valley) || facts != query.valleyTopics.isNotEmpty) {
+        return AgentToolResult(toolId: call.toolId, status: AgentToolStatus.blocked,
             displayText: '未读取山谷', promptData: '本次请求没有有效的普通聊天授权。');
       }
       return ValleyFishingTool.execute(db, latestUserText, userMessageId,
-          () => cancellationToken?.isCancelled ?? false, retry: gameRetry);
+          () => cancellationToken?.isCancelled ?? false, retry: gameRetry, facts: facts);
     }
     if (call.toolId == WorkHistoryLookup.tool && origin == AgentToolOrigin.userTurn) {
       return WorkHistoryLookup.run(db, latestUserText, userMessageId, call.arguments);

@@ -74,6 +74,46 @@ class ValleyFishingChannelTest {
         denied("unsupported_version") { read(caught + ("at" to -1L)) }
     }
 
+    private val factNames = columns.take(10).toTypedArray() + arrayOf("topic", "facts")
+    private val diary = caught.filterKeys { it in factNames } +
+        mapOf("version" to 2L, "topic" to "diary", "facts" to "[\"那天去过湖边。\"]")
+
+    private fun facts(
+        values: Map<String, Any?>, topic: String = "diary", names: Array<String> = factNames,
+    ) = ValleyFishingContract.row(1, names, topic) { values[names[it]] }
+
+    @Test fun savedTopicsAreSeparateFromTheFishingCursor() {
+        for (topic in listOf("schedule", "commitments", "chat", "diary", "results")) {
+            val data = diary + ("topic" to topic)
+            assertEquals(data, facts(data, topic, factNames.reversedArray()))
+            val empty = data + mapOf("status" to "empty", "facts" to "[]")
+            assertEquals(empty, facts(empty, topic))
+        }
+        denied("unsupported_version") { facts(caught, names = columns) }
+        denied("unsupported_version") { read(diary, factNames) }
+        denied("unsupported_version") { facts(diary, "chat") }
+        for (topic in listOf("", "all", "diary?x", "diary/more", "../diary", "v1/latest")) {
+            denied("unsupported_version") { facts(diary + ("topic" to topic), topic) }
+        }
+    }
+
+    @Test fun savedQueriesRejectUnexpectedRowsAndLatePayloads() {
+        for (status in listOf("disabled", "stale", "updating", "unsupported")) {
+            val fields = mapOf("version" to 2L, "status" to status)
+            assertEquals(status, facts(fields)["status"])
+            assertEquals(2, facts(fields).values.count { it != null })
+            denied("unsupported_version") { facts(diary + ("status" to status)) }
+        }
+        denied("unsupported_version") { facts(diary + ("version" to 1L)) }
+        denied("unsupported_version") { facts(diary - "saveId") }
+        denied("unsupported_version") { facts(diary + ("day" to "3")) }
+        denied("unsupported_version") { facts(diary + ("status" to "empty")) }
+        denied("unsupported_version") { facts(diary, names = factNames + "slot") }
+        for (payload in listOf(null, 1L, "[]", "{}", "[\n]", "[" + "x".repeat(5415) + "]")) {
+            denied("unsupported_version") { facts(diary + ("facts" to payload)) }
+        }
+    }
+
     @Test fun noPayloadCanTravelWithUnavailableStatus() {
         for (status in listOf("disabled", "stale", "updating", "unsupported")) {
             val row = read(mapOf("version" to 1L, "status" to status))

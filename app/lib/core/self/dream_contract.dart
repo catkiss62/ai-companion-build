@@ -15,6 +15,7 @@ class DreamSource {
     this.conditioned = false,
     this.valleyCast = false,
     this.valleyClause = '',
+    this.valleyFacts = const [],
     this.revision = 0,
     this.formContextJson = '',
   });
@@ -22,14 +23,16 @@ class DreamSource {
   final int at, revision;
   final bool fresh, conditioned, valleyCast;
   final String formContextJson, valleyClause;
+  final List<String> valleyFacts;
   bool get valley => (kind == 'user_text' || kind == 'assistant_text') &&
       (ValleyMemoryOrigin.experience(text) ||
-          (valleyCast && kind == 'assistant_text' && ValleyMemoryOrigin.verifiedDetail(text, valleyClause)));
+          kind == 'assistant_text' && (valleyCast && ValleyMemoryOrigin.verifiedDetail(text, valleyClause) ||
+              ValleyMemoryOrigin.factDetail(text, valleyFacts)));
   bool valleyEvidence(Object? quote) => valley &&
-      (!valleyCast || quote is! String || ValleyMemoryOrigin.experience(text) ||
-          ValleyMemoryOrigin.verifiedQuote(text, valleyClause, quote));
+      (quote is! String || valleyFacts.isEmpty && (!valleyCast || ValleyMemoryOrigin.experience(text)) ||
+          ValleyMemoryOrigin.verifiedQuote(text, valleyClause, quote, cast: valleyCast, facts: valleyFacts));
   String get fingerprint =>
-      sha256.convert(utf8.encode('$kind|$at|$conditioned|$text${formContextJson.isEmpty ? '' : '|form:$formContextJson'}${revision == 0 ? '' : '|revision:$revision'}${valleyCast ? '|valley_cast' : ''}${valleyClause.isEmpty ? '' : '|clause:$valleyClause'}')).toString();
+      sha256.convert(utf8.encode('$kind|$at|$conditioned|$text${formContextJson.isEmpty ? '' : '|form:$formContextJson'}${revision == 0 ? '' : '|revision:$revision'}${valleyCast ? '|valley_cast' : ''}${valleyClause.isEmpty ? '' : '|clause:$valleyClause'}${valleyFacts.isEmpty ? '' : '|facts:$valleyFacts'}')).toString();
   Map<String, Object?> toJson() => {
     'id': id,
     'kind': kind,

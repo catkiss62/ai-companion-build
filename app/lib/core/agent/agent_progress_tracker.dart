@@ -28,7 +28,7 @@ class AgentProgressTracker {
     // call. Recheck its version and authorization even for identical parts.
     // Phone archives, daily readings and notes can also change without a
     // message insert. Re-read their actual scope instead of hashing the DB.
-    if (id == 'valley.latest_fishing') return null;
+    if (id == 'valley.latest_fishing' || id == 'valley.saved_facts') return null;
     if (id == 'public_web.read' || id == 'phone.search' || id == 'phone.read') return null;
     if(id.startsWith('fishbowl.') || id.contains('history.') || id=='device_context.read') return null;
     if(id=='system_self.read') {

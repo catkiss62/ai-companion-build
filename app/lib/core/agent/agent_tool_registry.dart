@@ -77,6 +77,12 @@ class AgentToolRegistry {
     risk: AgentToolRisk.readOnly, executable: true,
     userTurnAvailable: true, autonomousAvailable: false,
   );
+  static const valleyFacts = AgentToolDefinition(
+    id: 'valley.saved_facts', title: '核对山谷生活记录',
+    description: '普通聊天按问题只读已授权、已绑定居民随档保存的有限游戏经历。',
+    risk: AgentToolRisk.readOnly, executable: true,
+    userTurnAvailable: true, autonomousAvailable: false,
+  );
   static const workspaceLookup = AgentToolDefinition(
     id:'workspace.lookup',title:'回看工作区',description:'按用户明确要求查看工作任务或指定文件的原文。',
     risk:AgentToolRisk.readOnly,executable:true,userTurnAvailable:true,autonomousAvailable:false,
@@ -329,6 +335,7 @@ class AgentToolRegistry {
     rulesRead,
     memorySearch,
     valleyFishing,
+    valleyFacts,
     arcadeRecent,
     workspaceLookup,
     qqHistorySearch,

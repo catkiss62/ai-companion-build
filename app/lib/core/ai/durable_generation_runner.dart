@@ -386,6 +386,7 @@ class DurableGenerationRunner {
     var generationFormContext = const FormContextSnapshot();
     var generationWorldBook = '';
     String? verifiedFish;
+    List<String> verifiedFacts = const [];
     final preparedAgentAttachments = <MessageAttachment>[];
     final preparedAgentMediaUsageKeys = <String>[];
     final visibleTranscript = VisibleReasoningTranscript();
@@ -2178,6 +2179,11 @@ $finalGenerationReminder
           generationWorldBook = promptBuild.worldBookContext.encode(verifiedValleyCast: true);
           verifiedFish = agentToolResults.last.valleyFish;
         }
+        if (!gameQuery.compare && agentToolResults.isNotEmpty &&
+            agentToolResults.last.toolId == 'valley.saved_facts' &&
+            agentToolResults.last.status == AgentToolStatus.succeeded) {
+          verifiedFacts = agentToolResults.last.valleyDetails;
+        }
       }
       final islandReply = gameQuery != null ? null : await privateIsland?.run(
         rounds:planningRoundLimit()-agentPlanningRounds,calls:toolCallLimit()-agentToolCalls,
@@ -2942,7 +2948,10 @@ $finalGenerationReminder
       if (expressingIsland && !await privateIsland!.current) {
         throw const GenerationSuspendedException('本轮岛上绑定已切换');
       }
-      if (verifiedFish != null) {
+      if (verifiedFacts.isNotEmpty) {
+        generationWorldBook = promptBuild.worldBookContext.encode(
+            verifiedFacts: ValleyMemoryOrigin.factClauses(finalContent, verifiedFacts));
+      } else if (verifiedFish != null) {
         generationWorldBook = promptBuild.worldBookContext.encode(verifiedValleyCast: true,
             verifiedClause: ValleyMemoryOrigin.answerClause(finalContent, verifiedFish));
       }

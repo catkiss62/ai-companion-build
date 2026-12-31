@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:ai_companion_localfirst/core/agent/agent_tool.dart';
 import 'package:ai_companion_localfirst/core/agent/agent_tool_planner.dart';
@@ -22,16 +23,29 @@ const original = <String, Object?>{
   'outcome': 'caught', 'landed': 1, 'itemId': 'carp', 'itemName': '鲫鱼', 'sizeCm': 12,
 };
 
+FishingRow factRow(String topic, {List<Object?> lines=const ['第2天 灯塔橙花']}) => {
+  'version':2, 'status':lines.isEmpty ? 'empty' : 'ok', 'topic':topic, 'facts':jsonEncode(lines),
+  for (final key in ['gameVersion','saveId','branch','revision','residentId','day','time','savedAt'])
+    key: original[key],
+};
+
 class Device {
   FishingRow row = original;
   String owner = 'main';
   String? token;
   int reads = 0;
   FishingQuery? override;
+  ValleyFactsQuery? factOverride;
+  final factReads = <String>[];
   late final link = ValleyFishingLink(
     scope: () async => owner,
     readToken: () async => token,
     writeToken: (value) async { token = value; },
+    queryFacts: (topic) async {
+      factReads.add(topic);
+      if (factOverride != null) return factOverride!(topic);
+      return factRow(topic);
+    },
     query: () async {
       reads++;
       if (override != null) return override!();
@@ -281,6 +295,108 @@ void main() {
       if (++checks == 2) await d.link.disconnect();
       return true;
     }), failure('interrupted'));
+  });
+
+  test('R29.8 each topic is a fresh scoped read with a single revision', () async {
+    final d=Device();
+    Future<ValleyFactsSnapshot> ask(String topic) =>
+        d.link.inspectFacts(topic,currentTurn:() async=>true);
+    await expectLater(ask('chat'),failure('unbound'));
+    final first=await d.bind();
+    await expectLater(ask('diary/other'),failure('invalid'));
+    expect(d.factReads,isEmpty);
+    final token=d.token;
+    for(final topic in ValleyFactsSnapshot.topics) {
+      final view=await ask(topic);
+      expect(view.identity,first.identity);
+      expect(view.revision,first.revision);
+      expect(view.gameTime,'第2天 06:50');
+      expect(view.saved,first.saved);
+      expect(view.topic,topic);
+      expect(view.facts,['第2天 灯塔橙花']);
+    }
+    expect(d.factReads,ValleyFactsSnapshot.topics.toList());
+    expect(d.reads,2);
+    d.factOverride=(topic)async=>factRow(topic,lines:[]);
+    expect((await ask('diary')).facts,isEmpty);
+    expect(d.token,token);
+    expect(token,isNot(contains('灯塔橙花')));
+  });
+
+  test('R29.8 mismatched or excessive rows cannot supply game evidence', () async {
+    final d=Device();
+    await d.bind();
+    final base=factRow('chat');
+    for(final patch in <FishingRow>[
+      {'topic':'diary'}, {'revision':'bad'}, {'status':'empty'}, {'facts':'[]'},
+      {'facts':'['}, {'facts':'{}'}, {'facts':'[false]'}, {'facts':'[""]'},
+      {'facts':jsonEncode(List.filled(6,'条目'))}, {'facts':jsonEncode(['字'*181])},
+      {'facts':jsonEncode(['两行\n内容'])}, {'facts':jsonEncode(['控制\u0080符'])},
+      {'facts':jsonEncode(['段落\u2029符'])}, {'facts':'["\\ud800"]'},
+      {'savedAt':-1}, {'time':1.5},
+    ]) {
+      d.factOverride=(_) async=>{...base,...patch};
+      await expectLater(d.link.inspectFacts('chat',currentTurn:() async=>true),failure('invalid'));
+    }
+    for(final code in ['updating','stale','disabled','unsupported']) {
+      d.factOverride=(_) async=>{'version':2,'status':code};
+      await expectLater(d.link.inspectFacts('chat',currentTurn:() async=>true),
+        failure(switch(code){'disabled'=>'facts_disabled','unsupported'=>'unsupported_version',_=>code}));
+    }
+    d.factOverride=(_) async=>original;
+    await expectLater(d.link.inspectFacts('chat',currentTurn:() async=>true),failure('unsupported_version'));
+    d.factOverride=(_) async=>throw MissingPluginException();
+    await expectLater(d.link.inspectFacts('chat',currentTurn:() async=>true),failure('unsupported_version'));
+    expect((await d.link.inspect()).species,'鲫鱼');
+  });
+
+  test('R29.8 reject changed saves, restored sessions, cancellation and rebinding in flight', () async {
+    for(final change in ['residentId','branch','saveId','owner','disconnect','rebind','turn']) {
+      final d=Device();
+      await d.bind();
+      var current=true;
+      d.factOverride=(topic) async {
+        final row=factRow(topic);
+        if (change=='owner') d.owner='restored';
+        if (change=='turn') current=false;
+        if (change=='disconnect' || change=='rebind') await d.link.disconnect();
+        if (change=='rebind') await d.bind();
+        if (change=='residentId') row[change]='other';
+        if (change=='branch' || change=='saveId') row[change]=original['revision'];
+        return row;
+      };
+      await expectLater(d.link.inspectFacts('chat',currentTurn:() async=>current),
+          failure(['residentId','branch','saveId'].contains(change)?'changed':'interrupted'),reason:change);
+    }
+  });
+
+  testWidgets('R29.8 manual query is opt-in and the previous excerpt disappears on failure', (tester) async {
+    final d=Device();
+    await d.bind();
+    await tester.pumpWidget(MaterialApp(home:ValleyLinkPage(link:d.link)));
+    await tester.pumpAndSettle();
+    expect(d.factReads,isEmpty);
+    Future<void> checkDiary() async {
+      final chip=find.widgetWithText(ActionChip,'日记');
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+    }
+    await checkDiary();
+    expect(d.factReads,['diary']);
+    expect(find.textContaining('灯塔橙花'),findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('灯塔橙花'),findsNothing);
+    expect(d.factReads,['diary']);
+    await checkDiary();
+    expect(find.textContaining('灯塔橙花'),findsOneWidget);
+    d.factOverride=(_) async=>{'version':2,'status':'disabled'};
+    await checkDiary();
+    expect(find.textContaining('灯塔橙花'),findsNothing);
+    expect(find.textContaining('未开启生活记录'),findsOneWidget);
+    expect(tester.takeException(),isNull);
   });
 
   testWidgets('binding needs confirmation, rechecks and clears stale results', (tester) async {

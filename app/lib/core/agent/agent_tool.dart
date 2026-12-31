@@ -161,6 +161,7 @@ class AgentToolResult {
     this.historySources = const <QualifiedConversationSource>[],
     this.memoryToolLines = const [],
     this.valleyFish,
+    this.valleyDetails = const [],
     this.qqEvidence,
     this.goalSatisfied,
   });
@@ -171,6 +172,7 @@ class AgentToolResult {
   final String promptData;
   // Ephemeral, from the validated local read only. Never included in tool logs.
   final String? valleyFish;
+  final List<String> valleyDetails;
   final int resultCount;
   final String errorCode;
   /// Null is legacy/unknown, not proof that a multi-step user goal finished.

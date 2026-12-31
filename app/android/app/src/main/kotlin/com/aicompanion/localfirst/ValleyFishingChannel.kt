@@ -25,17 +25,21 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
 
     init {
         channel.setMethodCallHandler { call, result ->
+            val topic = call.arguments as? String
             when {
-                call.method != "latestFishing" -> result.notImplemented()
-                call.arguments != null -> result.error("unsupported_version", null, null)
+                call.method != "latestFishing" && call.method != "savedFacts" -> result.notImplemented()
+                call.method == "latestFishing" && call.arguments != null ->
+                    result.error("unsupported_version", null, null)
+                call.method == "savedFacts" && !ValleyFishingContract.supports(topic) ->
+                    result.error("unsupported_version", null, null)
                 Build.VERSION.SDK_INT < 31 -> result.error("unsupported_android", null, null)
                 active != null || !busy.compareAndSet(false, true) -> result.error("busy", null, null)
-                else -> start(result)
+                else -> start(result, topic)
             }
         }
     }
 
-    private fun start(result: MethodChannel.Result) {
+    private fun start(result: MethodChannel.Result, topic: String?) {
         val signal = CancellationSignal()
         active = signal
         reply = result
@@ -45,12 +49,14 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
         thread(name = "valley-fishing-read", isDaemon = true) {
             var error: String? = null
             val data = try {
-                read(signal)
+                read(signal, topic)
             } catch (failure: Exception) {
                 error = when (failure) {
                     is PackageManager.NameNotFoundException -> "not_installed"
                     is SecurityException -> "permission_denied"
                     is ValleyReadFailure -> failure.code
+                    // Old signed Valley releases only serve v1/latest.
+                    is IllegalArgumentException -> "unsupported_version"
                     else -> "unavailable"
                 }
                 null
@@ -93,13 +99,14 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
         abort("unavailable")
     }
 
-    private fun read(signal: CancellationSignal): Map<String, Any?> {
+    private fun read(signal: CancellationSignal, topic: String?): Map<String, Any?> {
         val peer = verifyProvider()
         signal.throwIfCanceled()
-        val uri = Uri.parse("content://${ValleyFishingContract.AUTHORITY}/v1/latest")
+        val endpoint = if (topic == null) "v1/latest" else "v2/$topic"
+        val uri = Uri.parse("content://${ValleyFishingContract.AUTHORITY}/$endpoint")
         val row = app.contentResolver.query(uri, null, null, null, null, signal)?.use { cursor ->
             if (!cursor.moveToFirst()) throw ValleyReadFailure("unsupported_version")
-            ValleyFishingContract.row(cursor.count, cursor.columnNames) { index ->
+            ValleyFishingContract.row(cursor.count, cursor.columnNames, topic) { index ->
                 when (cursor.getType(index)) {
                     Cursor.FIELD_TYPE_NULL -> null
                     Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(index)
@@ -157,6 +164,14 @@ internal object ValleyFishingContract {
         "version", "savedAt", "day", "time", "seq", "at", "landed", "sizeCm", "eventSavedAt",
     )
 
+    private val topics = setOf("schedule", "commitments", "chat", "diary", "results")
+    private val factColumns = setOf(
+        "version", "status", "gameVersion", "saveId", "branch", "residentId", "revision",
+        "savedAt", "day", "time", "topic", "facts",
+    )
+
+    fun supports(topic: String?): Boolean = topic != null && topic in topics
+
     fun checkPeer(
         digest: ByteArray, uid: Int, owner: String?, providerUid: Int?, authority: String?,
         permission: String?, exported: Boolean, grants: Boolean,
@@ -166,26 +181,39 @@ internal object ValleyFishingContract {
         ) throw ValleyReadFailure("untrusted_provider")
     }
 
-    fun row(count: Int, names: Array<out String>, valueAt: (Int) -> Any?): Map<String, Any?> {
+    fun row(
+        count: Int, names: Array<out String>, topic: String? = null, valueAt: (Int) -> Any?,
+    ): Map<String, Any?> {
         fun reject(): Nothing = throw ValleyReadFailure("unsupported_version")
-        if (count != 1 || names.size != columns.size || names.toSet() != columns) reject()
+        if (topic != null && !supports(topic)) reject()
+        val expected = if (topic == null) columns else factColumns
+        if (count != 1 || names.size != expected.size || names.toSet() != expected) reject()
         val row = mutableMapOf<String, Any?>()
         for ((index, name) in names.withIndex()) {
             val value = valueAt(index)
             if (value != null) {
-                if (name in strings) {
-                    if (value !is String || value.length > 128 || value.isBlank() ||
+                if (name in strings || name == "topic" || name == "facts") {
+                    // Up to five 180-unit records, including JSON escapes. Dart validates entries.
+                    val max = if (name == "facts") 5 * 180 * 6 + 16 else 128
+                    if (value !is String || value.length > max || value.isBlank() ||
                         value.any { it.isISOControl() }
                     ) reject()
                 } else if (value !is Long || value !in 0L..9007199254740991L) reject()
             }
             row[name] = value
         }
-        if (row["version"] != 1L) reject()
+        val version = if (topic == null) 1L else 2L
+        if (row["version"] != version) reject()
         when (row["status"]) {
             "disabled", "updating", "stale", "unsupported" ->
                 if (row.any { (key, value) -> key != "version" && key != "status" && value != null }) reject()
-            "empty", "ok" -> Unit
+            "empty", "ok" -> if (topic != null) {
+                if (row["topic"] != topic || row.values.any { it == null }) reject()
+                val json = row["facts"] as? String ?: reject()
+                if (!json.startsWith("[") || !json.endsWith("]") ||
+                    (row["status"] == "empty") != (json == "[]")
+                ) reject()
+            }
             else -> reject()
         }
         return row
