@@ -4,6 +4,8 @@
 
 ## 当前接班快照
 
+- 2026-12-31 · **R29.8 与 R29.8.1 双端测试包已构建，待真机。** 主 App `agent/v042107-review-recovery` [4d107ef](https://github.com/catkiss62/ai-companion-build/commit/4d107ef745fb07f41375c61b610d9761e3757592) v0.42.393+637 / schema 67，[构建 #2396](https://github.com/catkiss62/ai-companion-build/actions/runs/52951820550) · [APK 压缩包](https://github.com/catkiss62/ai-companion-build/actions/runs/52951820550/artifacts/18326933649) · [系统 #931](https://github.com/catkiss62/ai-companion-build/actions/runs/52951820536) · [文档 #689](https://github.com/catkiss62/ai-companion-build/actions/runs/52951820582)。山谷独立工程 main f8c6c52，+6 已签名并核对原证书。自主游玩默认关闭。待真机覆盖升级和模拟档短测。下一项拟讨论 R29.8.2 山谷主动分享与三款游戏的消息安排，R29.9 评估视觉认知，两项均未实现。详见文末「R29.8.1 山谷单日自主游玩与双端技术验证」。
+
 - 2026-12-31 · **R29.8.1 自主游玩双端技术测试。** 主 App `agent/v042107-review-recovery` 0.42.393+637 / schema 67，山谷 +6。R29.8 的生活记录和 R29.8.1 的控制分开授权，均不随升级自动开放。仅建议模拟档短测。等主动分享与视觉认知完成后，再决定正式长期启用。
 
 - 2026-12-31 · **R29.8 山谷已保存经历只读查询已推送，双端代码回归通过，未构建。** 主 App `agent/v042107-review-recovery` [852feb7](https://github.com/catkiss62/ai-companion-build/commit/852feb7d12a83fc608025bd6ef8061f46ec7dcf4)、[系统 #925](https://github.com/catkiss62/ai-companion-build/actions/runs/52933036013)，山谷独立工程 main efadca8、#24 通过。旧授权只保留最近一竿。另行授权后可按需读日程、约定、游戏内聊天、日记节选和日常结果。已交付的主 App 0.42.392+636 / schema 67 和山谷 +5 尚无这五项。详见本账末尾 R29.8 与[联动方案](../LLM_VALLEY_PLAN.md)。
@@ -8597,3 +8599,7 @@ P9 汇总后再按证据和影响面排修复轮次。可复现的错误与明�
 - **山谷 +6。** 独立工程 main f8c6c52，构建 #27 成功。核对真实单日推进、接管、限额、重复启动、模拟模式、服务来访身份、API 35 探针及模拟器安装升级后续玩。测试探针使用临时证书和合成档。ARM64 产物校验清单、引擎和界面来源，使用既有离线证书签名并再次验签。取 #21 已核摘要的 +5 引擎生成模拟档，分别用未签名和签名后 +6 包内引擎读写、重启，再交回 +5 回读，居民、农场、物品、设置和槽位保护通过。正式签名 `Little-Whale-Valley-0.2.0-r29.8.1-arm64.apk` SHA-256 `4a5c08bb787955a0035f1f3af4f32914d7ddd9535683521a75059fb340b38fa1`。两款正式签名包的实际同机联动仍待真机。
 
 - **主端复查通过，开始合包。** [fbce1df](https://github.com/catkiss62/ai-companion-build/commit/fbce1df932ad4290d1b4c8e983466c9d261dd6c2) 的[系统 #929](https://github.com/catkiss62/ai-companion-build/actions/runs/52945808665) 已过第 23 步、完整 Dart 分析与全部 748 个 Flutter 测试文件，含 R29.8.1 的活动选择、拒绝授权、撤权竞态、暂停、恢复和设置确认。独立语音原生任务按范围跳过。合包提交仅改版本、自查标签、联动方案与总账，不改变业务逻辑。主端 Android 原生测试和包体核对待构建。
+
+- **首次打包未通过。** [#2395](https://github.com/catkiss62/ai-companion-build/actions/runs/52950333502) 在基线检查被拦下，beb9e29 漏同步工作流的 +636 固定版本值和 16 个历史校验脚本。对照上次版本提交逐项补入 +637，不删除原有校验，27 项隔离版本与发布流程用例通过。下次改版本同步核对这 17 个文件、pubspec、自查标签及总账标识。#930 随修正由新提交接替。
+- **主包交付。** 4d107ef 的 #2396、#931、#689 均成功。两条测试流程均覆盖 748 个 Flutter 文件，包含新增授权与自主活动测试。构建运行 Kotlin 测试组（含 ValleyFishingChannelTest）、恢复和隐私实跑核查、归档恢复与正式包资源、签名及版本检查。ARM64 山谷与主 App 的证书各与对端预期相符。主包 [GitHub 产物](https://github.com/catkiss62/ai-companion-build/actions/runs/52951820550/artifacts/18326933649) 内 `app-release.apk` SHA-256 `9c80894ec4f623dce7df0ded7d5919fd2ce3ff334223248f59c903a57f89ce65`。山谷签名包已单独交付，备用压缩包解压后与 APK 逐字节相同。
+- **边界与待验。** 本轮未替用户启用游玩。暂不正式长期开放。按[联动方案](../LLM_VALLEY_PLAN.md)先用模拟档确认两端覆盖升级、只读查询不推进、分开授权、暂停接管、撤权、跨日与次晨结算。真机 HyperOS 后台行为、两款正式包之间的实际调用与真实模型费用仍待核对。游戏日上限不限制金额。
