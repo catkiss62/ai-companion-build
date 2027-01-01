@@ -54,7 +54,10 @@ List<_Json> _residentTurn(List<_Json> messages, Map<String, String> settings, bo
 final _uuid = RegExp(r'^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$');
 final _function = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
 
-String _status(String id, String status) => jsonEncode({'v': 1, 'id': id, 'status': status});
+String _status(String id, String status, {String outcome = 'unknown'}) => jsonEncode({
+  'v': 1, 'id': id, 'status': status,
+  if (status != 'ok') 'outcome': outcome,
+});
 
 /// Runs only on a previously started, recovered engine. It never wakes the
 /// companion, starts a chat turn or invokes a tool on the companion's behalf.
@@ -142,9 +145,12 @@ class ValleyDecision {
   }
 
   Future<String> _run(_Json data, String id, GenerationCancellationToken cancellation) async {
+    // Before reserve, even a local rejection may refer to an earlier paid
+    // request. A missing or ambiguous receipt must never authorize replay.
+    var outcome = 'unknown';
     String denied([String stage = 'denied']) {
       if (!cancellation.isCancelled) _note(id, stage);
-      return _status(id, 'denied');
+      return _status(id, 'denied', outcome: outcome);
     }
     final key = data['key'] as _Json;
     final check = data['type'] == 'check';
@@ -241,6 +247,7 @@ class ValleyDecision {
         .take(3).map((m) => m['content'] as String).join(' '));
     if (!live()) return denied();
     if (!await grant.reserve(token, session, request, step, wake, seq)) return denied();
+    outcome = 'not_sent'; // Unique reservation, no paid operation admitted yet.
 
     final deadline = Timer(Duration(milliseconds: remaining()), () {
       if (!cancellation.isCancelled) _note(id, 'dart_deadline');
@@ -263,7 +270,12 @@ class ValleyDecision {
           // Text-only play remains available when the user has not allowed images.
         }
         if (data['savedReplays']==true && names.contains('see')) await visual?.offerReplay();
-        if (observing) await visual?.observe(looks,messages,request);
+        if (observing && visual != null) {
+          // Even if the text model is subsequently blocked, the look may
+          // already have contacted the vision provider.
+          outcome = 'unknown';
+          await visual.observe(looks,messages,request);
+        }
         if (visual != null && !await authorized()) return denied('source_changed');
         await visual?.session.adopted('used');
       }
@@ -282,6 +294,9 @@ class ValleyDecision {
         if (!maySend() || (route.routeProvider != FirstChannelPlan.provider && !official)) return false;
         if (!await authorized()) return false;
         if (posts == 0 && !await grant.transition(token, session, request, 'reserved', 'sent')) return false;
+        // Do not infer non-delivery from a timeout, cancellation or a
+        // second route check once a first send may have taken place.
+        outcome = 'unknown';
         posts++;
         final ready = await connected() && await grant.token() == token && live();
         if (ready) _note(id, 'send_ready');
@@ -305,11 +320,14 @@ class ValleyDecision {
         done = delta.done;
       }
       _note(id, 'stream_end');
+      final complete = done && const {'stop', 'tool_calls'}.contains(finish);
       String invalid() {
         _note(id, 'bad_response');
-        return _status(id, 'failed');
+        // A complete but unusable response did not deliver an action.
+        // This is not evidence of zero cost.
+        return _status(id, 'failed', outcome: complete ? 'rejected' : 'unknown');
       }
-      if (!done || !const {'stop', 'tool_calls'}.contains(finish) ||
+      if (!complete ||
           calls.isEmpty && (finish == 'tool_calls' || content.toString().trim().isEmpty)) return invalid();
       final ids = <String>{};
       final output = <_Json>[];
@@ -340,7 +358,7 @@ class ValleyDecision {
       if (!cancellation.isCancelled) {
         _note(id, error is FormatException ? 'bad_response' : 'call_failed');
       }
-      return _status(id, 'failed');
+      return _status(id, 'failed', outcome: outcome);
     } finally {
       deadline.cancel();
       client.close();

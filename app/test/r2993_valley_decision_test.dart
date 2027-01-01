@@ -61,6 +61,7 @@ void main() {
   final posts = <http.Request>[];
   final stages = <(String, String)>[];
   var brokenObserver = false;
+  void Function()? afterReserve;
   final usage = <DeepSeekUsageEvent>[];
   http.Client wire() => MockClient((request) async {
     posts.add(request);
@@ -76,11 +77,14 @@ void main() {
           stages.add((id, stage));
           if (brokenObserver) throw StateError('unavailable');
         },
-        vision: pictures.host(db, storage), secure: secure, clientFactory: () => DeepSeekClient(
-          secureConfig: secure, client: wire(), streamClientFactory: wire,
-          jsonClientFactory: wire, thirdClientFactory: () => throw StateError('third channel'),
-          onUsage: (e) async { usage.add(e); },
-        ));
+        vision: pictures.host(db, storage), secure: secure, clientFactory: () {
+          afterReserve?.call();
+          return DeepSeekClient(
+            secureConfig: secure, client: wire(), streamClientFactory: wire,
+            jsonClientFactory: wire, thirdClientFactory: () => throw StateError('third channel'),
+            onUsage: (e) async { usage.add(e); },
+          );
+        });
   }
   Future<void> allow() => grant.enable(() async => true);
   String request({bool check = false, String? id, int seq = 1, String origin = 'manual',
@@ -116,6 +120,7 @@ void main() {
     posts.clear();
     stages.clear();
     brokenObserver = false;
+    afterReserve = null;
     usage.clear();
     answer = () async => _response();
     await connect();
@@ -127,7 +132,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
   });
 
-  test('R29.9.6 authorized see feeds the next decision without returning pictures or descriptions', () async {
+  Future<_Json> prepareLook() async {
     await allow();
     await check();
     final views = pictures.host(db, storage);
@@ -148,12 +153,28 @@ void main() {
     final next = step(2)..['looks'] = seen['looks'];
     (next['messages'] as List).add({'role': 'tool','tool_call_id': 'walk-1','content':'{"ok":true}'});
     answer = () async => _response();
+    return next;
+  }
+
+  test('R29.9.6 authorized see feeds the next decision without returning pictures or descriptions', () async {
+    final next = await prepareLook();
     final result = await run(jsonEncode(next));
     expect(result['status'], 'ok');
     expect(pictures.requests, 1);
     expect(utf8.decode(posts.last.bodyBytes), contains('左上有一片蓝色'));
     expect(jsonEncode(result), isNot(contains('左上有一片蓝色')));
     expect(jsonEncode(result), isNot(contains('iVBOR')));
+  });
+
+  test('a paid look prevents a not-sent receipt even if the decision was never posted', () async {
+    final next = await prepareLook();
+    pictures.during = () async { connected = false; };
+    final result = await run(jsonEncode(next));
+    expect(result['status'], isNot('ok'));
+    expect(result['outcome'], 'unknown');
+    expect(pictures.requests, 1);
+    expect(posts, hasLength(1)); // Only the previous turn that requested the look.
+    expect(jsonEncode(result), isNot(contains('左上有一片蓝色')));
   });
 
   test('R29.9.5 deleted notes cannot be posted again on JSON repair', () async {
@@ -268,6 +289,24 @@ void main() {
     expect(posts, hasLength(3));
   });
 
+  test('only a fresh reservation stopped before dispatch can prove no send', () async {
+    await allow();
+    await check();
+    final id = uuid();
+    final raw = request(id: id);
+    afterReserve = () { console.d.row = {...original, 'revision': uuid()}; };
+    final result = await run(raw);
+    expect(result, {'v': 1, 'id': id, 'status': 'denied', 'outcome': 'not_sent'});
+    expect(posts, isEmpty);
+    expect((await storage.query('steps')).single['phase'], 'reserved');
+    console.d.row = {...original};
+    afterReserve = null;
+    final duplicate = await run(raw);
+    expect(duplicate['status'], 'denied');
+    expect(duplicate['outcome'], 'unknown');
+    expect(posts, isEmpty);
+  });
+
   test('revocation between reservation and dispatch invalidates both the claim and its session', () async {
     await allow();
     await check();
@@ -327,10 +366,14 @@ void main() {
     await check();
     answer = () async => throw TimeoutException('no response');
     final raw = request();
-    expect((await run(raw))['status'], isNot('ok'));
+    final lost = await run(raw);
+    expect(lost['status'], isNot('ok'));
+    expect(lost['outcome'], 'unknown');
     await storage.close();
     await connect();
-    expect((await run(raw))['status'], 'denied');
+    final replay = await run(raw);
+    expect(replay['status'], 'denied');
+    expect(replay['outcome'], 'unknown');
     expect((await run(request(seq: 2)))['status'], 'denied');
     expect(posts.single.url.toString(), FirstChannelPlan.endpoint);
     expect((await storage.query('steps')).single['phase'], 'sent');
@@ -395,6 +438,7 @@ void main() {
       final reply = await run(request(id: id));
       expect(reply['status'], isNot('ok'));
       expect(reply.containsKey('toolCalls'), isFalse);
+      expect(reply['outcome'], reason == 'tool' ? 'rejected' : 'unknown');
       expect(posts, hasLength(1));
       expect(stages, isNot(contains((id, 'return_ready'))));
       if (reason == 'cancel') {
