@@ -23,7 +23,8 @@ def main()->int:
         for rel,text in STUBS.items():
             p=src/rel; p.parent.mkdir(parents=True,exist_ok=True); p.write_text(text)
         actual=ROOT/'android/app/src/main/kotlin/com/aicompanion/localfirst'
-        cp=subprocess.run([compiler,str(src),str(actual/'DiagnosticRedaction.kt'),str(actual/'RuntimeDiagnosticStore.kt'),'-d',str(td/'out.jar')],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        cp=subprocess.run([compiler,str(src),str(actual/'DiagnosticRedaction.kt'),
+                           str(actual/'ValleyDecisionPolicy.kt'),str(actual/'RuntimeDiagnosticStore.kt'),'-d',str(td/'out.jar')],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         if cp.returncode:
             print(cp.stderr); return cp.returncode
     print('[OK] RuntimeDiagnosticStore Kotlin compiles against SharedPreferences/JSON stubs')
