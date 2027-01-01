@@ -74,7 +74,15 @@ runner = read("lib/core/ai/durable_generation_runner.dart")
 assert "if (!finalProvider.isGeminiRelay && streamedToolPreamble.isNotEmpty && turnGoals.isEmpty &&" in runner
 assert "preambleSource?.provider == replySource?.provider" in runner
 assert "preambleSource?.model == replySource?.model" in runner
-assert "partialContent: usageLane == 'agent_tool_planning' || expressingIsland ? '' : EmotionEnvelope.streamingVisible(content)" in read("lib/core/ai/durable_generation_runner.dart")
+# Valley reads can be revoked while the reply is streaming. Restored
+# checkpoints must withhold these as well as planning and island prose.
+# See r2991_valley_read_guard_test.dart for the interrupted turn.
+assert "final privateRead = hasValleyRead();" in runner
+assert "if (!privateRead && emitDeltas)" in runner
+assert "partialReasoning: privateRead ? '' : visibleTranscript.snapshot(" in runner
+checkpoint = " ".join(runner.split())
+assert ("partialContent: privateRead || usageLane == 'agent_tool_planning' || "
+        "expressingIsland ? '' : EmotionEnvelope.streamingVisible(content)") in checkpoint
 assert "FinalReplyRoute.prepareMessages(messages)" in read("lib/core/ai/deepseek_client.dart")
 pet = read("android/app/src/main/kotlin/com/aicompanion/localfirst/pet/PetExperimentalCalibration.kt")
 for token in ["scale: Float = 1.51f", "widthScale: Float = 0.91f", "yDp: Float = 1f",
