@@ -4,6 +4,7 @@ plugins {
 }
 val syncProductionSources = tasks.register<Sync>("syncProductionSources") {
     from("../../android/app/src/main/kotlin/com/aicompanion/localfirst") {
+        include("ValleyDecisionPolicy.kt")
         include("HistoricalProcessExits.kt", "GalleryImageWriter.kt", "MemoryGalaxyFiles.kt")
         include("MessageChannelStatus.kt", "CurrentAppResolver.kt", "CompanionRuntimeState.kt")
         include("RoomTiltFilter.kt", "OverlayBubblePosition.kt", "pet/PetOverlayContract.kt")
@@ -17,6 +18,7 @@ val syncProductionSources = tasks.register<Sync>("syncProductionSources") {
 }
 val syncProductionTests = tasks.register<Sync>("syncProductionTests") {
     from("../../android/app/src/test/kotlin/com/aicompanion/localfirst") {
+        include("ValleyDecisionPolicyTest.kt")
         include("OverlayHistoricalProcessExitsTest.kt", "OverlayGalleryImageWriterTest.kt", "MemoryGalaxyFilesTest.kt")
         include("OverlayMessageChannelTest.kt", "OverlayForegroundWindowTest.kt")
         include("RoomTiltFilterTest.kt", "OverlayBubblePositionTest.kt", "pet/R22PetPolicyTest.kt")

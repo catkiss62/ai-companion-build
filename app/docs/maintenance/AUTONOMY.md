@@ -2,6 +2,12 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.11 山谷决策连接
+
+先看[连接规则](../LLM_VALLEY_PLAN.md#r29911-决策连接与诊断)及[双端验收](VERIFICATION.md#山谷联动验收)。主 App 的 `ValleyDecisionChannel` 只公布可用端点，`ValleyDecisionService` 按对象身份固定执行方，`ValleyDecisionPolicy` 控制选择、心跳时限及诊断字段。后台已就绪时，切回主页面不应触发取消。相同角色的新引擎也不能接管旧请求。山谷侧依次看 `DecisionLink.java`、`valley-decisions.ts` 和 `web.ts`。
+
+主 App 的 `send_ready` 只表示最后一次发送前检查通过，流结束和回传也不能证明游戏采纳、结算或存档。查 `valley_decision` 的 `epochFp / taskFp / requestFp` 及剩余时限，两端以原标识的 UTF-8 SHA-256 前 12 位十六进制对齐。诊断缺失不影响授权、扣费保护或执行。不得复用诊断标识做授权或重试。
+
 ## R29.9.10 结算时效
 
 [分享候选](../../lib/core/valley/valley_sharing.dart)先核对档案、保存版本与进度，再按每条个人结果的时间筛选。游戏时间过了上次处理位置，且现实时间未满 24 小时才可参选。0、未来时刻和公共汇总不能作为新个人结果。候选复验和事务入库前还要核对时间与投影。既有钓鱼、图片和夜间机制各自生效。旧端限制见[兼容表](../LLM_VALLEY_PLAN.md#r29910-同档保存与分享依据)。

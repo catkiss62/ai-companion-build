@@ -3,6 +3,9 @@ package com.aicompanion.localfirst
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Small bounded, redacted native diagnostic ring.
@@ -17,6 +20,25 @@ object RuntimeDiagnosticStore {
     private const val KEY_EVENTS = "events_v1"
     private const val MAX_EVENTS = 160
     private const val MAX_AGE_MS = 30L * 24L * 60L * 60L * 1000L
+    @Volatile private var generation = 0L
+    private val valleyWriter = ThreadPoolExecutor(
+        0, 1, 30L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(64),
+        ThreadPoolExecutor.DiscardPolicy(),
+    )
+
+    internal fun recordValleyAsync(
+        app: Context, phase: String, code: String, fields: Map<String, Any?>,
+    ) {
+        val captured = generation
+        valleyWriter.execute {
+            synchronized(this) {
+                // Do not restore queued events after the user clears diagnostics.
+                if (generation == captured) {
+                    record(app, "valley_decision", phase, code = code, metadata = fields)
+                }
+            }
+        }
+    }
 
     @Synchronized
     fun record(
@@ -43,6 +65,10 @@ object RuntimeDiagnosticStore {
             }
             val safeMetadata = JSONObject()
             metadata.forEach { (key, value) ->
+                if (category == "valley_decision") {
+                    ValleyDecisionPolicy.field(key, value)?.let { safeMetadata.put(key, it) }
+                    return@forEach
+                }
                 when (key) {
                     "generation", "sourceGeneration", "targetActivationGeneration",
                     "payloadBytes", "totalBytes", "sdk", "count", "inputChars",
@@ -130,6 +156,7 @@ object RuntimeDiagnosticStore {
 
     @Synchronized
     fun clear(context: Context) {
+        generation++
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_EVENTS).apply()
     }
 

@@ -59,7 +59,7 @@ String _status(String id, String status) => jsonEncode({'v': 1, 'id': id, 'statu
 /// Runs only on a previously started, recovered engine. It never wakes the
 /// companion, starts a chat turn or invokes a tool on the companion's behalf.
 class ValleyDecision {
-  ValleyDecision(this.db, this.grant, this.play, this.current, {SecureConfig? secure, this.clientFactory, this.vision})
+  ValleyDecision(this.db, this.grant, this.play, this.current, {SecureConfig? secure, this.clientFactory, this.vision, this.onStage})
       : secure = secure ?? SecureConfig.instance;
   final AppDatabase db;
   final ValleyDecisionGrant grant;
@@ -68,13 +68,32 @@ class ValleyDecision {
   final SecureConfig secure;
   final DeepSeekClient Function()? clientFactory;
   final ValleyVision? vision;
+  final void Function(String id, String stage)? onStage;
+
+  void _note(String id, String stage) {
+    try {
+      onStage?.call(id, stage);
+    } catch (_) {
+      // Observability never owns or retries a game request.
+    }
+  }
+
+  static Future<void> _sendStage(String id, String stage) async {
+    try {
+      await _channel.invokeMethod<void>('stage', {'id': id, 'stage': stage});
+    } catch (_) {
+      // Older hosts and detached engines can drop diagnostics.
+    }
+  }
+
   final _active = <String, ({String hash, GenerationCancellationToken cancel, Future<String> result})>{};
   static const _channel = MethodChannel('ai_companion/valley_decision');
 
   static Future<void> register(AppDatabase db) async {
     if (!Platform.isAndroid || db.isSimulation) return;
     final host = ValleyDecision(db, ValleyDecisionGrant(ValleyFishingLink.local(db)), ValleyPlay(db),
-        (id) async => await _channel.invokeMethod<bool>('current', id) == true);
+        (id) async => await _channel.invokeMethod<bool>('current', id) == true,
+        onStage: (id, stage) => unawaited(_sendStage(id, stage)));
     _channel.setMethodCallHandler((call) async {
       final input = call.arguments;
       if (call.method == 'decide' && input is String) return host.decide(input);
@@ -88,7 +107,12 @@ class ValleyDecision {
     }
   }
 
-  void cancel(String id) => _active[id]?.cancel.cancel();
+  void cancel(String id) {
+    final token = _active[id]?.cancel;
+    if (token == null || token.isCancelled) return;
+    _note(id, 'dart_cancel');
+    token.cancel();
+  }
 
   Future<String> decide(String raw) async {
     var id = '';
@@ -118,7 +142,10 @@ class ValleyDecision {
   }
 
   Future<String> _run(_Json data, String id, GenerationCancellationToken cancellation) async {
-    String denied() => _status(id, 'denied');
+    String denied() {
+      if (!cancellation.isCancelled) _note(id, 'denied');
+      return _status(id, 'denied');
+    }
     final key = data['key'] as _Json;
     final check = data['type'] == 'check';
     final expires = data['expiresAt'] as int;
@@ -215,7 +242,10 @@ class ValleyDecision {
     if (!live()) return denied();
     if (!await grant.reserve(token, session, request, step, wake, seq)) return denied();
 
-    final deadline = Timer(Duration(milliseconds: remaining()), cancellation.cancel);
+    final deadline = Timer(Duration(milliseconds: remaining()), () {
+      if (!cancellation.isCancelled) _note(id, 'dart_deadline');
+      cancellation.cancel();
+    });
     final client = clientFactory?.call() ?? DeepSeekClient(secureConfig: secure,
       abortWhen: () async => !live() || !await db.brainWorkFenceCurrent(fence) || await grant.token() != token,
       onUsage: (event) => ModelUsageTelemetry.record(db, event));
@@ -253,7 +283,9 @@ class ValleyDecision {
         if (!await authorized()) return false;
         if (posts == 0 && !await grant.transition(token, session, request, 'reserved', 'sent')) return false;
         posts++;
-        return await connected() && await grant.token() == token && live();
+        final ready = await connected() && await grant.token() == token && live();
+        if (ready) _note(id, 'send_ready');
+        return ready;
       }
       final calls = AgentNativeToolCallAccumulator();
       final content = StringBuffer();
@@ -272,31 +304,40 @@ class ValleyDecision {
         finish = delta.finishReason ?? finish;
         done = delta.done;
       }
-      final failed = _status(id, 'failed');
+      _note(id, 'stream_end');
+      String invalid() {
+        _note(id, 'bad_response');
+        return _status(id, 'failed');
+      }
       if (!done || !const {'stop', 'tool_calls'}.contains(finish) ||
-          calls.isEmpty && (finish == 'tool_calls' || content.toString().trim().isEmpty)) return failed;
+          calls.isEmpty && (finish == 'tool_calls' || content.toString().trim().isEmpty)) return invalid();
       final ids = <String>{};
       final output = <_Json>[];
       for (final call in calls.build(limit: calls.length)) {
-        if (!names.contains(call.name) || call.id.trim().isEmpty || !ids.add(call.id)) return failed;
+        if (!names.contains(call.name) || call.id.trim().isEmpty || !ids.add(call.id)) return invalid();
         final args = jsonDecode(call.arguments);
-        if (args is! _Json) return failed;
+        if (args is! _Json) return invalid();
         output.add({'id': call.id, 'name': call.name, 'arguments': args});
       }
       final tickets = visual?.tickets(output);
       final reply = jsonEncode({'v': 1, 'id': id, 'status': 'ok',
           if (tickets != null && tickets.isNotEmpty) 'looks':tickets,
           'content': content.isEmpty ? null : content.toString(), 'toolCalls': output});
-      if (utf8.encode(reply).length > 98304) return failed;
+      if (utf8.encode(reply).length > 98304) return invalid();
       if (!await authorized() || !await grant.transition(token, session, request, 'sent', 'returned') ||
           !await connected()) return denied();
       await visual?.session.adopted('game');
+      _note(id, 'return_ready');
       return reply;
     } on GenerationSuspendedByRuntimeGateException {
       return denied();
     } on GenerationCancelledByUserException {
       return denied();
-    } catch (_) {
+    } catch (error) {
+      if (!cancellation.isCancelled) {
+        _note(id, error is GenerationSourceChangedException ? 'source_changed' :
+            error is FormatException ? 'bad_response' : 'call_failed');
+      }
       return _status(id, 'failed');
     } finally {
       deadline.cancel();

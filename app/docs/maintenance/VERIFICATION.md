@@ -6,6 +6,11 @@
 
 先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。R29.9.6～.8 的识图、回放和配图已进入源码，专项入口见下文。
 
+**R29.9.11 决策连接。** 在主 App 的 `app/` 运行 `flutter test test/r2993_valley_decision_test.dart`。在 `app/android/` 运行 `./gradlew -p ../tools/voice_export_tests testDebugUnitTest --tests '*ValleyDecisionPolicyTest'`。系统检查提交带 `[verify only] [voice native]`，分别核对 Flutter 和独立原生测试。原生单测覆盖策略，完整服务和 Flutter 通信仍需在双端组合中验收。
+
+- 山谷执行 `bash checks/verify-session.sh` 与 `python3 checks/provider.py --host-only`。重点看 DecisionGateTest、controlled-resident、lifecycle-android、checkpoint 和 diagnostics。确认旧端 4 秒、新双端 9 秒、过期不可续活、迟到回传不采纳，已排动作只结算一次，首次停机原因不被保存和反复继续覆盖。
+- 真机用临时档，分别在发出前、等待回复、已排动作三个阶段切桌面、主聊天页、其他应用及锁屏。对照后台生活开关、通知权限、服务消失、换档、撤权和强停。查同一请求两端短标识、剩余时间、停机原因、动作和实际保存。确认没有多发或双扣，日志不含密钥、会话原值、正文和工具参数。
+
 **R29.9.10 双端修正。** 主 App 在 app 目录运行以下测试。山谷在仓库根目录运行 `bash checks/verify-session.sh`，并使用带 Android SDK 35 的检查流程独立编译探针。打包时另核对 `ValleyFishingChannelTest` 和 Android 15 模拟器。见[双端测试包记录](../ledger/AI_Companion_总账_v4.md#r29910-双端测试包)。模拟器通过后，仍须用正式签名在手机上验证两端互调。
 
 ```sh

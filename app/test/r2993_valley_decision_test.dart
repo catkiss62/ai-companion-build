@@ -59,6 +59,8 @@ void main() {
   late bool connected;
   late Future<http.Response> Function() answer;
   final posts = <http.Request>[];
+  final stages = <(String, String)>[];
+  var brokenObserver = false;
   final usage = <DeepSeekUsageEvent>[];
   http.Client wire() => MockClient((request) async {
     posts.add(request);
@@ -70,6 +72,10 @@ void main() {
     grant = ValleyDecisionGrant(console.d.link, storage: storage);
     pictures = ViewDevice(console.d);
     service = ValleyDecision(db, grant, console.play, (_) async => connected,
+        onStage: (id, stage) {
+          stages.add((id, stage));
+          if (brokenObserver) throw StateError('unavailable');
+        },
         vision: pictures.host(db, storage), secure: secure, clientFactory: () => DeepSeekClient(
           secureConfig: secure, client: wire(), streamClientFactory: wire,
           jsonClientFactory: wire, thirdClientFactory: () => throw StateError('third channel'),
@@ -108,6 +114,8 @@ void main() {
     epoch = uuid();
     wake = uuid();
     posts.clear();
+    stages.clear();
+    brokenObserver = false;
     usage.clear();
     answer = () async => _response();
     await connect();
@@ -223,6 +231,7 @@ void main() {
     final raw = request(id: id);
     final results = await Future.wait([run(raw), run(raw)]);
     expect(results.first, results.last);
+    expect(stages, [(id, 'send_ready'), (id, 'stream_end'), (id, 'return_ready')]);
     expect(results.first, {
       'v': 1, 'id': id, 'status': 'ok', 'content': null,
       'toolCalls': [{'id': 'walk-1', 'name': 'go', 'arguments': {'place': 'farm'}}],
@@ -356,6 +365,14 @@ void main() {
     expect(jsonEncode(await storage.query('steps')), isNot(contains('松弛')));
   });
 
+  test('diagnostic delivery failure cannot interrupt or duplicate a decision', () async {
+    await allow();
+    await check();
+    brokenObserver = true;
+    expect((await run(request()))['status'], 'ok');
+    expect(posts, hasLength(1));
+  });
+
   for (final reason in ['consent', 'brain', 'offline', 'cancel', 'revision', 'tool', 'persona']) {
     test('a late or invalid result cannot be delivered after $reason', () async {
       await allow();
@@ -376,6 +393,9 @@ void main() {
       expect(reply['status'], isNot('ok'));
       expect(reply.containsKey('toolCalls'), isFalse);
       expect(posts, hasLength(1));
+      expect(stages, isNot(contains((id, 'return_ready'))));
+      if (reason == 'cancel') expect(stages, contains((id, 'dart_cancel')));
+      if (reason == 'tool') expect(stages, contains((id, 'bad_response')));
     });
   }
 }
