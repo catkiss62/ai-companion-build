@@ -157,8 +157,9 @@ class ValleyPlay {
   }
   Future<ValleyPlayState> start({Future<bool> Function()? current,String? expectedEpoch}) =>
       _run('start',current:current,expectedEpoch:expectedEpoch);
-  Future<ValleyPlayState> resume(String epoch,Future<bool> Function() current) =>
-      _run('resume',expectedEpoch:epoch,current:current);
+  Future<ValleyPlayState> resume(String epoch,Future<bool> Function() current,
+          {Future<bool> Function()? afterDispatch}) =>
+      _run('resume', expectedEpoch:epoch, current:current, afterDispatch:afterDispatch);
   Future<ValleyPlayState> pause() async {
     // The status provider may itself be busy committing a save. Signal the
     // held connection before looking up that save, even during a disk race.
@@ -197,11 +198,14 @@ class ValleyPlay {
     } catch (_) { return ValleyPlayState.unknown; }
   }
 
-  Future<ValleyPlayState> _run(String op,{Future<bool> Function()? current,String? expectedEpoch}) async {
+  Future<ValleyPlayState> _run(String op,{Future<bool> Function()? current,
+      Future<bool> Function()? afterDispatch, String? expectedEpoch}) async {
     try {
       final p=await _permit();
       if (p==null) return ValleyPlayState.off;
-      Future<bool> valid() async => (current==null || await current()) && p==await _permit();
+      Future<bool> validFor(Future<bool> Function()? check) async =>
+          (check==null || await check()) && p==await _permit();
+      Future<bool> valid() => validFor(current);
       final id=await link.playIdentity(valid);
       final view=await _command(id,p,'status','',0);
       if (!await valid()) return ValleyPlayState.unknown;
@@ -210,7 +214,9 @@ class ValleyPlay {
       if (op=='start' && !view.available || op=='resume' && !view.resumable) return view;
       final task=op=='start' ? const Uuid().v4() : view.task;
       final result=await _command(id,p,op=='pause'?'pause':'start',task,view.sequence);
-      if (!await valid()) {
+      // Only a screen-specific condition may be retired after dispatch.
+      // Re-read the same local grant even if the engine is now in the background.
+      if (!await validFor(afterDispatch ?? current)) {
         if (result.accepted) await _command(id,p,'pause',task,result.sequence);
         return ValleyPlayState.unknown;
       }

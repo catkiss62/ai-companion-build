@@ -582,7 +582,8 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
           scrollable:true,
           title:const Text('允许小鲸鱼自主游玩？'),
           content:const Text('小鲸鱼可以选择山谷、游戏厅或休息。选择山谷后，整座小镇最多推进至次晨。'
-            '在线或混合模式会使用山谷的模型，可能产生费用。每日游戏日上限不能限制费用。建议先用模拟测试档。'),
+            '请允许山谷显示运行通知。绑定居民由第一通道决定行动，即使模拟模式也可能产生费用。'
+            '在线或混合模式还可能使用山谷的模型。每日游戏日上限不能限制费用。'),
           actions:[
             TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('取消')),
             FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('确认允许')),
@@ -621,13 +622,15 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     final label=switch(state?.status) {
       'disabled'=>'请在新版山谷的「控制台与费用」单独授权。',
       'starting'=>'已请求开始，尚未确认进度',
-      'running'=>'游玩中',
+      'running'=>'游玩中。可打开新版山谷旁观。',
       'paused'=>'已暂停。续玩将沿用原任务。',
       'completed'=>'已经到达次晨并暂停',
       'unknown'=>'暂时无法确认，请稍后刷新或打开山谷检查。',
       'failed' when state?.handedOff == true => '你已接管。接管前的自主进度已保存，手动推进不占自主额度。',
-      'failed'=>'已停止，请打开山谷核实存档并重新授权。',
+      'failed' when state?.reason=='interrupted'=>'上次游玩中断，未确认安全保存点。请在山谷核对进度和费用。',
+      'failed'=>'已停止，请打开山谷核实存档和授权。',
       'blocked'=>'当前无法续玩，请核对游戏厅占用、休息时间和存档。',
+      'ready' when state?.reason=='notifications'=>'正在等待山谷通知权限。',
       'ready'=>'等待小鲸鱼自己选择',
       _=>_armed?'已在本机允许，刷新查看状态':'默认关闭，普通聊天和查记录都不会开启。',
     };
@@ -645,6 +648,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
             if (state.task.isNotEmpty)
               Text('游戏第 ${state.day} 天 · 本次推进 ${state.minutes} 分钟 · 发起模型调用 ${state.calls} 次'),
             if (state.exhausted) const Text('今日可用天数已用完。'),
+            if (state.reason=='notifications') const Text('请开启山谷的系统通知，再刷新进度。'),
             if (state.reason=='foreground' || state.reason=='busy') const Text('请先保存并返回山谷标题，再切回小鲸鱼。'),
           ],
           if (_playNotice!=null) Text(_playNotice!),
@@ -661,8 +665,10 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
             if (_armed)
               TextButton(onPressed:_busy?null:()=>_control('disable'),child:const Text('关闭自主游玩')),
           ]),
-          const Text('在山谷「控制台与费用」设置每天可玩的游戏日。授权后请保存并返回标题。'
-            '一次最多玩到次晨，手动游玩不占自主额度。'),
+          const Text('在山谷「控制台与费用」设置每天可玩的游戏日。手动游玩结束后请保存并返回标题，给她留出自主开局的机会。'
+            '一次最多玩到次晨，续玩同一任务不重复扣日，手动推进不占自主额度。'),
+          if (_armed) const Text('新版山谷中，旁观和离开都不会接管。想让她稍后接着玩，请在这里暂停。'
+            '在山谷中暂停或接管后，由你手动继续。'),
         ],
       )),
     );

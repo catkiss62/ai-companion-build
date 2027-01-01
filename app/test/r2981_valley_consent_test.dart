@@ -9,6 +9,7 @@ class Console {
   String? permit;
   String task='';
   String phase='ready';
+  String reason='';
   int sequence=5, used=0, limit=2, releases=0;
   bool cancel=false, disarmAfterStatus=false;
   final actions=<String>[];
@@ -29,8 +30,8 @@ class Console {
       if (cancel) permit=null;
     }
     if (phase=='disabled') return {'version':1,'phase':'disabled','enabled':false,'reason':'disabled'};
-    return {'version':1,'phase':phase,'task':task,'enabled':true,'blocked':false,
-      'accepted':action=='start','sequence':sequence,'reason':'','date':'2026-12-31',
+    return {'version':1,'phase':phase,'task':task,'enabled':true,'blocked':reason=='notifications',
+      'accepted':action=='start','sequence':sequence,'reason':reason,'date':'2026-12-31',
       'used':used,'limit':limit,'progress':false,'minutes':0,'calls':0,'day':1};
   },release:()async{releases++;});
   Future<ValleyPlayState> enable() async {
@@ -90,6 +91,22 @@ void main() {
     expect(ValleyPlayState.decode({'version':1,'phase':'completed'},'').busy,isTrue);
   });
 
+  test('post-dispatch resume checks still pause the original task on lost permission or ownership',() async {
+    for (final disarm in [true,false]) {
+      final c=Console();
+      const task='bbccaabb-11aa-42bb-8610-123456780000';
+      c.phase='paused';
+      c.task=task;
+      final grant=await c.enable();
+      c.actions.clear();
+      c.cancel=disarm;
+      final result=await c.play.resume(grant.epoch,() async=>true,afterDispatch:() async=>disarm);
+      expect(result.status,'unknown');
+      expect(c.actions,['status','start','pause']);
+      expect(c.task,task);
+    }
+  });
+
   test('disarm immediately, keep exclusion until a terminal receipt, never retry start',() async {
     final c=Console();
     final v=await c.enable();
@@ -143,6 +160,10 @@ void main() {
     await tap('确认允许');
     expect(c.permit,isNotNull);
     expect(find.textContaining('已用 0 / 2'),findsOneWidget);
+    c.reason='notifications';
+    await tap('刷新进度');
+    expect(find.textContaining('山谷的系统通知'),findsOneWidget);
+    expect(find.text('续玩这一天'),findsNothing);
     await tap('关闭自主游玩');
     expect(c.permit,isNull);
     expect(c.actions, everyElement('status'));

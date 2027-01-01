@@ -189,16 +189,22 @@ void main() {
       expect(starts, 1);
       expect(device.factReads, isEmpty);
     });
-    test('manual resume needs the same visible screen, paused task and free writer lease', () async {
+    test('resume checks visibility before dispatch and keeps the same task when the user opens the game', () async {
       final device = Device();
       await device.bind();
       const task = 'bbccaabb-11aa-42bb-8610-123456780000';
       String? permit;
       final starts = <Object?>[];
+      var watching = false;
+      final pauses = <Object?>[];
       final game = ValleyPlay.inject(device.link, () async => permit,
           (value) async {permit = value;}, (command) async {
         final resume = command['action'] == 'start';
-        if (resume) starts.add(command['task']);
+        if (resume) {
+          starts.add(command['task']);
+          watching = true;
+        }
+        if (command['action'] == 'pause') pauses.add(command['task']);
         return {
           'version':1, 'task':task, 'phase':resume ? 'starting' : 'paused', 'enabled':true,
           'reason':'', 'blocked':false, 'progress':true, 'day':1, 'date':'2026-12-31',
@@ -209,7 +215,7 @@ void main() {
       final service = AutonomousPlay(db, game: game, clock: () => clock);
       final grant = await game.enable(current: () async => true);
       expect(grant.resumable, isTrue);
-      Future<bool> visible() async => true;
+      Future<bool> visible() async => !watching;
       expect((await service.resume('stale', visible)).blocked, isTrue);
       expect((await service.resume(grant.epoch, () async => false)).blocked, isTrue);
       clock = DateTime(2026,12,31,4);
@@ -221,7 +227,9 @@ void main() {
       await db.releaseLocalLease(key);
       expect(starts, isEmpty);
       expect((await service.resume(grant.epoch, visible)).accepted, isTrue);
+      expect(watching, isTrue);
       expect(starts, [task]);
+      expect(pauses, isEmpty);
       expect(await db.isLocalLeaseHeld(key), isFalse);
     });
   });

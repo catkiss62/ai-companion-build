@@ -321,12 +321,15 @@ class AutonomousPlay {
         AppDatabase.perceptionSessionKey,
       ]);
       if (origin == null) return blocked;
+      Future<bool> taskCurrent() => _current(origin, null, leased: true);
       Future<bool> valid() async => await currentScreen() &&
-          await _current(origin, null, leased: true) && await currentScreen();
+          await taskCurrent() && await currentScreen();
       if (!await valid()) return blocked;
       final prior = await _game.status();
       if (!prior.resumable || prior.epoch != epoch || prior.task.isEmpty || !await valid()) return blocked;
-      final result = await _game.resume(epoch, valid);
+      // Leaving this screen to watch the town after dispatch does not
+      // withdraw the request. The lease, sleep and ownership checks remain.
+      final result = await _game.resume(epoch, valid, afterDispatch: taskCurrent);
       if (result.task.isNotEmpty && result.task != prior.task) return ValleyPlayState.unknown;
       if (result.progressed && await valid()) {
         await _feedback(result, origin, _now(), (await db.loadDesire()).drives[DriveKey.fatigue] ?? 0.0);
