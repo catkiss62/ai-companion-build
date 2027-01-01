@@ -10,6 +10,16 @@
 flutter test test/r2994_valley_origin_test.dart test/r2993_valley_decision_test.dart test/r2993_valley_native_test.dart test/r2992_valley_decision_test.dart test/r2981_autonomous_play_test.dart test/r2991_*_test.dart test/r2982_cedar_feedback_test.dart test/r2982_valley_sharing_test.dart test/r298_valley_facts_test.dart test/valley_fishing_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart
 ```
 
+R29.9.8 先看[授权入口与范围](../LLM_VALLEY_PLAN.md#r2998-山谷自主图文分享)。本轮主 App 复用山谷 v5 的回放接口。另跑下文 R29.8.2 的三游戏节奏、时间和额度回归。
+
+```sh
+flutter test test/r2998_valley_choice_test.dart test/r2998_valley_frame_test.dart test/r2998_valley_picture_page_test.dart test/r2998_valley_sharing_test.dart
+```
+
+- 用无敏感信息的隔离存档分别测仅钓鱼、允许日常结果、已回看未配图和独立开启配图。开启前的经历不能进入配图候选。仅有回放也要能参选。窄屏确认时切后台、同居民重绑以及离线清除另验。
+- 矿区远观和交战连续发生，选远观中段时只能读取对应帧。准备同批鱼获与远观，检查记忆标记只覆盖相符的游戏片段。农田前帧早于授权或已满 24 小时时不能拿它配图。再测清单更换、旧分支、图像替换、模型迟到、订阅耗尽、超时、文字选择与明确不说。选中前检查取图和识图请求数均为零。
+- 用临时数据库和文件模拟入聊，核对正文与原图只产生一条主动消息。校验缺附件、跨午夜、起床前、撤权、落库后未推进游标就重启。到 R29.9.9 再核对正式签名双端、后台冷读时长、通知恢复、真机费用和实际图文是否相符。
+
 R29.9.7 先看[经历与画面对应表](../LLM_VALLEY_PLAN.md#r2997-山谷经历与回放)，再与下一组回归一同执行。
 
 ```sh

@@ -13,6 +13,12 @@
 | [recovery_orchestrator.dart](../../lib/core/maintenance/recovery_orchestrator.dart) | 恢复调度 |
 | [background_main.dart](../../lib/background_main.dart) | 后台 worker 与命令服务 |
 
+## R29.9.8 配图许可与已发图片
+
+[配图授权](../../lib/core/valley/valley_share_pictures.dart)保存在主 App 本机，绑定日常结果分享、双端画面及回看授权。保存许可生效时的基准，避免开启后推送存量历史。缓存只保留摘要校验值、选择编号或失败后的重试时间。授权及缓存不随主档恢复。主库仍为 schema 67。
+
+[聊天附件](../../lib/core/valley/valley_share_media.dart)先按消息编号预留资源，在聊天写入事务内验证原图摘要与来源。事务内不重新打开主库。恢复时仅把已落库的主动消息当作送达凭证。原有临时帧过期或关闭配图不会删除已发附件。验证[重启与旧档](VERIFICATION.md#山谷联动验收)。
+
 ## R29.9.7 历史帧
 
 [回看清单与授权](../../lib/core/valley/valley_replay.dart)沿用本机识图库，另存回看许可校验值与代次，无主档 schema 变动。只读进程 v5/list 给出未过期经历，stamp 和 view 使用事件编号与从 0 开始的帧下标。当前分支和保存版本须匹配清单，历史图另有实际来源版本。只有同一次农田变化的前帧可来自更早保存点。按实际帧的长度、摘要、尺寸与解码结果验图。撤权、换档、回溯、替换和超时均不能使用迟到结果。
