@@ -4,6 +4,8 @@
 
 ## 当前接班快照
 
+- 2027-01-01 · **R29.9.8 山谷自主图文分享开始。** 以主 App `agent/v042107-review-recovery` 4e25a85a 和山谷 main 1837c744 为基线。已复核主 App 系统 #948、文档 #711、山谷 #37 通过。接续[分享方案](../LLM_VALLEY_PLAN.md#怎么分享)，核对第一通道自主选择、同一经历配图、三款游戏共同节奏和重启后的实际送达。保留不发与纯文字路径。R29.9.9 综合复查后再决定双包，本轮只做代码与验证。
+
 - 2027-01-01 · **下一轮仍为 R29.9.8 山谷自主图文分享，尚未开工。** 本次只更新排期及验收依据。R29.9.9 双端综合复查后另定构建，再做 [R29.10 鱼缸岛查询与经历连续性](#r2910-鱼缸岛查询与经历连续性)，随后做 [R29.11 模型对谈自然正文与历史窗口](#r2911-模型对谈自然正文与历史窗口)。后文历史快照所记的对谈原排期已由本条取代。两项均未实现。鱼缸岛导入中断独立跟踪，不能与查不到旧日志混为一项。
 - **山谷接续。** 主 App `agent/v042107-review-recovery` 690a631f [文档 #710](https://github.com/catkiss62/ai-companion-build/actions/runs/53047136795) 通过，[流程 #2425](https://github.com/catkiss62/ai-companion-build/actions/runs/53047136845) 跳过打包。已复核 f46f15ce [系统 #948](https://github.com/catkiss62/ai-companion-build/actions/runs/53044395579) 与山谷 main 1837c744 [检查 #37](https://github.com/catkiss62/little-whale-valley/actions/runs/53044196719) 通过。接手先看[已做与未验](#r2997-山谷经历与回放)、[分享方案](../LLM_VALLEY_PLAN.md#怎么分享)和[验收入口](../maintenance/VERIFICATION.md#山谷联动验收)。交付仍为主 App 0.42.393+637 / schema 67、山谷 +6。本次未改功能、未构建。
 
