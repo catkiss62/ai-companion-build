@@ -6,6 +6,12 @@
 
 先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。R29.9.6～.8 的识图、回放和配图已进入源码，专项入口见下文。
 
+**R29.9.13 旁观与后台续玩。** [操作和边界](../LLM_VALLEY_PLAN.md#r29913-旁观与后台续玩)
+
+- 主仓从 `app/` 执行 `flutter test test/r2981_autonomous_play_test.dart test/r2981_valley_consent_test.dart test/r2993_valley_decision_test.dart`。核对派发前离开、已受理后离开、绑定或授权变化、手动计量和暂停回执。
+- 山谷仓根目录执行 `node checks/controlled-resident.mjs`。定点重跑可在命令后加 `observe`、`restart`、`manual-conflict` 或 `takeover`。再跑 `node checks/auto-day.mjs`、`node checks/auto-budget.mjs`、`node checks/link-ui.mjs`、`node checks/lifecycle-android.mjs` 与 Android 工作流。核对回收后原任务、拒绝旧请求、预检中断、同分钟换版本、较新进度不被覆盖和额度不重扣。
+- 真机在临时档确认两端绑定。手动后台关、开分别切应用和锁屏，重启后核对记住的选择和通知暂停。自主期间打开山谷旁观、看费用、快存、切出、息屏。确认只推进一次、时间和调用数连续。分别测试主 App 暂停后同任务续玩、山谷接管后手动继续。检查日额度、来源和次晨结算。另测撤权、通知不可用、主 App 真离线、系统回收与未确认保护。无需为验证重发未知的付费请求。
+
 **R29.9.12 暂停与恢复。** [行为边界与玩家操作](../LLM_VALLEY_PLAN.md#r29912-手动暂停与异常恢复)。
 
 - 主仓 `app/` 执行 `flutter test test/r2993_valley_decision_test.dart`。核对唯一请求在付费前中断、识图后中断、完整非法回复、超时、重复请求、撤权与迟到回复。旧端不提供结果分类时保留保护。

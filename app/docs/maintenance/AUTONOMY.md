@@ -2,6 +2,14 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.13 旁观、接管与续玩
+
+[操作和边界](../LLM_VALLEY_PLAN.md#r29913-旁观与后台续玩) · [验证入口](VERIFICATION.md#山谷联动验收)
+
+- 主 App 从 `autonomous_play.dart`、`valley_play.dart` 和 `valley_link_page.dart` 核对请求。派发前核对发起条件，派发后继续核对授权与绑定。离开控制页不能撤销已受理的游玩。暂停请求与已经停稳分开处理。
+- 山谷从 `Background.java / Life.java / PlayService.java / PlayGate.java` 核对手动后台偏好、通知与自主服务。从 `engine.mjs / web.ts / town-session.ts` 核对观察、保存、暂停和接管。当前会话才能操作。旧页面、换档和覆盖已有新版本的快存必须拒绝。正常快存、临时断联和另一个写入方更新存档需分开判断。
+- `auto-day.ts / auto-play.ts` 只接续已确认的持久化进度。核对 `fishing-link.ts` 保存片段和当前授权。首次实际推进计一次，原任务续玩保留已用次数。忙碌或再次预检中断不清除未改变的证据。时间推进或出现新调用后旧证据作废。`play-segments.ts` 保留手动和自主的分段来源。不要依赖页面可见性判断谁在玩。
+
 ## R29.9.12 山谷暂停与恢复
 
 [操作和边界](../LLM_VALLEY_PLAN.md#r29912-手动暂停与异常恢复) · [验证入口](VERIFICATION.md#山谷联动验收)

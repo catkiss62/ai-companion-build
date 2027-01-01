@@ -4,6 +4,9 @@
 
 ## 当前接班快照
 
+- 2027-01-02 · **R29.9.13 双端回归通过，+639 / +8 已构建，待配对真机验证。** 主 App `agent/v042107-review-recovery` [ae485a57](https://github.com/catkiss62/ai-companion-build/commit/ae485a57584159e653d36b6421daadb2aaca2b63)，[0.42.395+639 测试包](https://github.com/catkiss62/ai-companion-build/actions/runs/53197900994/artifacts/18426158289) / schema 67。山谷 `main` [14150be4](https://github.com/catkiss62/little-whale-valley/commit/14150be42de5454f9bb9c188616804afdadaa1ed)，[0.2.0-r29.9.13 +8 已签名 ARM64 包](https://github.com/catkiss62/little-whale-valley/actions/runs/53199466150/artifacts/18426075313)。两端保留原应用和存档，解压后覆盖安装。先在临时档验证后台、旁观、暂停、续玩和接管。详见[本轮复查与交付](#r29913-旁观接管与双端测试包)。
+- **下一轮待确认 R29.9.14 创建与联动设置。** 先看[排期](#山谷后台运行与-ai-伴侣专用化)、[操作边界](../LLM_VALLEY_PLAN.md#r29913-旁观与后台续玩)和[验收入口](../maintenance/VERIFICATION.md#山谷联动验收)。创建页、旧密钥入口和三种模式仍在，镇民对话与综合复查留给 R29.9.15、R29.9.16。鱼缸岛、模型对谈与悬浮窗维持后续队列。
+
 - 2027-01-02 · **R29.9.13 旁观、接管和后台续玩已复查，双端测试包进入构建。** 主 App `3c17729a`（[系统 #963](https://github.com/catkiss62/ai-companion-build/actions/runs/53193127762)）与山谷 `93571a20`（[回归 #46](https://github.com/catkiss62/little-whale-valley/actions/runs/53194554805)）验证通过。主 App 0.42.395+639 / schema 67，山谷 0.2.0-r29.9.13 +8。覆盖安装、正式签名联动与 HyperOS 切后台待验收。构建结果及下载以完成记录为准。
 
 - 2027-01-02 · **R29.9.13 统一手动与自主推进、允许旁观开工。** 已核主 App `0136a331`（系统 #962、文档 #728、范围 #2451 通过）和山谷 `9feaa055`（#44 通过）。按[本轮排期](#山谷后台运行与-ai-伴侣专用化)统一推进归属、记住明确的后台选择，区分观看、接管和手动暂停，核对保存点与续玩计量。用户已授权本轮复查通过后构建双端测试包，山谷通过 GitHub 交付。未开始 R29.9.14。下方为历史快照。
@@ -9063,3 +9066,27 @@ P9 汇总后再按证据和影响面排修复轮次。可复现的错误与明�
 - 最终本机 Node 24 在独立临时目录跑通 28 个受控居民场景、4 项普通与社交决策收尾、6 个桥接场景，以及自主单日、生命周期和检查点。联动界面、授权、存档、单日游玩与会话也通过。本地精简工作区初次缺少 `checks/fishing-link.mjs`，按原提交补齐后该组通过。使用模拟通信，未真实调用付费模型。
 - **最终 CI。** 主 App [a5783c1d](https://github.com/catkiss62/ai-companion-build/commit/a5783c1df71d723e2cad0a80e5ad0dfb396e4aaf) 的[系统 #962](https://github.com/catkiss62/ai-companion-build/actions/runs/53188561048) 通过，Dart 分析和完整 Flutter 选取 774 个文件通过，含居民决策和视觉费用回归。独立原生任务跳过，[范围 #2450](https://github.com/catkiss62/ai-companion-build/actions/runs/53188561047) 跳过 APK。山谷 [9feaa055](https://github.com/catkiss62/little-whale-valley/commit/9feaa055ee3c89c3b17727ac1d3daac594d943ec) 的 [#44](https://github.com/catkiss62/little-whale-valley/actions/runs/53191002608) 通过，含类型检查、存档与会话、费用限制、Android 提供器、连接策略与 Chromium 手机界面，跳过打包和模拟器。
 - **待真机。** 未打包、未改版本。旧 +638 与 +7 不含本轮改动。正式签名 Android 双端通信、覆盖升级、系统回收、后台服务与通知、真实账单仍待验证。R29.9.13 统一推进和旁观后再评估首批双包。按[验收入口](../maintenance/VERIFICATION.md#山谷联动验收)用临时档覆盖切桌面、其他应用、主聊天、息屏、返回、关闭通知和真离线。
+
+## R29.9.13 旁观接管与双端测试包
+
+2027-01-02 · 用户确认本轮复查通过后构建双端，山谷走 GitHub 下载。开工 `e7a105b6`。原安装包 +638、+7 未包含 R29.9.11～R29.9.13，三轮一并交付。设计与操作见[山谷方案](../LLM_VALLEY_PLAN.md#r29913-旁观与后台续玩)，维护见[自主模块](../maintenance/AUTONOMY.md#r29913-旁观接管与续玩)及[验收](../maintenance/VERIFICATION.md#山谷联动验收)。
+
+### 行为与边界
+
+- 主 App [3c17729a](https://github.com/catkiss62/ai-companion-build/commit/3c17729af9b62e11412de3dfe117a5aba43bef82) 保留派发前检查，已派发后仍核授权、绑定和任务，离开控制页不再单独取消。主 App 暂停后按回执判断原任务能否续玩。帮助、设置与自检同步更新。
+- 山谷 [73f7fb59](https://github.com/catkiss62/little-whale-valley/commit/73f7fb592f2e9456cd0e7a95a74408e84cfc62bd) 将手动后台偏好与自主授权分开。主动确认的手动后台选择记在本机，运行才显示相应通知。旁观、查费用、同档普通保存、切出与返回不抢任务。山谷内暂停或确认接管，先收尾保存，再由玩家点继续。手动段不计自主游戏日与疲劳。续玩同一任务不重复扣日。保留休眠、分享和次晨结算规则。
+- 冷启动只核对状态。已有完整进度、存档版本、原任务及授权一致且没有未决请求才可接受新续玩指令。缺少证据时停下核对。授权变更、错档、真实断联、费用或通知保护仍生效。不自动重发结果未知的请求。
+
+### 复查与失败路线
+
+- 旧逻辑会把打开页面和部分请求当作接管。用临时档验证旁观快存和重启。重启样本须沿用原文件版本，复制后变化的版本不能伪装成原保存点。复查修正 [93571a20](https://github.com/catkiss62/little-whale-valley/commit/93571a2050a3e9869bef03c8794e81c12803003e)，手动接管已确认的活跃片段应记录玩家接手，Android 也要核对同一分钟内的版本变化。
+- 复现手动预检与续玩并发、二次预检中断时恢复依据被清空。保留尚未变化的证据，推进或新调用后作废。另复现第二个写入方更新存档后快存仍返回 200，改为遇到已确认的同槽版本冲突返回 409，保留新进度并提示重新加载。单纯断联仍允许安全的本地保存。
+- 本地 12 组回归通过，其中受控居民 31 场景。独立重跑旁观、重启与手动快存冲突。原动作仅执行一次，重启样本保留已用 1 日、2 次调用。主 App [系统 #963](https://github.com/catkiss62/ai-companion-build/actions/runs/53193127762) 和山谷 [#45](https://github.com/catkiss62/little-whale-valley/actions/runs/53193601320)、[#46](https://github.com/catkiss62/little-whale-valley/actions/runs/53194554805) 均通过后进入构建。
+- 主 App [6896f786](https://github.com/catkiss62/ai-companion-build/commit/6896f7864af4b71c4eb24298cc649931c7a1261c) 的 [#2454](https://github.com/catkiss62/ai-companion-build/actions/runs/53196107767) 在独立 Kotlin 诊断测试缺少 `ValleyDecisionPolicy.kt`。[ae485a57](https://github.com/catkiss62/ai-companion-build/commit/ae485a57584159e653d36b6421daadb2aaca2b63) 补齐真实依赖，保留检查。#964 被后续运行替代。最终[系统 #965](https://github.com/catkiss62/ai-companion-build/actions/runs/53197901019)、[构建 #2455](https://github.com/catkiss62/ai-companion-build/actions/runs/53197900994) 通过。
+- 山谷 [b23941a3](https://github.com/catkiss62/little-whale-valley/commit/b23941a344dab28200968860a95e8d3a6773b4c7) 的 [#47](https://github.com/catkiss62/little-whale-valley/actions/runs/53196104508) 模拟器已进镇并结算，画面检查却只取到纵坐标 360，漏掉活动卡下边框 377。[14150be4](https://github.com/catkiss62/little-whale-valley/commit/14150be42de5454f9bb9c188616804afdadaa1ed) 仅扩大检查区域，保留三处视觉检查与原阈值。取回 14 张失败现场截图，9 张游戏画面和 5 张其他画面均正确识别。两次构建的 6467 个游戏包条目内容一致。[#48](https://github.com/catkiss62/little-whale-valley/actions/runs/53197641743) 通过 Android 15 临时同签名 x86_64 包全新安装、进镇、保存退出、覆盖升级和继续游戏。
+
+### 交付与待验
+
+- [主 App +639](https://github.com/catkiss62/ai-companion-build/actions/runs/53197900994/artifacts/18426158289) 的 APK SHA-256 为 `52c92bfbf173c32da7b737b0b01112ba8bf783972bd2ffbce371dc3b5429262d`。以构建工作流签名及校验记录为准。
+- [山谷 ARM64 +8 签名包](https://github.com/catkiss62/little-whale-valley/actions/runs/53199466150/artifacts/18426075313) 来自[独立交付分支](https://github.com/catkiss62/little-whale-valley/actions/runs/53199466150) [460f8f64](https://github.com/catkiss62/little-whale-valley/commit/460f8f64de2e14c64dba233114cc352ce8a5615e)。沿用 +7 证书。离线核验兼容本地 apksigner 的 V3.0 标签，仍需单一证书摘要完全一致。仅上传包结构和已签名数据，私钥不入库。下载 ZIP 后与本机验签件逐字节比对一致，APK SHA-256 为 `d242092a92d436dd39dd103893ba1632e7fb4f47417e045981be608beb4df7d8`。正式 ARM64 包分别在签名前后通过 +7 引擎 → +8 → 重启 → +7 的合成存档往返，核对居民、农田、背包、设置、槽位保护。不要安装构建页的未签名中间产物。
+- **仍待真机。** Redmi K80 Ultra / HyperOS 两个正式签名 APK 覆盖升级、后台通知与息屏、双端真实决策、系统回收、实际计费和授权边界。先测临时档，避免用未知付费结果做自动重试。未改玩家存档，未开展下一轮。
