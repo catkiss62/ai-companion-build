@@ -50,7 +50,13 @@ void main() {
     expect('backgroundValleyDecision?.dispose()'.allMatches(service).length,
         'backgroundValleyFishing?.dispose()'.allMatches(service).length);
     for (final check in [
-      'ai_companion/valley_decision', 'ready && available', 'ui ?: brain',
+      'ai_companion/valley_decision', 'ready && available',
+      'ValleyDecisionPolicy.select(session, brain, ui)',
+      'ValleyDecisionChannel.ownerFor(p.endpoint)',
+      'if (next !== p.endpoint) disconnect(cause)',
+      'ValleyDecisionPolicy.stage(p.endpoint, endpoint, r.id, args)',
+      'ValleyDecisionPolicy.acceptsPulse(p.pulse, stamp, now, p.leaseMs)',
+      'if (what == READY) p.pulse else SystemClock.elapsedRealtime()',
       'request !== r', 'peer !== p', 'p.seen.add(id)', 'linkToDeath',
       'invokeMethod("cancel"', 'SystemClock.elapsedRealtime() < r.deadline',
       'invokeMethod("decide"', 'payload.size !in 1..MAX_REQUEST',
@@ -58,6 +64,10 @@ void main() {
     ]) {
       expect(bridge, contains(check));
     }
+    expect(bridge, isNot(contains('ui ?: brain')));
+    final policy = source('ValleyDecisionPolicy');
+    expect(policy, contains('session === brain || session === ui'));
+    expect(policy, contains('else brain ?: ui'));
     for (final launch in ['FlutterEngine(', 'startActivity(', 'startService(',
         'startForegroundService(', 'requestBrainWake(']) {
       expect(bridge, isNot(contains(launch)));
