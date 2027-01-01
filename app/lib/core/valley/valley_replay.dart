@@ -137,6 +137,22 @@ class ValleyEpisode extends _Moment {
   final int expiresAt;
   final List<_FrameMoment> _frames;
   int get count => _frames.length;
+  String frameLabel(int number) {
+    final f = _frames[number-1];
+    return '$number=${_phases[f.phase]}(${f.label})';
+  }
+  int frameSavedAt(int number) => _frames[number - 1].savedAt;
+
+  // A redraw or another save must not make old events eligible again. The
+  // "before" farm frame can have an earlier clock than its episode.
+  bool shareableFrame(int number, DateTime now) {
+    if (number < 1 || number > count) return false;
+    final at = now.millisecondsSinceEpoch;
+    bool recent(int t) => t <= at && at - t < const Duration(hours:24).inMilliseconds;
+    final frame = _frames[number - 1];
+    return at < expiresAt && recent(savedAt) && recent(frame.savedAt) && recent(frame.generated);
+  }
+
   String get stamp => decisionHash([event,kind,location,expiresAt,values,
       for(final f in _frames) f.values]);
   String get labelWithPlace => '$label · $location · ${_kinds[kind]}';
@@ -161,6 +177,13 @@ List<ValleyEpisode> _parseCatalogue(FishingRow row, ValleyViewScope scope) {
   } catch (_) { throw _invalid; }
 }
 
+/// Ephemeral. Only the chosen, verified PNG belongs in the chat attachment.
+class ValleyShareFrame {
+  ValleyShareFrame._(this.png, this.description, this.digest, this.evidence);
+  final Uint8List png;
+  final String description, digest, evidence;
+}
+
 /// Model-visible numbers are local to one catalogue. The provider accepts
 /// only immutable event/ordinal pairs, never a model-provided path.
 class ValleyReplayBook {
@@ -169,6 +192,11 @@ class ValleyReplayBook {
   final String _grant,_epoch;
   final List<ValleyEpisode> episodes;
   final _taken=<String,String>{};
+  // A new save may add episodes without changing the owner's permission.
+  // Both apps' image and replay grants must still belong to this binding.
+  String get shareAuthority => decisionHash([
+    _session.scope.identity, _session.marker, _grant, _epoch,
+  ]);
   String reference(ValleyEpisode e) => decisionHash([_epoch,e.stamp]);
   String get stamp => decisionHash([_epoch,for(final e in episodes)e.stamp]);
 
@@ -197,7 +225,8 @@ class ValleyReplayBook {
     return decisionHash([stamp,e.stamp,index,w,h,f.digest]);
   }
 
-  Future<String> look(ValleyEpisode episode, int number, {required String requestId, required String focus}) async {
+  Future<({ValleyViewFrame frame, Uint8List png, String evidence})> _load(
+      ValleyEpisode episode, int number) async {
     if (!episodes.contains(episode) || number<1 || number>episode.count) throw _missingReplay;
     if (!await _session.current()) throw _changed;
     final key='${episode.event}/${number-1}';
@@ -212,6 +241,28 @@ class ValleyReplayBook {
     if (!await _session.current()) throw _changed;
     final evidence='山谷历史回看，${episode.labelWithPlace}。第 $number 帧，${_phases[f.phase]}，${f.label}。'
         '根据对应游戏记录重绘，非当前画面或当时原始截图。只描述确实可见的细节。';
-    return _session._describeFrame(frame,png,requestId,focus,evidence,replay:reference(episode));
+    return (frame:frame, png:png, evidence:evidence);
+  }
+
+  Future<String> look(ValleyEpisode episode, int number, {required String requestId, required String focus}) async {
+    final selected = await _load(episode, number);
+    return _session._describeFrame(selected.frame, selected.png, requestId, focus,
+        selected.evidence, replay:reference(episode));
+  }
+
+  Future<ValleyShareFrame> shareFrame(ValleyEpisode episode, int number,
+      {required String requestId, required String focus}) async {
+    bool fresh() => episode.shareableFrame(number, DateTime.now());
+    if (requestId.isEmpty || !fresh()) throw _missingReplay;
+    final selected = await _load(episode, number);
+    // Do not expose the platform channel's mutable buffer as an attachment.
+    final png = Uint8List.fromList(selected.png).asUnmodifiableView();
+    if (sha256.convert(png).toString() != selected.frame.digest || !fresh()) throw _changed;
+    final result = await _session._recognizeFrame(selected.frame, png, requestId, focus,
+        selected.evidence, replay:reference(episode), freshEnough:fresh);
+    final description = result.description;
+    if (description == null) throw _missingReplay;
+    if (!await _session.current() || !fresh()) throw _changed;
+    return ValleyShareFrame._(png, description, selected.frame.digest, selected.evidence);
   }
 }

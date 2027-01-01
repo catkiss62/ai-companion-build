@@ -1,5 +1,6 @@
 import '../fishbowl/island_stories.dart';
 import '../valley/valley_sharing.dart';
+import '../valley/valley_share_media.dart';
 import 'game_share_pace.dart';
 import '../../features/video/video_records.dart';
 import '../illustration/illustration_cue.dart';
@@ -722,6 +723,16 @@ class ProactiveEngine {
       IslandStory? islandOffer;
       final valleySharing = ValleySharing(db);
       ValleyShareOffer? valleyOffer;
+      Future<bool> mayChooseValley() async {
+        final now = DateTime.now();
+        if (DailyWakeStore.keyFor(now) != DailyWakeStore.keyFor(evaluationStartedAt) ||
+            !await db.brainWorkFenceCurrent(evaluationFence) ||
+            await db.isLocalLeaseHeld('chat_turn_lease') ||
+            await db.blockingGenerationJob() != null ||
+            await android.isImmersiveChatPageVisible()) return false;
+        final last = await db.lastUserMessageAt();
+        return last == null || !last.isAfter(evaluationStartedAt);
+      }
       var nightContact = false;
       var nightRestScore = 0.0;
       late final String? Function(DesireIntent) nightBlock;
@@ -871,7 +882,8 @@ class ProactiveEngine {
                 if (await db.messageById(offer.messageId) != null) {
                   await valleySharing.consume(offer);
                 } else if ((await ProactiveDeliveryBudget.read(
-                    await db.database, evaluationStartedAt)).blockReason() == null) {
+                    await db.database, evaluationStartedAt)).blockReason() == null &&
+                    await valleySharing.nominate(offer,mayChooseValley)) {
                   valleyOffer = offer;
                   unifiedCandidates.add(DesireIntent(
                     drive: DriveKey.social,
@@ -1922,8 +1934,18 @@ class ProactiveEngine {
     if (webShareCandidateId != null && promptBuild.expectedPublicWebShare == null) {
       return const ProactiveDecision(sent: false, reason: '网页分享来源或线索状态已变化');
     }
+    // Only a winning nomination can load pixels. The exact same verified
+    // buffer backs the description and the eventual chat attachment.
+    if (valley != null && valley.hasReplay) {
+      Future<bool> mayLook() async => await mayChooseValley() &&
+          await db.brainWorkFenceCurrent(wishDeliveryFence);
+      if (!await valleySharing.preparePicture(valley,mayLook)) {
+        await noteGeneration('preempted', reasonTag:'draft_stale');
+        return const ProactiveDecision(sent:false,reason:'valley_source_changed');
+      }
+    }
     final drawingConnection = await secureConfig.readIllustration();
-    final canOfferDrawing = drawingConnection.active && drawingConnection.autonomous &&
+    final canOfferDrawing = valley == null && drawingConnection.active && drawingConnection.autonomous &&
         !isCedarGameShare && webShareCandidateId == null && qqShare == null &&
         !IllustrationCue.vetoed(selectedVideo?['note']?.toString() ?? '');
     final context = promptBuild.messages.toList(growable: true);
@@ -2224,7 +2246,10 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
     var lastProactiveLeaseRefresh = DateTime.now();
 
     Future<bool> proactiveRequestAllowed() async {
-      if (valley != null && !await valleySharing.localCurrent(valley)) return false;
+      if (valley != null && (DailyWakeStore.keyFor(DateTime.now()) !=
+          DailyWakeStore.keyFor(evaluationStartedAt) || !await valleySharing.localCurrent(valley))) {
+        return false;
+      }
       if (memoryProof != null && !await memoryProof.matches(await db.database)) return false;
       if (directVideo && selectedVideo != null &&
           !await VideoRecords.responseCurrent(await db.database, selectedVideo)) return false;
@@ -2887,6 +2912,26 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
     final mediaOwner = PendingMediaOwner.proactive(messageId: messageId, fence: wishDeliveryFence);
     pendingMediaOwner = mediaOwner;
     final proactiveAttachments = <MessageAttachment>[];
+    if (valley != null && valley.picture == null && CedarActivityMedia.claimsSentImage(text)) {
+      await noteGeneration('guard_blocked', reasonTag:'valley_media_unavailable');
+      return const ProactiveDecision(sent:false,reason:'valley_media_unavailable');
+    }
+    ValleyShareMedia? valleyMedia;
+    if (valley != null && valley.picture != null) {
+      try {
+        if (!await proactiveRequestAllowed() || !await valleySharing.current(valley)) {
+          await noteGeneration('preempted', reasonTag:'draft_stale');
+          return const ProactiveDecision(sent:false,reason:'valley_source_changed');
+        }
+        valleyMedia = await ValleyShareMedia.attach(
+            MessageAttachmentStorage(db:db),valley,mediaOwner);
+        proactiveAttachments.add(valleyMedia.attachment);
+      } catch (_) {
+        await db.releasePendingMedia(mediaOwner);
+        await noteGeneration('failed',reasonTag:'valley_media_unavailable');
+        return const ProactiveDecision(sent:false,reason:'valley_media_unavailable');
+      }
+    }
     if(isCedarGameShare) {
       final media=CedarActivityMedia(db);
       for(final image in cedarShareImages) {
@@ -2986,13 +3031,22 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       );
     }
 
-    final changedGame = (valley != null && !await valleySharing.current(valley)) ||
+    final changedGame = (valley != null && (!await valleySharing.current(valley) ||
+        !await proactiveRequestAllowed())) ||
         (requestedCedar && !await CedarLiveSharePolicy(db)
             .requestedFeedback(intentThought!.id, intentThought.source));
     if (changedGame) return cancelDelivery('game_source_changed');
     final commitBlock = await db.commitProactiveMessageIfCurrent(
       unsolicitedGameShare: unsolicitedGame,
-      valleyShareGuard: valley == null ? null : (_) => valleySharing.stageDelivery(valley),
+      valleyShareGuard: valley == null ? null : (sql) async {
+        if (!await valleySharing.stageDelivery(valley)) return false;
+        final media = valleyMedia;
+        if (valley.picture != null && (media == null || !await media.matches(valley))) return false;
+        final now = DateTime.now();
+        if (DailyWakeStore.keyFor(now) != DailyWakeStore.keyFor(evaluationStartedAt)) return false;
+        return !(await DailyWakeStore.read(sql,now)).beforeWake(now) &&
+            await valleySharing.localCurrent(valley);
+      },
       autonomousBehaviorEventId: autonomousBehaviorEventId,
       submittedRecall: candidate.submittedRecall,
       memoryThoughtGuard: memoryProof?.matches,

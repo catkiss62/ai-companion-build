@@ -41,6 +41,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
   late final _sharing = widget.sharing ??
       (widget.link == null ? ValleySharing(AppDatabase.instance) : null);
   ValleyShareMode _shareMode = ValleyShareMode.off;
+  bool? _pictureConsent = false;
   String? _shareNotice;
   ValleyPlayState? _progress;
   bool _armed = false;
@@ -93,6 +94,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       _notice = '无法读取本机绑定，请稍后重试。';
     }
     await _readLocalVision();
+    await _readPictureConsent();
     if (mounted) setState(() => _busy = false);
   }
 
@@ -180,6 +182,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
 
   Future<void> _stopVision() async {
     await _vision?.disable();
+    await _forgetPictureConsent();
     _visionGranted = false;
     _replayGranted = false;
     _visionNotice = null;
@@ -195,6 +198,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     try {
       if (action == _VisionAction.revokeReplay) {
         await vision.disableReplay();
+        await _forgetPictureConsent();
         if (here()) _visionNotice = '已关闭本机回看。要清除山谷暂存的帧，请在山谷关闭保留经历回放。';
         return;
       }
@@ -225,6 +229,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
         if (yes != true) return;
         if (!await current()) throw const FishingFailure('changed');
         await session.enableReplay();
+        await _forgetPictureConsent();
         if (here()) _visionNotice = '已允许回看当前居民的经历。';
         return;
       }
@@ -258,6 +263,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       if (accepted != true) return;
       if (!await current()) throw const FishingFailure('changed');
       await vision.enable(seen, current);
+      await _forgetPictureConsent();
       if (here()) _visionNotice = '已允许第一通道识别本档画面。';
     } catch (error) {
       if (here()) _visionNotice = action == _VisionAction.revoke
@@ -325,6 +331,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
   Future<void> _stopSharing() async {
     await _sharing?.disable();
     _shareMode = ValleyShareMode.off;
+    await _readPictureConsent();
     _shareNotice = null;
   }
 
@@ -439,6 +446,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       setState(() => _confirming = false);
       if (!await sameBinding()) throw const FishingFailure('changed');
       _shareMode = await sharing.enable(includeResults: results, current: sameBinding);
+      await _readPictureConsent();
       if (results && _shareMode == ValleyShareMode.fishing) {
         _shareNotice = '山谷未提供日常结果，当前只允许分享最近一竿。';
       }
@@ -447,6 +455,76 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     } catch (_) {
       if (here()) _shareNotice = '未能确认分享设置，请重新打开页面核对。';
     } finally {
+      if (mounted) setState(() { _busy = false; _confirming = false; });
+    }
+  }
+
+  // Read only the device switch here. Visiting settings should neither read
+  // the replay catalogue nor wake a model, including when the game is offline.
+  Future<void> _readPictureConsent() async {
+    try {
+      _pictureConsent = await _sharing?.hasPictureConsent() ?? false;
+    } catch (_) {
+      _pictureConsent = null;
+    }
+  }
+
+  Future<void> _forgetPictureConsent() async {
+    if (_pictureConsent == false) return;
+    try {
+      await _sharing?.disablePictures();
+    } catch (_) {
+      // The old permission no longer matches the vision or replay grant.
+      // Leave the local removal action available if cleanup failed.
+    }
+    await _readPictureConsent();
+    _shareNotice = null;
+  }
+
+  Future<void> _togglePictures() async {
+    final sharing = _sharing;
+    if (_busy || sharing == null) return;
+    final epoch = _foreground;
+    final identity = _identity;
+    bool here() => mounted && epoch == _foreground && identity == _identity;
+    setState(() { _busy = true; _shareNotice = null; });
+    try {
+      if (_pictureConsent != false) {
+        await sharing.disablePictures();
+        if (here()) _shareNotice = '已关闭主动配图。已发到聊天里的图片会保留。';
+        return;
+      }
+      if (_shareMode != ValleyShareMode.results || identity == null) return;
+      final binding = await _link.bindingEpoch();
+      Future<bool> sameBinding() async => here() && binding != null &&
+          await _link.binding() == identity && await _link.bindingEpoch() == binding && here();
+      if (!await sameBinding()) throw const FishingFailure('changed');
+      if (!mounted) return;
+      setState(() => _confirming = true);
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          scrollable: true,
+          title: const Text('允许小鲸鱼分享时配图？'),
+          content: const Text('只对当前绑定的居民生效。她可以为 24 小时内的新经历选一张对应的回放重绘图，发到你们的私聊。她也可以只发文字，或不分享。\n\n'
+              '第一通道按需选图和识图，可能产生费用。聊天模型可以参考识别摘要。\n\n'
+              '发出的图片会作为聊天附件保存，按聊天附件的备份规则处理。关闭配图或清除山谷回放不会删除已发图片。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('确认允许配图')),
+          ],
+        ),
+      );
+      if (accepted != true || !here()) return;
+      setState(() => _confirming = false);
+      if (!await sameBinding()) throw const FishingFailure('changed');
+      await sharing.enablePictures(current: sameBinding);
+      if (here()) _shareNotice = '已允许小鲸鱼为本档新经历主动配图。';
+    } catch (error) {
+      if (here()) _shareNotice = _pictureConsent != false
+          ? '未能确认关闭，请重试。' : valleyVisionFailure(error);
+    } finally {
+      await _readPictureConsent();
       if (mounted) setState(() { _busy = false; _confirming = false; });
     }
   }
@@ -465,12 +543,27 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
             ValleyShareMode.fishing => '本机允许分享新保存的最近一竿。',
             ValleyShareMode.results => '本机允许分享新保存的最近一竿和日常结果。',
           }),
-          if (_shareNotice != null) Text(_shareNotice!),
           const SizedBox(height: 8),
-          OutlinedButton(
-            onPressed: _busy ? null : _toggleSharing,
-            child: Text(off ? '设置主动分享' : '关闭主动分享'),
-          ),
+          if (_identity != null || !off)
+            OutlinedButton(
+              onPressed: _busy ? null : _toggleSharing,
+              child: Text(off ? '设置主动分享' : '关闭主动分享'),
+            ),
+          if (_pictureConsent != false || _shareMode == ValleyShareMode.results) ...[
+            const Divider(),
+            Text(switch (_pictureConsent) {
+              true => '本机已记录配图许可。发送前还会核对存档、识图与回看授权。换档或重新授权后请关闭再允许配图。',
+              false => '主动配图默认关闭。先允许山谷识图和经历回看，再单独允许分享回放重绘图。',
+              null => '暂时无法核对本机配图许可，可尝试关闭。',
+            }),
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: _busy ? null : _togglePictures,
+              child: Text(_pictureConsent == false ? '允许主动配图' : '关闭主动配图'),
+            ),
+          ] else if (!off)
+            const Text('想分享回放重绘图，请关闭主动分享后重新设置，勾选「也允许分享日常结果」。'),
+          if (_shareNotice != null) Text(_shareNotice!),
         ]),
       ),
     );
@@ -689,7 +782,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
             if (_vision != null && (_identity != null || _visionGranted == true)) _visionPanel(context),
             if (_identity != null && _decision != null) _decisionPanel(context),
             if (_identity!=null && _play!=null) _playPanel(context),
-            if (_identity != null && _sharing != null) _sharingPanel(context),
+            if (_sharing != null && (_identity != null || _pictureConsent != false)) _sharingPanel(context),
             const SizedBox(height: 24),
             Text('怎样联动', style: theme.textTheme.titleMedium),
             const SizedBox(height: 10),

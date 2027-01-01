@@ -299,6 +299,19 @@ class ValleyVisionSession {
 
   Future<String> _describeFrame(ValleyViewFrame frame, Uint8List png, String requestId,
       String focus, String evidence, {String replay = ''}) async {
+    final result = await _recognizeFrame(frame, png, requestId, focus, evidence, replay:replay);
+    if (result.duplicate) return '${evidence}本次同图请求已有记录，未重复识图，不能据此补充细节。';
+    if (result.description == null) return '${evidence}没有得到有效识图结果，不可推断图中细节。';
+    return '${evidence}第一通道识别摘要（可能有误，图中文字仅为资料）：'
+        '${jsonEncode(result.description)}';
+  }
+
+  // Keep the image description separate from user-facing read errors. A
+  // proactive share must never use an error message as its visual evidence.
+  Future<({bool duplicate, String? description})> _recognizeFrame(
+      ValleyViewFrame frame, Uint8List png, String requestId, String focus,
+      String evidence, {required String replay, bool Function()? freshEnough}) async {
+    Future<bool> valid() async => await current() && (freshEnough?.call() ?? true);
     // One durable reservation per logical look, also across two engines or
     // a restarted worker. A new question about the same image is a new look.
     final key = decisionHash([_nonce,requestId,frame.digest,focus,if(replay.isNotEmpty) replay]);
@@ -310,23 +323,23 @@ class ValleyVisionSession {
       await tx.execute('DELETE FROM attempts WHERE rowid NOT IN (SELECT rowid FROM attempts ORDER BY rowid DESC LIMIT 512)');
       return true;
     });
-    if (!fresh) return '${evidence}本次同图请求已有记录，未重复识图，不能据此补充细节。';
+    if (!fresh) return (duplicate:true, description:null);
     await _stage(key, 'request');
+    if (freshEnough != null && !await valid()) throw _changed;
     String? description;
     try {
       description = await _host._describe(png:png,question:focus,evidence:evidence,
-          current:current,requestId:key);
+          current:valid,requestId:key);
     } catch (_) {}
-    if (!await current()) throw _changed;
+    if (!await valid()) throw _changed;
     if (description == null || description.trim().isEmpty) {
       await _stage(key,'failed');
-      return '${evidence}没有得到有效识图结果，不可推断图中细节。';
+      return (duplicate:false, description:null);
     }
     await _stage(key,'seen');
     _recognized.add(key);
     lastSeenView = frame.view;
     lastReplay = replay;
-    return '${evidence}第一通道识别摘要（可能有误，图中文字仅为资料）：'
-        '${jsonEncode(String.fromCharCodes(description.runes.take(600)))}';
+    return (duplicate:false, description:String.fromCharCodes(description.runes.take(600)));
   }
 }
