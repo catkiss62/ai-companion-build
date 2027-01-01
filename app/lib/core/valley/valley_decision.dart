@@ -142,8 +142,8 @@ class ValleyDecision {
   }
 
   Future<String> _run(_Json data, String id, GenerationCancellationToken cancellation) async {
-    String denied() {
-      if (!cancellation.isCancelled) _note(id, 'denied');
+    String denied([String stage = 'denied']) {
+      if (!cancellation.isCancelled) _note(id, stage);
       return _status(id, 'denied');
     }
     final key = data['key'] as _Json;
@@ -264,7 +264,7 @@ class ValleyDecision {
         }
         if (data['savedReplays']==true && names.contains('see')) await visual?.offerReplay();
         if (observing) await visual?.observe(looks,messages,request);
-        if (visual != null && !await authorized()) return denied();
+        if (visual != null && !await authorized()) return denied('source_changed');
         await visual?.session.adopted('used');
       }
       var posts = 0;
@@ -324,19 +324,21 @@ class ValleyDecision {
           if (tickets != null && tickets.isNotEmpty) 'looks':tickets,
           'content': content.isEmpty ? null : content.toString(), 'toolCalls': output});
       if (utf8.encode(reply).length > 98304) return invalid();
-      if (!await authorized() || !await grant.transition(token, session, request, 'sent', 'returned') ||
-          !await connected()) return denied();
+      if (!await authorized()) return denied('source_changed');
+      if (!await grant.transition(token, session, request, 'sent', 'returned')) return denied();
+      if (!await connected()) return denied('source_changed');
       await visual?.session.adopted('game');
       _note(id, 'return_ready');
       return reply;
+    } on GenerationSourceChangedException {
+      return denied('source_changed');
     } on GenerationSuspendedByRuntimeGateException {
       return denied();
     } on GenerationCancelledByUserException {
       return denied();
     } catch (error) {
       if (!cancellation.isCancelled) {
-        _note(id, error is GenerationSourceChangedException ? 'source_changed' :
-            error is FormatException ? 'bad_response' : 'call_failed');
+        _note(id, error is FormatException ? 'bad_response' : 'call_failed');
       }
       return _status(id, 'failed');
     } finally {

@@ -401,6 +401,7 @@ void main() {
         expect(receipts, [false, true, false]);
         expect(service.cancel(id), isFalse);
       }
+      if (reason == 'revision') expect(stages, contains((id, 'source_changed')));
       if (reason == 'tool') expect(stages, contains((id, 'bad_response')));
     });
   }
