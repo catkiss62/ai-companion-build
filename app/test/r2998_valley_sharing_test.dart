@@ -9,6 +9,8 @@ import 'package:ai_companion_localfirst/core/storage/pending_media_owner.dart';
 import 'package:ai_companion_localfirst/core/valley/valley_share_choice.dart';
 import 'package:ai_companion_localfirst/core/valley/valley_share_media.dart';
 import 'package:ai_companion_localfirst/core/valley/valley_sharing.dart';
+import 'package:ai_companion_localfirst/core/valley/valley_vision.dart'
+    show ReplayConsent, SavedReplays;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -52,13 +54,13 @@ void main() {
   }
 
   Future<void> grant() async {
-    final events = d.entries;
-    d.entries = [];
+    final events = d.entries.toList();
+    d.entries.clear();
     saved(d.now-4000);
     await shares.enable(includeResults:true,current:yes);
     await shares.enablePictures(current:yes);
     expect(await shares.picturesEnabled(),isTrue);
-    d.entries = events;
+    d.entries.addAll(events);
     saved(d.now);
   }
 
