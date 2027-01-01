@@ -5,6 +5,15 @@ import xml.etree.ElementTree as ET
 
 # A green Gradle task alone is insufficient if a suite was filtered out.
 ISOLATED = {
+    'ValleyDecisionPolicyTest': {
+        'foregroundTransitionsDoNotStealBackgroundWork',
+        'backgroundReadyCannotStealAnExistingForegroundSession',
+        'losingOrReplacingTheEndpointInvalidatesIdentityEvenIfTheRoleIsUnchanged',
+        'onlyTheAgreedLeaseExtendsBothPeers',
+        'delayedPulseCanRecoverButCannotBackdateOrReviveAnExpiredSession',
+        'stageRequiresTheExactEndpointRequestAndKnownCode',
+        'diagnosticFieldsAreAllowlistedAndRawIdsAreDropped',
+    },
     'R21InferenceTest': {'cancellationClosesEveryAcquiredHandleOnce'},
     'VerifiedRuntimeConfigTest': {'autoAffinityMatchesVerifiedV084Contract'},
     'MemoryGalaxyFilesTest': {'acceptsOnlyNonemptyNamedSnapshotsInsideItsPrivateDirectory'},
