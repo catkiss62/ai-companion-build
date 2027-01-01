@@ -4,6 +4,9 @@
 
 ## 当前接班快照
 
+- 2027-01-02 · **R29.9.12 手动暂停与异常恢复已推送，双端自动化回归通过，未构建 APK。** 主 App `agent/v042107-review-recovery` [a5783c1d](https://github.com/catkiss62/ai-companion-build/commit/a5783c1df71d723e2cad0a80e5ad0dfb396e4aaf)（[系统 #962](https://github.com/catkiss62/ai-companion-build/actions/runs/53188561048)，范围 #2450 跳过构建），山谷 `main` [9feaa055](https://github.com/catkiss62/little-whale-valley/commit/9feaa055ee3c89c3b17727ac1d3daac594d943ec)（[验证 #44](https://github.com/catkiss62/little-whale-valley/actions/runs/53191002608)）。手动暂停等待收尾保存，短断只核对原任务，已发未确认不自动重发，核对后仍由用户继续。异常步骤和错档保护见[本轮记录](#r29912-手动暂停与异常恢复)。现有测试包仍为主 App 0.42.394+638 / schema 67、山谷 0.2.0-r29.9.10 +7，未含 R29.9.11～12，真机待验。
+- **下轮待确认 R29.9.13 统一手动与自主推进，允许旁观。** 先看[排期](#山谷后台运行与-ai-伴侣专用化)、[暂停与恢复边界](../LLM_VALLEY_PLAN.md#r29912-手动暂停与异常恢复)及[验收入口](../maintenance/VERIFICATION.md#山谷联动验收)。切应用、息屏和观察与接管分开处理。复查后评估首批双包。创建与设置、镇民对话及综合复查依次在后，悬浮窗随模型对谈。以下为历史快照。
+
 - 2027-01-02 · **R29.9.12 手动暂停与异常恢复开工。** 已核主 App `09b427b1`（上轮系统 #961、文档 #726、范围 #2448 通过）与山谷 `36974227`（#41 通过）。按[本轮范围](#山谷后台运行与-ai-伴侣专用化)处理手动暂停收尾、同任务断连恢复、结果未确认保护和核对入口。保留撤权、费用及存档边界。仅做本轮修改与验证，未授权构建，旁观与后台规则留待 R29.9.13。下方为历史快照。
 
 - 2027-01-02 · **R29.9.11 双端决策连接与诊断已推送，自动化回归通过，未构建 APK。** 主 App `agent/v042107-review-recovery` [ec122a76](https://github.com/catkiss62/ai-companion-build/commit/ec122a7680909783534ccff7c1cf94d20a920880)（[系统及独立原生 #961](https://github.com/catkiss62/ai-companion-build/actions/runs/53173539226)）与山谷 `main` [36974227](https://github.com/catkiss62/little-whale-valley/commit/36974227d1a672338197be38e57274d5fd24e277)（[检查 #41](https://github.com/catkiss62/little-whale-valley/actions/runs/53173391263)）。已交付仍为主 App 0.42.394+638 / schema 67、山谷 0.2.0-r29.9.10 +7。双端新逻辑待真机，旧包和已有未确认状态不会自动改变。
@@ -9036,3 +9039,23 @@ P9 汇总后再按证据和影响面排修复轮次。可复现的错误与明�
 - 本地使用独立临时档。12 种受控居民场景、6 种模拟通信场景、检查点、生命周期、决策授权、自主单日与预算、3 项日志用例及 Java 连接策略通过。JRE 缺少 `--release 8` 支持，改用 Java 8 源和目标级别验证。回环测试按仓库脚本隔离环境后通过。双端源码已和推送内容逐文件核对。
 - **最终 CI。** [主 App 系统 #961](https://github.com/catkiss62/ai-companion-build/actions/runs/53173539226) 成功，Flutter 全量选取 774 个文件，Android 86 个 JUnit 类均有发布选择器，独立原生报告核实 ValleyDecisionPolicyTest 的 7 项通过。范围检查 #2447 跳过构建。文档 #725 通过。[山谷 #41](https://github.com/catkiss62/little-whale-valley/actions/runs/53173391263) 的类型检查、存档与会话回归、Android 提供器与连接策略、Chromium 手机布局通过，跳过打包及模拟器。
 - **待验证。** 未打包，完整 Android 服务编译、正式签名跨进程通信及 HyperOS 真机待双包。用临时档分别切桌面、另一应用、主聊天及锁屏，补测系统重建页面仍在核对时又切走、关闭通知、真正掉线、旧包互配、撤权和换档。交叉核对真实费用与存盘。已进入未确认保护的旧任务不自动放行。R29.9.12 再做手动暂停和核对恢复入口，R29.9.13 再做旁观、不接管及后台规则。
+
+## R29.9.12 手动暂停与异常恢复
+
+2027-01-02 · [开工登记](https://github.com/catkiss62/ai-companion-build/commit/bd976cb2d52d6c035df3a370a7826d15b14856a1)。按[本轮方案](../LLM_VALLEY_PLAN.md#r29912-手动暂停与异常恢复)实施。保留原游戏存档结构、授权边界、夜间休眠、自主日额度与第一通道主控。普通聊天无新增调用。
+
+### 处理结果
+
+- 原来点继续可能先收到已运行的响应，随后才因旧的未确认记录停表。现在明确区分收尾、暂停、重连、读档、保存失败和待核对。已有保护可直接从「核对」进入当前居民设置，查看费用与进度后确认，保留队列和授权，解除后仍暂停。换档、旧凭据、重复点击及取消不能误解除。通知栏只接收固定状态分类。
+- 手动暂停等待当前步骤完成，普通决策和社交回合都不再开启下一轮，未回复聊天仍保留。保存成功才显示已保存。短暂心跳中断只在已提交的步骤之间换一次连接，核对原任务、会话、居民、存档版本和授权后才能继续。手动暂停、撤权、错档、超额、明确离线和结果未知不自动重发。
+- 主 App 回传明确未发与完整无效结果。先前可能已识图、已开始发送、超时、重复请求或旧端未给出证明时仍按未知处理。已返回、排队与实际结算分别记录。解除保护不能退款，也不能证明上游没有扣费。
+
+### 复查与验证
+
+- 初测两条旧断言失效。即时保存让重新载入时钟早于新预检就已超过旧比较值，现按新会话预检次数验证。旧保护现在直接拒绝「玩一天」，改核拒绝结果和零请求。仅停止主循环仍可能在已接收的交谈工具中再发一次镇民请求，补入暂停检查后验证为零。
+- 独立复查发现步骤异常残留内存标记、重连时继续误报成功、手动暂停遇明确失败会被当成超时。现保留磁盘保护、丢弃失效的内存状态，先读最后存档再核对，阻止返回标题或生命周期保存覆盖异常步骤。玩家暂停继续按玩家接管处理。复测步骤抛错、暂停与自动保存并发、写盘失败重试、重连中暂停和自主任务失败后再投递均通过。
+- 山谷 [dc703692](https://github.com/catkiss62/little-whale-valley/commit/dc703692e3dd4b13222d41bfc3cbd6184d02c666) 的 [#42](https://github.com/catkiss62/little-whale-valley/actions/runs/53189908893) 通过。追加测试复现同一游戏分钟内存档已被其他操作更新，暂停已拒绝覆盖，但自主结束流程又写一次。最终增加发布版本复核。手动暂停与断线两种情况下，新存档原始字节和版本均保持不变。第二次明确拒绝时，首次已排动作只结算一次。
+- [7ec07bba](https://github.com/catkiss62/little-whale-valley/commit/7ec07bba262fc1b0a447b1376f6f74d0e61bb160) 的 [#43](https://github.com/catkiss62/little-whale-valley/actions/runs/53190435147) 通过。独立复查再注入两种步骤异常。接管已发生时故障曾把存档从第 600 分钟错误推进到 602，已入队动作在后续结算抛错也曾覆盖最后的可靠队列。现在任何受控步骤失败都会要求读档，自主结束流程先检查步骤和保存失败，再核对版本。两个反例加入回归。
+- 最终本机 Node 24 在独立临时目录跑通 28 个受控居民场景、4 项普通与社交决策收尾、6 个桥接场景，以及自主单日、生命周期和检查点。联动界面、授权、存档、单日游玩与会话也通过。本地精简工作区初次缺少 `checks/fishing-link.mjs`，按原提交补齐后该组通过。使用模拟通信，未真实调用付费模型。
+- **最终 CI。** 主 App [a5783c1d](https://github.com/catkiss62/ai-companion-build/commit/a5783c1df71d723e2cad0a80e5ad0dfb396e4aaf) 的[系统 #962](https://github.com/catkiss62/ai-companion-build/actions/runs/53188561048) 通过，Dart 分析和完整 Flutter 选取 774 个文件通过，含居民决策和视觉费用回归。独立原生任务跳过，[范围 #2450](https://github.com/catkiss62/ai-companion-build/actions/runs/53188561047) 跳过 APK。山谷 [9feaa055](https://github.com/catkiss62/little-whale-valley/commit/9feaa055ee3c89c3b17727ac1d3daac594d943ec) 的 [#44](https://github.com/catkiss62/little-whale-valley/actions/runs/53191002608) 通过，含类型检查、存档与会话、费用限制、Android 提供器、连接策略与 Chromium 手机界面，跳过打包和模拟器。
+- **待真机。** 未打包、未改版本。旧 +638 与 +7 不含本轮改动。正式签名 Android 双端通信、覆盖升级、系统回收、后台服务与通知、真实账单仍待验证。R29.9.13 统一推进和旁观后再评估首批双包。按[验收入口](../maintenance/VERIFICATION.md#山谷联动验收)用临时档覆盖切桌面、其他应用、主聊天、息屏、返回、关闭通知和真离线。

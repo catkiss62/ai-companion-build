@@ -6,6 +6,13 @@
 
 先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。R29.9.6～.8 的识图、回放和配图已进入源码，专项入口见下文。
 
+**R29.9.12 暂停与恢复。** [行为边界与玩家操作](../LLM_VALLEY_PLAN.md#r29912-手动暂停与异常恢复)。
+
+- 主仓 `app/` 执行 `flutter test test/r2993_valley_decision_test.dart`。核对唯一请求在付费前中断、识图后中断、完整非法回复、超时、重复请求、撤权与迟到回复。旧端不提供结果分类时保留保护。
+- 山谷仓根目录执行 `node checks/controlled-resident.mjs`（含 `valley-pause.test.ts`）、`node checks/link-ui.mjs`、`node checks/lifecycle-android.mjs` 和 `bash checks/verify-session.sh`。按需单跑 `node checks/controlled-resident.mjs pause-rejected`，或把末项换成 `pause-save`、`pause-auto`、`pause-reconnect`、`reconnect`、`step-error`、`interrupted`、`crash`。用 `auto-stale` 和 `auto-stale-link` 验证同一游戏分钟内存档被其他操作更新后，手动暂停或掉线收尾都不能覆盖它。用 `reject-second` 确认第二次明确失败时保留首次已排动作。用 `handoff-error`、`queued-error` 检查接管时或动作结算时发生异常不会把未完成步骤写入存档。
+- 真机用临时档，在普通行走、等待回复和已排动作时分别手动暂停。核对收尾期间没有新决策、保存失败可重试、继续只执行一次。重复点、退出和切回后不得自行续玩。自主游玩中手动暂停并遇到失败回执也要留在手动控制状态。只在步骤间模拟短断，核对任务相同、连接变化、无额外日额度和付费重发。再验证明确离线、额度耗尽、撤权、换档均停。
+- 旧保护记录可从「核对」进入。验证取消、过期确认、连续点击、迟到回复都不误解除。有效确认后仍暂停，既有队列保留。对照两端匿名记录、实际进度和上游账单，检查通知栏不显示私密内容。自动化不能替代正式签名通信、系统杀进程及真实账单验证。
+
 **R29.9.11 决策连接。** 在主 App 的 `app/` 运行 `flutter test test/r2993_valley_decision_test.dart`。在 `app/android/` 运行 `./gradlew -p ../tools/voice_export_tests testDebugUnitTest --tests '*ValleyDecisionPolicyTest'`。系统检查提交带 `[verify only] [voice native]`，分别核对 Flutter 和独立原生测试。原生单测覆盖策略，完整服务和 Flutter 通信仍需在双端组合中验收。
 
 - 山谷执行 `bash checks/verify-session.sh` 与 `python3 checks/provider.py --host-only`。重点看 DecisionGateTest、controlled-resident、lifecycle-android、checkpoint 和 diagnostics。确认旧端 4 秒、新双端 9 秒、过期不可续活、迟到回传不采纳，已排动作只结算一次，首次停机原因不被保存和反复继续覆盖。

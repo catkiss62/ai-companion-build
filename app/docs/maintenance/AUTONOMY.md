@@ -2,6 +2,14 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.12 山谷暂停与恢复
+
+[操作和边界](../LLM_VALLEY_PLAN.md#r29912-手动暂停与异常恢复) · [验证入口](VERIFICATION.md#山谷联动验收)
+
+- 主 App 在 `valley_decision.dart` 补充失败回执。先拿唯一请求记录，潜在计费前才可证明未发。视觉请求也计入。完整无效结果和未确认结果分开，保留旧端兼容。不得凭断流、取消、重复请求、旧版错误码或只看到发送前检查推断无费用。
+- 山谷从 `web.ts` 的 `manualPause / advanceWorldStep / saveCheckpoint` 进入 `valley-decisions.ts`。暂停只管当前推进。先完成当前步骤，普通和社交回合均停在下一次调用前，保存后交还用户。自主任务回复失败时也保留手动暂停，不能变成超时自动续跑。只在活动步骤之间对短暂心跳中断尝试一次同任务预检。自主任务结束会在桥接关闭后再次检查本任务最后一次发布的存档版本，不能按同名存档或同一分钟直接覆盖。
+- 查 `valley_decision` 的 `pause / reconnect / accepted / queued / settled / save / guard`。入队不能用作真实经历。结果未知继续沿用设备本机保护。仅本机打开当前绑定存档并核对后可确认这一笔，确认不会直接续跑。通知栏只收固定状态，不含凭据和回复内容。
+
 ## R29.9.11 山谷决策连接
 
 先看[连接规则](../LLM_VALLEY_PLAN.md#r29911-决策连接与诊断)及[双端验收](VERIFICATION.md#山谷联动验收)。主 App 的 `ValleyDecisionChannel` 只公布可用端点，`ValleyDecisionService` 按对象身份固定执行方，`ValleyDecisionPolicy` 控制选择、心跳时限及诊断字段。后台已就绪时，切回主页面不应触发取消。相同角色的新引擎也不能接管旧请求。山谷侧依次看 `DecisionLink.java`、`valley-decisions.ts` 和 `web.ts`。
