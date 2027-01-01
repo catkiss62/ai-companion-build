@@ -97,7 +97,8 @@ void main() {
     await d.bind();
     await tap(tester, '确认允许配图');
     expect(sharing.checks, 0);
-    expect(find.text(const FishingFailure('changed').message), findsOneWidget);
+    expect(sharing.granted, isFalse);
+    expect(find.text('授权、居民或保存点已变更，请重新核对。'), findsOneWidget);
     await tap(tester, '允许主动配图');
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
