@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:ai_companion_localfirst/core/database/app_database.dart';
 import 'package:ai_companion_localfirst/core/desire/game_share_pace.dart';
+import 'package:ai_companion_localfirst/core/memory/valley_memory_origin.dart';
 import 'package:ai_companion_localfirst/core/models/chat_message.dart';
 import 'package:ai_companion_localfirst/core/storage/message_attachment_storage.dart';
 import 'package:ai_companion_localfirst/core/storage/pending_media_owner.dart';
@@ -123,6 +124,24 @@ void main() {
     d.override['digest'] = 'f'*64;
     expect(await shares.current(again),isFalse);
     expect(await shares.stageDelivery(again),isFalse);
+  });
+
+  test('R29.9.8 only the narrated encounter supplies memory evidence for an image',() async {
+    await grant();
+    d.device.row = {...d.device.row, 'seq':2,'at':1810,'eventSavedAt':d.now};
+    final offer = await next();
+    expect(offer.cast,isNotNull);
+    final id = offer.messageId;
+    expect(await shares.nominate(offer,yes),isTrue);
+    expect(await shares.preparePicture(offer,yes),isTrue);
+    expect(offer.messageId,id);
+    expect(offer.narratedCast,isNull);
+    expect(offer.narratedFacts.single,contains('黑曜海龙'));
+    expect(offer.prompt,isNot(contains('鲫鱼')));
+    const text = '远处有条黑曜海龙！现实里还在下雨。';
+    final facts = ValleyMemoryOrigin.factClauses(text,offer.narratedFacts);
+    expect(ValleyMemoryOrigin.factDetail('远处有条黑曜海龙',facts),isTrue);
+    expect(ValleyMemoryOrigin.factDetail('现实里还在下雨',facts),isFalse);
   });
 
   test('R29.9.8 user interruption or transport failure is not a refusal',() async {

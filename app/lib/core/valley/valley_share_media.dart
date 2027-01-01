@@ -27,7 +27,7 @@ class ValleyShareMedia {
         pendingOwner:owner);
     final attachment = saved.copyWith(
       visionStatus:MessageAttachment.visionCompletedStatus,
-      visionSummary:picture.evidence,
+      visionSummary:'拉拉米山谷游戏回放重绘，${offer.narratedFacts.single}',
       visionModel:'valley_replay',
       visionUpdatedAt:DateTime.now(),
     );

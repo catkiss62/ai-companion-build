@@ -2626,7 +2626,7 @@ ${startsFreshTopic ? '本类型属于新话题通道：ANSWERED CHAT HISTORY 已
       candidate.content,
       currentUserText: userPerspectiveContext,
     );
-    final savedValleyCatch = valley?.cast?.caught == true ? valley?.cast?.species : null;
+    final savedValleyCatch = valley?.narratedCast?.caught == true ? valley?.narratedCast?.species : null;
     var operationGuard = OperationalClaimGroundingGuard.evaluate(
       // Visible inner thought is deliberation, not an outward report. Guard
       // only the proactive message that will be delivered to the user.
@@ -2978,9 +2978,9 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
       emotionSource: companionEmotion.source,
       worldBookContextJson: valley == null ? promptBuild.worldBookContext.encode()
           : promptBuild.worldBookContext.encode(
-              verifiedValleyCast: valley.cast != null,
-              verifiedClause: ValleyMemoryOrigin.answerClause(visibleText, valley.cast?.species ?? ''),
-              verifiedFacts: ValleyMemoryOrigin.factClauses(visibleText, valley.details),
+              verifiedValleyCast: valley.narratedCast != null,
+              verifiedClause: ValleyMemoryOrigin.answerClause(visibleText, valley.narratedCast?.species ?? ''),
+              verifiedFacts: ValleyMemoryOrigin.factClauses(visibleText, valley.narratedFacts),
             ),
       formContextJson: promptBuild.formContext.encode(),
     );

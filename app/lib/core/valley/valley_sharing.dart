@@ -62,7 +62,17 @@ class ValleyShareOffer {
   final FishingSnapshot? cast;
   final List<String> details;
 
-  // Save revision, real clock and permission nonce are intentionally absent.
+  // Ground and index only what this writer received. Never give a picture
+  // of a mine the catch or harvest from a different event in the same batch.
+  FishingSnapshot? get narratedCast => _replay?.selected == null ? cast : null;
+  List<String> get narratedFacts {
+    final replay = _replay;
+    if (replay == null) return details;
+    final selected = replay.selected;
+    return selected == null ? [...details, ...replay.labels] : [selected.labelWithPlace];
+  }
+
+  // Reuse one identifier for the offered batch across frames and retries.
   String get messageId => 'valley-share:' + _digest([
     _save.fishing.identity, cast?.eventKey, [...details]..sort(),
     if (_replay != null) _replay.key,
