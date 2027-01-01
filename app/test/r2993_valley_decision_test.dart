@@ -378,6 +378,7 @@ void main() {
       await allow();
       await check();
       final id = uuid();
+      final receipts = <bool>[];
       answer = () async {
         if (reason == 'consent') { await grant.disable(); await allow(); }
         if (reason == 'brain') {
@@ -385,7 +386,9 @@ void main() {
         }
         if (reason == 'persona') await db.setSetting('personality_base_key', 'gentle');
         if (reason == 'offline') connected = false;
-        if (reason == 'cancel') service.cancel(id);
+        if (reason == 'cancel') {
+          receipts.addAll([service.cancel(uuid()), service.cancel(id), service.cancel(id)]);
+        }
         if (reason == 'revision') console.d.row = {...original, 'revision': uuid()};
         return _response(name: reason == 'tool' ? 'chat_send' : 'go');
       };
@@ -394,7 +397,10 @@ void main() {
       expect(reply.containsKey('toolCalls'), isFalse);
       expect(posts, hasLength(1));
       expect(stages, isNot(contains((id, 'return_ready'))));
-      if (reason == 'cancel') expect(stages, contains((id, 'dart_cancel')));
+      if (reason == 'cancel') {
+        expect(receipts, [false, true, false]);
+        expect(service.cancel(id), isFalse);
+      }
       if (reason == 'tool') expect(stages, contains((id, 'bad_response')));
     });
   }

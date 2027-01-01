@@ -227,8 +227,19 @@ class ValleyDecisionService : Service() {
         val r = request ?: return
         request = null
         trace(p, "cancel", cause, r)
-        runCatching { p.endpoint.channel.invokeMethod("cancel", r.id) }
-            .onFailure { trace(p, "cancel", "cancel_delivery_failed", r) }
+        // Invalidate first. The normal stage channel must reject any further
+        // events for this request, so take the receipt on this call only.
+        runCatching {
+            p.endpoint.channel.invokeMethod("cancel", r.id, object : MethodChannel.Result {
+                override fun success(result: Any?) {
+                    trace(p, "cancel_receipt", ValleyDecisionPolicy.cancelReceipt(result), r)
+                }
+                override fun error(code: String, message: String?, details: Any?) = notImplemented()
+                override fun notImplemented() {
+                    trace(p, "cancel_receipt", "cancel_delivery_failed", r)
+                }
+            })
+        }.onFailure { trace(p, "cancel_receipt", "cancel_delivery_failed", r) }
     }
 
     private fun disconnect(cause: String) {

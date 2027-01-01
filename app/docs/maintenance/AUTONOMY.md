@@ -6,6 +6,8 @@
 
 先看[连接规则](../LLM_VALLEY_PLAN.md#r29911-决策连接与诊断)及[双端验收](VERIFICATION.md#山谷联动验收)。主 App 的 `ValleyDecisionChannel` 只公布可用端点，`ValleyDecisionService` 按对象身份固定执行方，`ValleyDecisionPolicy` 控制选择、心跳时限及诊断字段。后台已就绪时，切回主页面不应触发取消。相同角色的新引擎也不能接管旧请求。山谷侧依次看 `DecisionLink.java`、`valley-decisions.ts` 和 `web.ts`。
 
+主 App 的 `cancel` 是发出取消，`cancel_receipt / dart_cancel` 仅确认 Dart 已取消本地请求，不推断上游扣费。
+
 主 App 的 `send_ready` 只表示最后一次发送前检查通过，流结束和回传也不能证明游戏采纳、结算或存档。查 `valley_decision` 的 `epochFp / taskFp / requestFp` 及剩余时限，两端以原标识的 UTF-8 SHA-256 前 12 位十六进制对齐。诊断缺失不影响授权、扣费保护或执行。不得复用诊断标识做授权或重试。
 
 ## R29.9.10 结算时效

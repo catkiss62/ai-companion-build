@@ -58,7 +58,8 @@ void main() {
       'ValleyDecisionPolicy.acceptsPulse(p.pulse, stamp, now, p.leaseMs)',
       'if (what == READY) p.pulse else SystemClock.elapsedRealtime()',
       'request !== r', 'peer !== p', 'p.seen.add(id)', 'linkToDeath',
-      'invokeMethod("cancel"', 'SystemClock.elapsedRealtime() < r.deadline',
+      'invokeMethod("cancel", r.id, object : MethodChannel.Result',
+      'ValleyDecisionPolicy.cancelReceipt(result)', 'SystemClock.elapsedRealtime() < r.deadline',
       'invokeMethod("decide"', 'payload.size !in 1..MAX_REQUEST',
       'memory.setProtect(OsConstants.PROT_READ)',
     ]) {

@@ -97,7 +97,7 @@ class ValleyDecision {
     _channel.setMethodCallHandler((call) async {
       final input = call.arguments;
       if (call.method == 'decide' && input is String) return host.decide(input);
-      if (call.method == 'cancel' && input is String) host.cancel(input);
+      if (call.method == 'cancel' && input is String) return host.cancel(input);
       return null;
     });
     try {
@@ -107,11 +107,11 @@ class ValleyDecision {
     }
   }
 
-  void cancel(String id) {
+  bool cancel(String id) {
     final token = _active[id]?.cancel;
-    if (token == null || token.isCancelled) return;
-    _note(id, 'dart_cancel');
+    if (token == null || token.isCancelled) return false;
     token.cancel();
+    return true;
   }
 
   Future<String> decide(String raw) async {

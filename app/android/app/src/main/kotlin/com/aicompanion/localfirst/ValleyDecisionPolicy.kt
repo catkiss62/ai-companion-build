@@ -22,9 +22,17 @@ internal object ValleyDecisionPolicy {
     fun acceptsPulse(previous: Long, stamp: Long, now: Long, lease: Long): Boolean =
         live(previous, now, lease) && stamp >= previous && stamp <= now
 
+    // Acknowledgement is scoped to the closed call's callback. No claim
+    // about remote billing or whether the upstream accepted the request.
+    fun cancelReceipt(value: Any?): String = when (value) {
+        true -> "dart_cancel"
+        false -> "no_active_request"
+        else -> "cancel_unconfirmed"
+    }
+
     private val stages = setOf(
         "send_ready", "stream_end", "return_ready", "denied", "bad_response",
-        "source_changed", "dart_deadline", "call_failed", "dart_cancel",
+        "source_changed", "dart_deadline", "call_failed",
     )
 
     fun stage(endpoint: Any, source: Any, request: String, args: Any?): String? {

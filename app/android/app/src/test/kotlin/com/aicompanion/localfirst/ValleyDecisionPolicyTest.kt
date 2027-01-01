@@ -66,8 +66,13 @@ class ValleyDecisionPolicyTest {
             policy.stage(brain, source, "id", mapOf("id" to id, "stage" to code))
         for (code in listOf(
             "send_ready", "stream_end", "return_ready", "denied", "bad_response",
-            "source_changed", "dart_deadline", "call_failed", "dart_cancel",
+            "source_changed", "dart_deadline", "call_failed",
         )) assertEquals(code, record(brain, code))
+        assertEquals("dart_cancel", policy.cancelReceipt(true))
+        assertEquals("no_active_request", policy.cancelReceipt(false))
+        assertEquals("cancel_unconfirmed", policy.cancelReceipt(null))
+        assertEquals("cancel_unconfirmed", policy.cancelReceipt("untrusted"))
+        assertNull(record(brain, "dart_cancel"))
         assertNull(record(ui, "send_ready"))
         assertNull(record(Endpoint("background"), "send_ready"))
         assertNull(record(brain, "send_ready", "old"))
