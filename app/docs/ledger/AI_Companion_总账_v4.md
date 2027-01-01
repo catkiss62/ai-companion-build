@@ -4,6 +4,8 @@
 
 ## 当前接班快照
 
+- 2027-01-01 · **R29.9.10 双端测试包构建中。** 主 App `agent/v042107-review-recovery` 源码 0.42.394+638 / schema 67，山谷 main 目标 0.2.0-r29.9.10 +7。同步版本自查、构建版本断言和旧版校验清单，保持原业务逻辑与历史版本。待核实构建、原生回归、交付签名和升级。不要安装未签名中间产物。
+
 - 2027-01-01 · **R29.9.10 双端测试包开始准备，已获构建确认。** 基线为主 App `agent/v042107-review-recovery` fb15c728（系统 #954，774 个 Flutter 文件，文档 #716）及山谷 main 8de9228f（检查 #38）。目标主 App 0.42.394+638 / schema 67 与山谷 0.2.0-r29.9.10 +7。核对两端签名、原生单测、模拟器、包内引擎及交付产物。当前已交付仍为主 App +637 与山谷 +6。暂不启动后续功能。
 
 - 2027-01-01 · **R29.9.10 山谷双端修正已实现，两端检查通过，未构建 APK。** 主 App `agent/v042107-review-recovery` [7f739f5e](https://github.com/catkiss62/ai-companion-build/commit/7f739f5e285d34b0c54087ccb35ac716eb2af876) 通过[系统 #954](https://github.com/catkiss62/ai-companion-build/actions/runs/53140842888)（774 个 Flutter 测试文件），山谷 main [8de9228f](https://github.com/catkiss62/little-whale-valley/commit/8de9228fc5b5f847923ac79cd592ee65533fd57c) 通过[山谷 #38](https://github.com/catkiss62/little-whale-valley/actions/runs/53140626980)。同档正常保存可接续，日常分享逐条查时效，回看原话标注游戏来源。补了隔离探针编译和用量统计，减少清单重复读取。见[修正和验证](#r29910-山谷双端修正)、[混装限制](../LLM_VALLEY_PLAN.md#r29910-同档保存与分享依据)和[验收入口](../maintenance/VERIFICATION.md#山谷联动验收)。
@@ -1337,7 +1339,7 @@
 
 <!-- CURRENT_SOURCE_IDENTITY -->
 ```json
-{"app_version": "0.42.393+637", "schema": 67}
+{"app_version": "0.42.394+638", "schema": 67}
 ```
 <!-- END_CURRENT_SOURCE_IDENTITY -->
 
