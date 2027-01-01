@@ -4,6 +4,8 @@
 
 ## 当前接班快照
 
+- 2027-01-02 · **R29.9.13 旁观、接管和后台续玩已复查，双端测试包进入构建。** 主 App `3c17729a`（[系统 #963](https://github.com/catkiss62/ai-companion-build/actions/runs/53193127762)）与山谷 `93571a20`（[回归 #46](https://github.com/catkiss62/little-whale-valley/actions/runs/53194554805)）验证通过。主 App 0.42.395+639 / schema 67，山谷 0.2.0-r29.9.13 +8。覆盖安装、正式签名联动与 HyperOS 切后台待验收。构建结果及下载以完成记录为准。
+
 - 2027-01-02 · **R29.9.13 统一手动与自主推进、允许旁观开工。** 已核主 App `0136a331`（系统 #962、文档 #728、范围 #2451 通过）和山谷 `9feaa055`（#44 通过）。按[本轮排期](#山谷后台运行与-ai-伴侣专用化)统一推进归属、记住明确的后台选择，区分观看、接管和手动暂停，核对保存点与续玩计量。用户已授权本轮复查通过后构建双端测试包，山谷通过 GitHub 交付。未开始 R29.9.14。下方为历史快照。
 
 - 2027-01-02 · **R29.9.12 手动暂停与异常恢复已推送，双端自动化回归通过，未构建 APK。** 主 App `agent/v042107-review-recovery` [a5783c1d](https://github.com/catkiss62/ai-companion-build/commit/a5783c1df71d723e2cad0a80e5ad0dfb396e4aaf)（[系统 #962](https://github.com/catkiss62/ai-companion-build/actions/runs/53188561048)，范围 #2450 跳过构建），山谷 `main` [9feaa055](https://github.com/catkiss62/little-whale-valley/commit/9feaa055ee3c89c3b17727ac1d3daac594d943ec)（[验证 #44](https://github.com/catkiss62/little-whale-valley/actions/runs/53191002608)）。手动暂停等待收尾保存，短断只核对原任务，已发未确认不自动重发，核对后仍由用户继续。异常步骤和错档保护见[本轮记录](#r29912-手动暂停与异常恢复)。现有测试包仍为主 App 0.42.394+638 / schema 67、山谷 0.2.0-r29.9.10 +7，未含 R29.9.11～12，真机待验。
@@ -1360,7 +1362,7 @@
 
 <!-- CURRENT_SOURCE_IDENTITY -->
 ```json
-{"app_version": "0.42.394+638", "schema": 67}
+{"app_version": "0.42.395+639", "schema": 67}
 ```
 <!-- END_CURRENT_SOURCE_IDENTITY -->
 
