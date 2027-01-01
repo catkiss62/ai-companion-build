@@ -152,7 +152,7 @@ extension _SharingPictures on ValleySharing {
     final replay = offer._replay;
     if (replay == null) return true;
     Future<bool> valid() async => await allowed() && await current(offer) && await allowed();
-    if (!await valid()) return false;
+    if (!await allowed() || !await localCurrent(offer)) return false;
     final menu = replay.menu(DateTime.now());
     final key = _digest([offer.messageId, replay.raw, replay.book.stamp, menu]);
     final cache = _choiceFile(offer._grant);
@@ -176,12 +176,12 @@ extension _SharingPictures on ValleySharing {
       final retry = DateTime.now().add(const Duration(minutes:5)).millisecondsSinceEpoch;
       await ValleySharing._write(cache, jsonEncode([key, retry]));
       choice = await plan(offer._basePrompt, menu, valid);
-      if (!await valid()) return false;
       // A transport or format error cannot consume the batch as a refusal.
-      if (choice == null) return false;
+      if (choice == null || !await valid()) return false;
       await ValleySharing._write(cache, jsonEncode([key, choice.toJson()]));
+    } else if (!await valid()) {
+      return false;
     }
-    if (!await valid()) return false;
     if (choice.wait) {
       await consume(offer);
       return false;

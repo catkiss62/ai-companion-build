@@ -1,7 +1,9 @@
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:sqflite/sqflite.dart';
 
+import '../desire/daily_wake_store.dart';
 import '../models/message_attachment.dart';
 import '../storage/message_attachment_storage.dart';
 import '../storage/pending_media_owner.dart';
@@ -31,6 +33,20 @@ class ValleyShareMedia {
     );
     return ValleyShareMedia._(attachment,
         await storage.fileFor(attachment.originalPath),picture.digest);
+  }
+
+  /// Last check in the same SQL transaction as the message. Verification of
+  /// the game and the actual file can cross midnight after budget selection.
+  static Future<bool> stage(DatabaseExecutor txn, ValleySharing sharing,
+      ValleyShareOffer offer, ValleyShareMedia? media, DateTime started,
+      {DateTime Function()? clock}) async {
+    if ((offer.picture != null) != (media != null)) return false;
+    if (!await sharing.stageDelivery(offer)) return false;
+    if (media != null && !await media.matches(offer)) return false;
+    final now = clock?.call() ?? DateTime.now();
+    if (DailyWakeStore.keyFor(now) != DailyWakeStore.keyFor(started)) return false;
+    return !(await DailyWakeStore.read(txn,now)).beforeWake(now) &&
+        await sharing.localCurrent(offer);
   }
 
   // Only file reads inside the message transaction. Never ask the main

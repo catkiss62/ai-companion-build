@@ -106,7 +106,11 @@ void main() {
     shares = service();
     final again = await next();
     expect(offer.messageId,again.messageId);
+    final checks = d.view.events.length;
     expect(await shares.nominate(again,yes),isTrue);
+    // The reused choice must only validate the frozen book, never start
+    // another session or re-open every event in the catalogue.
+    expect(d.view.events.length - checks,lessThanOrEqualTo(1));
     expect(plans,1);
     expect(await shares.preparePicture(again,yes),isTrue);
     expect(d.view.requests,1);
@@ -201,14 +205,24 @@ void main() {
     final storage = MessageAttachmentStorage(db:db);
     final media = await ValleyShareMedia.attach(storage,offer,owner);
     expect(await media.matches(offer),isTrue);
-    final now = DateTime.now();
+    final now = DateTime(2027,1,1,15);
+    final sql = await db.database;
+    Future<bool> stage(DateTime time,{bool omit=false}) => sql.transaction((txn) =>
+        ValleyShareMedia.stage(txn,shares,offer,omit ? null : media,time,clock:()=>time));
+    expect(await stage(DateTime(2027,1,1,4)),isFalse);
+    expect(await stage(now,omit:true),isFalse);
+    expect(await sql.transaction((txn) => ValleyShareMedia.stage(txn,shares,offer,media,now,
+        clock:()=>DateTime(2027,1,2,0,1))),isFalse);
+    expect(await service().offer(DateTime.now()),isNotNull);
     final message = ChatMessage(id:offer.messageId,role:'assistant',content:'山谷里远远看见它了！',
         isProactive:true,createdAt:now,attachments:[media.attachment]);
     Future<String?> commit() => db.commitProactiveMessageIfCurrent(
         evaluationStartedAt:now,deliveryAt:now,message:message,workFence:fence,
         unsolicitedGameShare:true,pendingMediaOwner:owner,
-        valleyShareGuard:(_) async => await shares.stageDelivery(offer) && await media.matches(offer));
+        valleyShareGuard:(txn) => ValleyShareMedia.stage(txn,shares,offer,media,now,clock:()=>now));
     expect(await commit(),isNull);
+    await offer.noteDelivered();
+    expect(await d.vision.lastStage(), '对话已提交');
     final read = (await db.messageById(message.id))!;
     expect(read.attachments.single.blobId,media.attachment.blobId);
     expect(read.attachments.single.visionCompleted,isTrue);

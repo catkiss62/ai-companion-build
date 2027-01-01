@@ -3038,15 +3038,8 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
     if (changedGame) return cancelDelivery('game_source_changed');
     final commitBlock = await db.commitProactiveMessageIfCurrent(
       unsolicitedGameShare: unsolicitedGame,
-      valleyShareGuard: valley == null ? null : (sql) async {
-        if (!await valleySharing.stageDelivery(valley)) return false;
-        final media = valleyMedia;
-        if (valley.picture != null && (media == null || !await media.matches(valley))) return false;
-        final now = DateTime.now();
-        if (DailyWakeStore.keyFor(now) != DailyWakeStore.keyFor(evaluationStartedAt)) return false;
-        return !(await DailyWakeStore.read(sql,now)).beforeWake(now) &&
-            await valleySharing.localCurrent(valley);
-      },
+      valleyShareGuard: valley == null ? null : (sql) => ValleyShareMedia.stage(
+          sql, valleySharing, valley, valleyMedia, evaluationStartedAt),
       autonomousBehaviorEventId: autonomousBehaviorEventId,
       submittedRecall: candidate.submittedRecall,
       memoryThoughtGuard: memoryProof?.matches,
@@ -3095,6 +3088,7 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
     );
     if (commitBlock != null) return cancelDelivery(commitBlock);
     if (valley != null) {
+      await valley.noteDelivered();
       try { await valleySharing.consume(valley); }
       catch (_) { /* The stable chat ID also proves delivery after a restart. */ }
     }

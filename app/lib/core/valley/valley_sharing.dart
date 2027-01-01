@@ -41,6 +41,13 @@ class ValleyShareOffer {
   final _ReplayOffer? _replay;
   ValleyShareFrame? get picture => _replay?.picture;
   bool get hasReplay => _replay != null;
+
+  Future<void> noteDelivered() async {
+    if (picture == null) return;
+    try { await _replay!.session.adopted('chat'); }
+    catch (_) { /* Diagnostic failure cannot revoke a committed delivery. */ }
+  }
+
   String get _basePrompt {
     final fish = cast;
     return jsonEncode([
@@ -297,13 +304,26 @@ class ValleySharing {
 
   Future<bool> current(ValleyShareOffer candidate, {DateTime? now}) async {
     if (!await localCurrent(candidate)) return false;
+    final replay = candidate._replay;
+    if (replay != null) {
+      // Reuse the frozen catalogue. Reconstructing another offer would open
+      // a second session and check a second book on every model/route guard.
+      final at = now ?? DateTime.now();
+      final save = candidate._save;
+      final castAt = candidate.cast?.eventSavedAt;
+      if (!replay.fresh(at) || at.millisecondsSinceEpoch < save.fishing.savedAt ||
+          castAt != null && at.millisecondsSinceEpoch - castAt >=
+              const Duration(hours:24).inMilliseconds) return false;
+      return await _link.matchesRead(epoch:candidate._grant.token.split('.').last,
+          inTransaction:false, fishing:save.fishing, facts:[save.results!]) &&
+          await replay.check() && await localCurrent(candidate);
+    }
     final fresh = await offer(now ?? DateTime.now());
     return fresh != null && fresh._grant.raw == candidate._grant.raw &&
         fresh._before == candidate._before &&
         fresh._save.fishing.revision == candidate._save.fishing.revision &&
         fresh._save.fishing.savedAt == candidate._save.fishing.savedAt &&
         fresh.messageId == candidate.messageId && fresh._basePrompt == candidate._basePrompt &&
-        (candidate._replay == null || await candidate._replay!.check()) &&
         await localCurrent(candidate);
   }
 
