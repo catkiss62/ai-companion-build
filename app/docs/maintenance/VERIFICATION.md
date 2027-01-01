@@ -6,7 +6,7 @@
 
 先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。R29.9.6～.8 的识图、回放和配图已进入源码，专项入口见下文。
 
-**R29.9.10 双端修正。** 主 App 在 app 目录运行以下测试。山谷在仓库根目录运行 `bash checks/verify-session.sh`，并使用带 Android SDK 35 的检查流程独立编译探针。正式打包时另核对 `ValleyFishingChannelTest` 和 Android 15 模拟器。仅主机编译不能代替真实跨进程读取。
+**R29.9.10 双端修正。** 主 App 在 app 目录运行以下测试。山谷在仓库根目录运行 `bash checks/verify-session.sh`，并使用带 Android SDK 35 的检查流程独立编译探针。打包时另核对 `ValleyFishingChannelTest` 和 Android 15 模拟器。见[双端测试包记录](../ledger/AI_Companion_总账_v4.md#r29910-双端测试包)。模拟器通过后，仍须用正式签名在手机上验证两端互调。
 
 ```sh
 flutter test test/r29910_valley_*_test.dart test/r2982_valley_sharing_test.dart test/r2993_valley_decision_test.dart test/r2998_valley_sharing_test.dart

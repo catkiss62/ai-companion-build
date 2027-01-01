@@ -4,6 +4,9 @@
 
 ## 当前接班快照
 
+- 2027-01-01 · **R29.9.10 双端测试包已构建并验签，待真机。** 主 App `agent/v042107-review-recovery` [9ae6dea3](https://github.com/catkiss62/ai-companion-build/commit/9ae6dea34921891397ba3844e5f5fcb4c71cc3ba) 0.42.394+638 / schema 67，[构建 #2439](https://github.com/catkiss62/ai-companion-build/actions/runs/53150913809) · [安装包压缩档](https://github.com/catkiss62/ai-companion-build/actions/runs/53150913809/artifacts/18406864695) · [系统 #956](https://github.com/catkiss62/ai-companion-build/actions/runs/53150913905) 均已核对。山谷 main [c370195b](https://github.com/catkiss62/little-whale-valley/commit/c370195ba1dced26b91968ba153cc21c98203bce) 0.2.0-r29.9.10 +7，[构建 #39](https://github.com/catkiss62/little-whale-valley/actions/runs/53148805770) 通过，ARM64 原证书签名包已另行交付。两端均保留原包名和签名，建议覆盖升级。山谷私库的 unsigned 产物不能直接安装。
+- 先查[双端交付记录](#r29910-双端测试包)、[山谷方案](../LLM_VALLEY_PLAN.md#r29910-同档保存与分享依据)与[验证导航](../maintenance/VERIFICATION.md#山谷联动验收)。Android 15 临时签名模拟器与包内引擎的模拟档往返已通过，正式双包在 HyperOS 的主控、回看、分享、后台和费用尚待实测。未自动启用长期自主游玩。后续仍为 [R29.10 鱼缸岛查询](#r2910-鱼缸岛查询与经历连续性)、[R29.11 模型对谈](#r2911-模型对谈自然正文与历史窗口)，两项未开工。以下保留历史快照。
+
 - 2027-01-01 · **R29.9.10 主包重跑，版本仍为 0.42.394+638。** [首次构建 #2438](https://github.com/catkiss62/ai-companion-build/actions/runs/53148799650) 在源码检查第 128/168 项停止。旧脚本要求草稿隐藏条件从规划判断开始，漏掉现有山谷读取保护。保留运行逻辑，校验同时检查山谷读取、规划、岛内正文及推理可见性。旧脚本本地复现，第 77 行断言失败。修订后整项通过，删除保护的 5 个反例均被拒绝。山谷 [#39](https://github.com/catkiss62/little-whale-valley/actions/runs/53148805770) 已完成，+7 正式签名和 +6 模拟档往返通过。主包和正式同机联动尚未验收。
 
 - 2027-01-01 · **R29.9.10 双端测试包构建中。** 主 App `agent/v042107-review-recovery` 源码 0.42.394+638 / schema 67，山谷 main 目标 0.2.0-r29.9.10 +7。同步版本自查、构建版本断言和旧版校验清单，保持原业务逻辑与历史版本。待核实构建、原生回归、交付签名和升级。不要安装未签名中间产物。
@@ -8952,3 +8955,19 @@ P9 汇总后再按证据和影响面排修复轮次。可复现的错误与明�
 **验证。** [山谷 #38](https://github.com/catkiss62/little-whale-valley/actions/runs/53140626980) 通过存档、控制器、Android 提供方和独立探针编译、Chromium 控件检查。另用临时投影核对过 50 小时后移出五行又重新出现的账目，时间未刷新。最初隔离控制器脚本的变量初始化顺序有误，修正脚本后重跑。主 App [系统 #954](https://github.com/catkiss62/ai-companion-build/actions/runs/53140842888) 全量通过，覆盖 774 个 Flutter 测试文件，含新增的 `r29910_valley_*_test.dart` 四个文件。清单齐全、单次决策、未取图的模拟路径下，手动和自主分别计得 15 与 19 次内容读取，自主另查 4 次服务状态。复查时静态推算旧路径分别为 27、43 和 16 次。上述次数不代表真实耗时或模型调用数。 [主 App 流程 #2435](https://github.com/catkiss62/ai-companion-build/actions/runs/53140842993) 跳过 APK 构建，山谷流程跳过 APK 和设备安装。
 
 **交付边界。** 本轮未出新包。下一次明确安排双包时递增两端版本，保留原签名，先核对主 App Kotlin 及 Android 15 探针安装与读写边界。Redmi K80 Ultra 上分开验混装、同时升级、旧档、撤权、掉线恢复、单日与多日、实际画面和分享、计费和通知。见[山谷方案](../LLM_VALLEY_PLAN.md#r29910-同档保存与分享依据)与[验证清单](../maintenance/VERIFICATION.md#山谷联动验收)。
+
+## R29.9.10 双端测试包
+
+2027-01-01 · 已确认本次构建。主 App 从 0.42.393+637 升到 0.42.394+638，schema 67。山谷从 0.2.0-r29.8.1 +6 升到 0.2.0-r29.9.10 +7。没有把后续鱼缸岛和模型对谈任务带进本批。
+
+**主 App。** [版本提交](https://github.com/catkiss62/ai-companion-build/commit/65868aeb9861cc2166db791d3583dffab10a4d2b) 统一 pubspec、自查、构建检查与总账源码身份。16 个旧版检查脚本的 18 处版本白名单追加本版。第一次 [#2438](https://github.com/catkiss62/ai-companion-build/actions/runs/53148799650) 停在第 128 项，V04241 断言还要求旧的草稿条件。新代码已把山谷读取保护放在规划、岛内文字保护之前。旧断言在本地同一源码复现。[仅修校验及记录](https://github.com/catkiss62/ai-companion-build/commit/9ae6dea34921891397ba3844e5f5fcb4c71cc3ba)，同时核对隐私读取、禁止提前流出、推理和草稿条件，原运行逻辑不变。完整单项通过，5 次分别移除保护的反例都被拒绝。#955 已被新流程取代。
+
+- [构建 #2439](https://github.com/catkiss62/ai-companion-build/actions/runs/53150913809)、[系统 #956](https://github.com/catkiss62/ai-companion-build/actions/runs/53150913905) 和[文档 #719](https://github.com/catkiss62/ai-companion-build/actions/runs/53150913851) 均通过。168 项源码检查，打包和独立系统回归各覆盖 774 个 Flutter 文件。语音原生、菜菜原生、Kotlin 测试组（含 ValleyFishingChannelTest）、Android 恢复与隐私、归档恢复、资源和包名版本检查通过。CI 已校验主 App 原签名，与山谷对端证书要求一致。
+- [下载压缩档](https://github.com/catkiss62/ai-companion-build/actions/runs/53150913809/artifacts/18406864695)，848405832 字节，CI 标注保留 14 天，另已上传草稿备份。解压后安装 `app-release.apk`，CI 报 866.1 MB，APK SHA-256 `5423b837bdfc3a74fadb19799a2d433572567010990d7d6994b761bdc71f4d36`。压缩档与 APK 的校验值不同。
+
+**山谷。** [c370195b](https://github.com/catkiss62/little-whale-valley/commit/c370195ba1dced26b91968ba153cc21c98203bce) 将构建及包检查版本同步为 +7，包内来源核对增加结算时间、同机桥、画面、回放和主控文件。[#39](https://github.com/catkiss62/little-whale-valley/actions/runs/53148805770) 的存档、真实引擎、独立探针、浏览器布局、Android 15 同机读取、错误身份拒读、撤权、安装和升级续玩全部通过。模拟器为 x86_64 临时签名，读写使用模拟资料。
+
+- ARM64 未签名产物 18405339004 与 CI 摘要一致。复用原长期证书在本地签发，固定指纹与 +6、主 App 预期均匹配。隔离环境首次未设 UTF-8 导致路径读取失败，补充 UTF-8 后可以正常使用原证书。签名工具输出 V3.0 Signer，按仓库 release 检查核对唯一签名者。签名会新增三项 META-INF 签名文件，和 +6 一致。原有所有文件逐字节不变。
+- 包名、版本、ARM64、16 KiB 对齐、原生库和包内 6466 项引擎文件已核对。未签名与签名后的 +7 均通过 +6 真实包内引擎生成模拟档、+7 导入并重启、+6 回读。检查居民、农场、物品、设置和槽位保护。交付 `Little-Whale-Valley-0.2.0-r29.9.10-arm64.apk` 共 70063053 字节，SHA-256 `4bbd044d91300113d26de88c6b970c87f9d690699347f409523daa0ccb9ac293`，备用 ZIP 解压后完全相同。
+
+**待真机。** 保留原安装及存档，两端均更新后，先用测试档短测手动推进、普通保存、主控断联、单日晨停、两端授权、回看和图文分享，再核实自主开局、接管、通知、实际识图和费用。模拟器装的是临时测试包，尚未在 Redmi K80 Ultra 上证明两款正式签名包能完成整个流程。未自动扩大授权或接续下一轮任务。
