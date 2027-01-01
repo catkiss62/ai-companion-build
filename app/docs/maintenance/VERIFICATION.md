@@ -4,7 +4,19 @@
 
 ## 山谷联动验收
 
-先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。R29.9.6 起的场景待实现。
+先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。R29.9.6～.8 的识图、回放和配图已进入源码，专项入口见下文。
+
+**R29.9.10 双端修正。** 主 App 在 app 目录运行以下测试。山谷在仓库根目录运行 `bash checks/verify-session.sh`，并使用带 Android SDK 35 的检查流程独立编译探针。正式打包时另核对 `ValleyFishingChannelTest` 和 Android 15 模拟器。仅主机编译不能代替真实跨进程读取。
+
+```sh
+flutter test test/r29910_valley_*_test.dart test/r2982_valley_sharing_test.dart test/r2993_valley_decision_test.dart test/r2998_valley_sharing_test.dart
+```
+
+- `freshness` 核对 49 小时后重存、新旧混合、隔夜、24 小时边界、同版本时间变动和旧端。旧事仍可查。山谷侧看 `checks/saved-facts.mjs`、`fishing-link.mjs` 和 `FishingProbe.java`。
+- `memory` 对照单独回看、只翻清单、识图失败、图文分享、现实句与其他游戏。核实原话来源、记忆整理入口和分句范围。
+- `checks` 在清单齐全且未取图的一次决策中分别统计内容读取和服务状态查询。另测接管、撤权、订阅转官方和真正取图。山谷端 `checks/controlled-resident.mjs` 对照同档快速保存、外部换版、首个清晨后剩两天和未写出的超大请求。
+- `cost` 对照旧账、重复用量、订阅额度转官方、识图与提名的分类。用真实账单核对扣费，不能拿游戏预留数或内容查询次数代替。
+- 发版后按旧主 App 加新山谷、新主 App 加旧山谷、两端都升级的顺序，在 Android 15 真机检查授权和旧档。分别试手动与自主、接管和杀后台、单日晨停与跨日、图文实际送达。记录冷启动与热读耗时、超时、实际请求和费用。
 
 ```sh
 flutter test test/r2994_valley_origin_test.dart test/r2993_valley_decision_test.dart test/r2993_valley_native_test.dart test/r2992_valley_decision_test.dart test/r2981_autonomous_play_test.dart test/r2991_*_test.dart test/r2982_cedar_feedback_test.dart test/r2982_valley_sharing_test.dart test/r298_valley_facts_test.dart test/valley_fishing_test.dart test/r297_valley_memory_test.dart test/r297_valley_dream_test.dart test/game_record_query_test.dart test/r2972_game_route_test.dart
