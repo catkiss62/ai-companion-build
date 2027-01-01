@@ -160,13 +160,15 @@ class FishingSnapshot extends _SavedRecord {
 
 /// A short-lived view. Neither the row nor its text is stored as a binding.
 class ValleyFactsSnapshot extends _SavedRecord {
-  const ValleyFactsSnapshot._(_SaveStamp stamp, this.topic, this.facts) : super(stamp);
+  const ValleyFactsSnapshot._(_SaveStamp stamp, this.topic, this.facts, this.resultTimes) : super(stamp);
   static const labels = <String, String>{
     'schedule':'日程', 'commitments':'约定', 'chat':'聊天', 'diary':'日记', 'results':'日常结果',
   };
   static const topics = <String>{'schedule', 'commitments', 'chat', 'diary', 'results'};
   final String topic;
   final List<String> facts;
+  // Absent on older providers. Zero means unknown or not a personal result.
+  final List<int>? resultTimes;
   String get gameTime => '第$day天 ' + _two(_stamp.time ~/ 60 % 24) + ':' + _two(_stamp.time % 60);
 
   static ValleyFactsSnapshot parse(FishingRow row, String topic) {
@@ -190,7 +192,14 @@ class ValleyFactsSnapshot extends _SavedRecord {
           line.runes.any((c) => c >= 0xd800 && c <= 0xdfff)) reader.bad();
       facts.add(line);
     }
-    return ValleyFactsSnapshot._(stamp, topic, List.unmodifiable(facts));
+    List<int>? times;
+    if (row.containsKey('resultTimes')) {
+      final values = row['resultTimes'];
+      if (topic != 'results' || values is! List || values.length != facts.length ||
+          values.any((at) => at is! int || at < 0 || at > stamp.savedAt)) reader.bad();
+      times = List<int>.unmodifiable(values);
+    }
+    return ValleyFactsSnapshot._(stamp, topic, List.unmodifiable(facts), times);
   }
 }
 
@@ -335,7 +344,8 @@ class ValleyFishingLink {
         if (fetch == null || await readToken() != token) return false;
         final after = await verify(() => fetch(before.topic),
             (row) => ValleyFactsSnapshot.parse(row, before.topic));
-        if (!same(before, after) || jsonEncode(before.facts) != jsonEncode(after.facts)) {
+        if (!same(before, after) || jsonEncode(before.facts) != jsonEncode(after.facts) ||
+            jsonEncode(before.resultTimes) != jsonEncode(after.resultTimes)) {
           return false;
         }
       }

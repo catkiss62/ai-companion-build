@@ -76,8 +76,10 @@ class ModelUsageTelemetry {
     final input = count('prompt_tokens', 'input_tokens');
     final output = count('completion_tokens', 'output_tokens');
     final measured = input != null && output != null;
+    final valleyUse = DailySpend.valleyUse(attempt['lane']);
     final row = jsonEncode({
       'category': DailySpend.category(attempt['lane']),
+      if (valleyUse != null) 'valleyUse': valleyUse,
       if (measured) 'input': input,
       if (measured) 'output': output,
     });
@@ -100,17 +102,24 @@ class ModelUsageTelemetry {
     final rows = await (await db.database).query('settings', columns: ['value'],
         where: 'key GLOB ?', whereArgs: ['$planPrefix$day:*']);
     final byCategory = <String, Map<String, int>>{};
-    final total = <String, int>{'attempts':0, 'reported':0, 'inputTokens':0, 'outputTokens':0};
+    final byValleyUse = <String, Map<String, int>>{};
+    Map<String, int> empty() => {'attempts':0, 'reported':0, 'inputTokens':0, 'outputTokens':0};
+    final total = empty();
     for (final row in rows) {
       try {
         final item = jsonDecode(row['value'] as String) as Map;
         final category = item['category'];
-        if (category is! String || !const {'qq','fishbowl','cedar','creative','memory',
+        if (category is! String || !const {'qq','fishbowl','cedar','valley','creative','memory',
             'images','planning','chat','other','maintenance'}.contains(category)) continue;
-        final bucket = byCategory.putIfAbsent(category, () =>
-            {'attempts':0, 'reported':0, 'inputTokens':0, 'outputTokens':0});
+        // Legacy rows only identify the category. Count them fully without
+        // guessing whether a valley request chose a move or a share.
+        final use = DailySpend.valleyUse(item['valleyUse']);
         final input = item['input'], output = item['output'];
-        for (final group in [bucket, total]) {
+        for (final group in [
+          total, byCategory.putIfAbsent(category, empty),
+          if (use != null && DailySpend.category(use) == category)
+            byValleyUse.putIfAbsent(use, empty),
+        ]) {
           group['attempts'] = group['attempts']! + 1;
           if (input is! int || output is! int || input < 0 || output < 0) continue;
           group['reported'] = group['reported']! + 1;
@@ -119,7 +128,8 @@ class ModelUsageTelemetry {
         }
       } catch (_) { /* Ignore a corrupt local sample. */ }
     }
-    return {'localDay':day, 'total':total, 'byCategory':byCategory};
+    return {'localDay':day, 'total':total, 'byCategory':byCategory,
+      if (byValleyUse.isNotEmpty) 'byValleyUse':byValleyUse};
   }
 
   /// Gateway-specific visible-output and reasoning counts are disjoint.

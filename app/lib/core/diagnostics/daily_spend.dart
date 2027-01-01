@@ -89,6 +89,7 @@ class DailySpend {
     );
     final total = _SpendTotals();
     final groups = <String, _SpendTotals>{};
+    final valley = <String, _SpendTotals>{};
     var invalidRows = 0;
     for (final row in rows) {
       final value = row['value'];
@@ -105,14 +106,24 @@ class DailySpend {
       total.add(item);
       final category = DailySpend.category(item['lane']);
       groups.putIfAbsent(category, _SpendTotals.new).add(item);
+      final use = valleyUse(item['lane']);
+      if (use != null) valley.putIfAbsent(use, _SpendTotals.new).add(item);
     }
     return {
       'localDay': localDay,
       'total': total.summary(),
       'byCategory': groups.map((key, value) => MapEntry(key, value.summary())),
+      if (valley.isNotEmpty)
+        'byValleyUse': valley.map((key, value) => MapEntry(key, value.summary())),
       'invalidRows': invalidRows,
     };
   }
+
+  // A second view of the same calls. Screenshots remain in images, and the
+  // share nomination is separate from the eventual proactive chat reply.
+  static String? valleyUse(Object? lane) =>
+      lane is String && const {'valley_decision', 'valley_share', 'vision_valley'}.contains(lane)
+          ? lane : null;
 
   // Never export an arbitrary lane, attempt ID, endpoint or stored payload.
   // Each attempt belongs to one feature, e.g. QQ history extraction is QQ.
@@ -121,7 +132,7 @@ class DailySpend {
     if (lane.startsWith('qq_')) return 'qq';
     if (lane.startsWith('fishbowl_')) return 'fishbowl';
     if (lane.startsWith('cedar_')) return 'cedar';
-    if (lane == 'valley_decision') return 'valley';
+    if (lane == 'valley_decision' || lane == 'valley_share') return 'valley';
     if (lane.startsWith('creative_')) return 'creative';
     if (lane.startsWith('memory_') ||
         lane == 'explicit_memory_query_expansion' ||

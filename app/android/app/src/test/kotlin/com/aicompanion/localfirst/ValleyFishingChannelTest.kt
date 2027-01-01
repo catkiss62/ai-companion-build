@@ -21,6 +21,21 @@ class ValleyFishingChannelTest {
         assertEquals(code, failure.code)
     }
 
+    @Test fun resultTimesAreOptionalBoundedAndScopedToPersonalResults() {
+        val row = mapOf("topic" to "results", "status" to "ok", "savedAt" to 100L)
+        fun attach(times: LongArray?) = ValleyFishingContract.withResultTimes(row, times)
+        assertEquals(listOf(0L, 99L, 100L), attach(longArrayOf(0, 99, 100))["resultTimes"])
+        assertNull(row["resultTimes"])
+        denied("unsupported_version") { attach(null) }
+        denied("unsupported_version") { attach(longArrayOf(-1)) }
+        denied("unsupported_version") { attach(longArrayOf(101)) }
+        denied("unsupported_version") { attach(LongArray(6)) }
+        denied("unsupported_version") { attach(LongArray(0)) }
+        denied("unsupported_version") {
+            ValleyFishingContract.withResultTimes(row + ("topic" to "chat"), longArrayOf(1))
+        }
+    }
+
     @Test fun onlyCurrentSignerAndExpectedReadOnlyOwnerQualify() {
         checkPeer()
         denied("untrusted_provider") { checkPeer(digest = signer.reversedArray()) }

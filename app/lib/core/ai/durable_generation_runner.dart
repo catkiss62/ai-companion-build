@@ -2143,6 +2143,7 @@ $finalGenerationReminder
       // Keep the existing owner-only island session isolated. In a comparison
       // the only island capability is its fixed, no-argument record read.
       String? gameAnswer;
+      ValleyVisionSession? viewsForWriter;
       if (gameQuery != null && !promptBuild.worldBookContext.hasRoleplay) {
         Future<bool> currentRead() async {
           if (effectiveCancellation.isCancelled ||
@@ -2248,6 +2249,7 @@ $finalGenerationReminder
             if (session.accessed) {
               visualRead = session;
               await session.adopted('used');
+              if (session.seen && observations.isNotEmpty) viewsForWriter = session;
             }
           } catch (error) {
             observations..clear()..add(valleyVisionFailure(error));
@@ -3046,7 +3048,10 @@ $finalGenerationReminder
       if (turnBook != null && !expressingIsland) {
         generationWorldBook = turnBook.stamp(generationWorldBook, user, job.assistantMessageId, finalContent);
       }
-      final viewSession = visualRead;
+      // A planner can read a catalogue before the actual look fails. Keep
+      // that session guarded, but mark only observations sent to this writer.
+      final viewSession = gameAnswer != null && submittedMessages.any((m) =>
+          m['role'] == 'system' && m['content'] == gameAnswer) ? viewsForWriter : null;
       if (viewSession != null) {
         generationWorldBook = ValleyViewQuery.attach(generationWorldBook, viewSession, user,
             job.assistantMessageId, finalContent);

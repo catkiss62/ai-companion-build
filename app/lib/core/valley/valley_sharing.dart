@@ -36,7 +36,15 @@ String _position(_Save save) => jsonEncode([
 
 class ValleyShareOffer {
   ValleyShareOffer._(this._grant, this._before, this._save,
-      this.cast, this.details, this._replay);
+      this.cast, this.details, this._replay, this._oldestResult);
+
+  final int? _oldestResult;
+  bool _freshResults(DateTime now) {
+    final oldest = _oldestResult;
+    if (oldest == null) return true;
+    final age = now.millisecondsSinceEpoch - oldest;
+    return age >= 0 && age < const Duration(hours:24).inMilliseconds;
+  }
 
   final _ReplayOffer? _replay;
   ValleyShareFrame? get picture => _replay?.picture;
@@ -241,7 +249,7 @@ class ValleySharing {
   // row proves success, even if the next save contains additional events.
   // The transaction calls this before INSERT. No nested database access.
   Future<bool> stageDelivery(ValleyShareOffer offer) async {
-    if (!await localCurrent(offer)) return false;
+    if (!offer._freshResults(DateTime.now()) || !await localCurrent(offer)) return false;
     try {
       final save = offer._save;
       if (!await _link.matchesRead(
@@ -252,7 +260,7 @@ class ValleySharing {
       if (replay != null && (!replay.prepared || !await replay.check(inTransaction:true))) return false;
       final record = [_digest(offer._before), offer.messageId, _position(offer._save)];
       await _write(_pending(offer._grant.cursor), jsonEncode(record));
-      return await localCurrent(offer) &&
+      return await localCurrent(offer) && offer._freshResults(DateTime.now()) &&
           (replay == null || replay.fresh(DateTime.now()));
     } catch (_) { return false; }
   }
@@ -297,23 +305,31 @@ class ValleySharing {
           recent(fish.eventSavedAt!) && fish.eventKey != position[1] ? fish : null;
       final latest = save.results;
       final details = <String>{};
+      int? oldest;
       if (latest != null && minute != null) {
         final clock = _clock(latest.gameTime)!;
         if (clock < minute) return null;
-        for (final line in latest.facts) {
+        for (final (index, line) in latest.facts.indexed) {
           final at = _clock(line, personal:true);
-          if (at != null && at > minute && at <= clock) details.add(line);
+          if (at == null || at <= minute || at > clock) continue;
+          // A new save cannot renew an old action. For legacy providers
+          // only the previous observed save bounds the age of a later turn.
+          final instant = latest.resultTimes?[index];
+          if (instant == 0 || !recent(instant ?? saved)) continue;
+          details.add(line);
+          if (instant != null && (oldest == null || instant < oldest)) oldest = instant;
         }
       }
       final replay = latest == null || minute == null ? null :
           await _episodes(grant, save, saved, valid, now);
       if ((cast == null && details.isEmpty && replay == null) || !await valid()) return null;
-      return ValleyShareOffer._(grant, before, save, cast, List.unmodifiable(details), replay);
+      return ValleyShareOffer._(grant, before, save, cast, List.unmodifiable(details), replay, oldest);
     } catch (_) { return null; }
   }
 
   Future<bool> current(ValleyShareOffer candidate, {DateTime? now}) async {
-    if (!await localCurrent(candidate)) return false;
+    if (!await localCurrent(candidate) ||
+        !candidate._freshResults(now ?? DateTime.now())) return false;
     final replay = candidate._replay;
     if (replay != null) {
       // Reuse the frozen catalogue. Reconstructing another offer would open
@@ -333,6 +349,7 @@ class ValleySharing {
         fresh._before == candidate._before &&
         fresh._save.fishing.revision == candidate._save.fishing.revision &&
         fresh._save.fishing.savedAt == candidate._save.fishing.savedAt &&
+        jsonEncode(fresh._save.results?.resultTimes) == jsonEncode(candidate._save.results?.resultTimes) &&
         fresh.messageId == candidate.messageId && fresh._basePrompt == candidate._basePrompt &&
         await localCurrent(candidate);
   }

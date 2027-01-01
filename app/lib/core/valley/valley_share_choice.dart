@@ -118,7 +118,7 @@ Future<ValleyShareChoice?> chooseValleyShare(
         apiKey: profile.apiKey, endpoint: profile.endpoint,
         requestProvider: ChatApiProvider.deepSeek, model: model,
         firstChannelSession: session,
-        usageLane: 'valley_decision', usageExecutionId: 'valley-share:${const Uuid().v4()}',
+        usageLane: 'valley_share', usageExecutionId: 'valley-share:${const Uuid().v4()}',
         requestTimeout: const Duration(seconds: 30), thinking:false, maxTokens: 128,
         messages: [
           {'role': 'system', 'content': _instruction},

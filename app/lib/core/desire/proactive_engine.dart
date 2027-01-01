@@ -2980,7 +2980,10 @@ ${PromptBuilder.visibleChineseGenerationReminder(proactive: true, ordinaryAction
           : promptBuild.worldBookContext.encode(
               verifiedValleyCast: valley.narratedCast != null,
               verifiedClause: ValleyMemoryOrigin.answerClause(visibleText, valley.narratedCast?.species ?? ''),
-              verifiedFacts: ValleyMemoryOrigin.factClauses(visibleText, valley.narratedFacts),
+              verifiedFacts: ValleyMemoryOrigin.factClauses(
+                visibleText, valley.narratedFacts,
+                pictureDescription: valleyMedia == null ? null : valley.picture?.description,
+              ),
             ),
       formContextJson: promptBuild.formContext.encode(),
     );

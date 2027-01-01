@@ -193,6 +193,20 @@ class ValleyDecision {
           await grant.admit(token, session, source, check: opening) &&
           await db.brainWorkFenceCurrent(fence) && await connected();
     }
+
+    // A catalogue read already checks the game's signed view stamp, binding
+    // and replay grant. Keep this nested guard local to the live decision
+    // instead of opening another fishing read and play service at each end.
+    // Never use this guard for a look. The enclosing decision still performs
+    // full checks on entry, after setup, at every send and before returning.
+    Future<bool> catalogueActive() async {
+      final source = owner;
+      return source != null && await connected() &&
+          await db.brainWorkFenceCurrent(fence) && await grant.token() == token &&
+          (!automatic || await play.enabled()) &&
+          await grant.admit(token, session, source, check: false) && live();
+    }
+
     if (!await authorized(opening: check)) return denied();
     if (check) return _status(id, 'ok');
     notes = await notebook.forDecision(identity, messages.reversed
@@ -207,9 +221,11 @@ class ValleyDecision {
       onUsage: (event) => ModelUsageTelemetry.record(db, event));
     try {
       if (data['savedViews'] == true && (names.contains('see') || names.contains('wardrobe'))) {
+        final looks = data['looks'];
+        final observing = seq > 1 && looks is List && looks.isNotEmpty;
         try {
           final session = await (vision ?? ValleyVision(db,link:grant.link)).session(
-              () => authorized(recheckView:false));
+              observing ? () => authorized(recheckView:false) : catalogueActive);
           if (session.scope.identity == identity && session.scope.revision == key['revision']) {
             visual = ValleyGameViews(session,wake,seq);
           }
@@ -217,7 +233,7 @@ class ValleyDecision {
           // Text-only play remains available when the user has not allowed images.
         }
         if (data['savedReplays']==true && names.contains('see')) await visual?.offerReplay();
-        await visual?.observe(data['looks'],messages,request);
+        if (observing) await visual?.observe(looks,messages,request);
         if (visual != null && !await authorized()) return denied();
         await visual?.session.adopted('used');
       }

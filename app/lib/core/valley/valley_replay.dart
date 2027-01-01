@@ -247,7 +247,8 @@ class ValleyReplayBook {
   Future<String> look(ValleyEpisode episode, int number, {required String requestId, required String focus}) async {
     final selected = await _load(episode, number);
     return _session._describeFrame(selected.frame, selected.png, requestId, focus,
-        selected.evidence, replay:reference(episode));
+        selected.evidence, replay:reference(episode),
+        episodeLabel:_kinds[episode.kind]!.split('，').first);
   }
 
   Future<ValleyShareFrame> shareFrame(ValleyEpisode episode, int number,

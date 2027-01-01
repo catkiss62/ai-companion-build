@@ -168,7 +168,16 @@ internal class ValleyFishingChannel(private val app: Context, messenger: BinaryM
                     else -> throw ValleyReadFailure("unsupported_version")
                 }
             if (view != null) ValleyViewContract.row(view, cursor.count, cursor.columnNames, ::field)
-            else ValleyFishingContract.row(cursor.count, cursor.columnNames, topic, withOrigin, ::field)
+            else {
+                val data = ValleyFishingContract.row(cursor.count, cursor.columnNames, topic, withOrigin, ::field)
+                // Older peers keep the same v2 columns and omit these extras.
+                if (data["topic"] == "results") {
+                    val extras = cursor.extras
+                    if (extras.containsKey("resultTimes")) ValleyFishingContract.withResultTimes(
+                        data, extras.getLongArray("resultTimes")
+                    ) else data
+                } else data
+            }
         } ?: throw ValleyReadFailure("unavailable")
         signal.throwIfCanceled()
         // Never use an answer across a package update or a change of authority owner.
@@ -253,6 +262,15 @@ internal object ValleyFishingContract {
         if (!trustedSigner(digest) || owner != PACKAGE || providerUid != uid ||
             authority != AUTHORITY || permission != PERMISSION || !exported || grants
         ) throw ValleyReadFailure("untrusted_provider")
+    }
+
+    fun withResultTimes(data: Map<String, Any?>, times: LongArray?): Map<String, Any?> {
+        val savedAt = data["savedAt"] as? Long ?: throw ValleyReadFailure("unsupported_version")
+        if (data["topic"] != "results" || times == null || times.size > 5 ||
+            times.any { it < 0L || it > savedAt } || (data["status"] == "empty") != times.isEmpty()
+        ) throw ValleyReadFailure("unsupported_version")
+        // Dart verifies the array length against decoded facts before use.
+        return data + ("resultTimes" to times.toList())
     }
 
     fun row(

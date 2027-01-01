@@ -3,7 +3,9 @@ import 'dart:convert';
 import '../agent/game_record_query.dart';
 import '../agent/read_instruction.dart';
 import '../database/qq_context_evidence.dart';
+import '../memory/valley_memory_origin.dart';
 import '../models/chat_message.dart';
+import '../models/world_book_turn_context.dart';
 import 'valley_decision_grant.dart' show decisionHash;
 import 'valley_fishing.dart' show FishingFailure;
 import 'valley_vision.dart';
@@ -108,7 +110,15 @@ class ValleyViewQuery {
   static String attach(String context, ValleyVisionSession session, ChatMessage user,
       String aid, String answer) {
     if (!session.seen) return context;
+    final prior = WorldBookTurnContext.decode(context);
+    if (prior.hasRoleplay) return context;
     final map = context.isEmpty ? <String,dynamic>{} : jsonDecode(context) as Map<String,dynamic>;
+    final clauses = ValleyMemoryOrigin.visualClauses(answer,session.viewDetails);
+    if (clauses.isNotEmpty) {
+      // Merge into the existing per-clause provenance, preserving the fish,
+      // notebook ticket and any independently verified life records.
+      map['valley_facts_v1'] = {...prior.valleyFacts,...clauses}.take(16).toList();
+    }
     map[_key] = {'view':session.lastSeenView,'binding':session.marker,
       if (session.lastSeenView=='replay') 'episode':session.lastReplay,
       'pair':decisionHash([user.id,user.content,aid,answer])};

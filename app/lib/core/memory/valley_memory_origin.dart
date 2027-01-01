@@ -43,7 +43,7 @@ class ValleyMemoryOrigin {
 
   // Mark only portions of a generated answer traceable to the verified
   // projection. A sibling sentence about real life stays independent.
-  static List<String> factClauses(String answer, List<String> details) {
+  static List<String> factClauses(String answer, List<String> details, {String? pictureDescription}) {
     if (details.isEmpty) return const [];
     final result = <String>{};
     for (final part in answer.split(_answerParts)) {
@@ -51,11 +51,50 @@ class ValleyMemoryOrigin {
       if (details.any((line) => _same(part, line))) result.add(_digest(part));
       if (result.length == 16) break;
     }
-    return result.toList(growable:false);
+    // An attached picture supplies visual context only for its own narrated
+    // episode. Keep the original facts first and store no recognition text.
+    if (pictureDescription != null && result.length < 16) {
+      result.addAll(visualClauses(answer, [pictureDescription]));
+    }
+    return result.take(16).toList(growable:false);
   }
 
   static bool factDetail(String text, List<String> facts) => facts.isNotEmpty &&
       text.split(_answerParts).any((part) => part.trim().isNotEmpty && facts.contains(_digest(part)));
+
+  // Visual descriptions are fallible. Scope the reply to its game source,
+  // without treating the whole message (or the observer's prose) as a fact.
+  // A shared short word alone is too weak to claim an unrelated long clause.
+  static List<String> visualClauses(String answer, Iterable<String> observations) {
+    if (observations.isEmpty) return const [];
+    String details(String s) => s.replaceAll(_event, ' ').replaceAll(_number, ' ')
+        .replaceAll(_remove, ' ').trim();
+    final sources = observations.map(details).where((s) => s.isNotEmpty).toList();
+    if (sources.isEmpty) return const [];
+    final words = RegExp(r'\p{L}+', unicode:true);
+    bool matches(String part) {
+      final text = details(part);
+      if (text.runes.length == 2 && words.firstMatch(text)?[0] == text) {
+        return sources.any((s) => s.contains(text));
+      }
+      for (final word in words.allMatches(text)) {
+        final letters = word[0]!.runes.toList();
+        for (var i = 0; i + 3 <= letters.length; i++) {
+          final phrase = String.fromCharCodes(letters, i, i + 3);
+          if (sources.any((s) => s.contains(phrase))) return true;
+        }
+      }
+      return false;
+    }
+    final result = <String>{};
+    for (final part in answer.split(_answerParts)) {
+      if (_other.hasMatch(part) || _project.hasMatch(part) ||
+          _unconfirmed.hasMatch(part.trim()) || !matches(part)) continue;
+      result.add(_digest(part));
+      if (result.length == 16) break;
+    }
+    return result.toList(growable:false);
+  }
 
   static String answerClause(String answer, String species) {
     if (species.isEmpty) return '';
