@@ -1386,7 +1386,7 @@
 
 <!-- CURRENT_SOURCE_IDENTITY -->
 ```json
-{"app_version": "0.42.395+639", "schema": 67}
+{"app_version": "0.42.396+640", "schema": 67}
 ```
 <!-- END_CURRENT_SOURCE_IDENTITY -->
 
