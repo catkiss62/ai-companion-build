@@ -3769,13 +3769,18 @@ class _ToolActivityHistory extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    bool webFault(AgentToolOutcomeRecord item) => item.toolId.startsWith('public_web.') &&
+        (item.status == AgentToolStatus.failed || item.displayText.startsWith('联网异常 · '));
+    final hasWebFault = outcomes.any(webFault);
     final allSucceeded = outcomes.every(
       (item) => item.status == AgentToolStatus.succeeded,
     );
     final anyStopped = outcomes.any(
       (item) => item.status == AgentToolStatus.stopped,
     );
-    final summary = allSucceeded
+    final summary = hasWebFault
+        ? allSucceeded ? '联网出现异常，已取得可用资料' : '联网出现异常，展开查看详情'
+        : allSucceeded
         ? '全部成功'
         : anyStopped
             ? '包含已停止操作'
@@ -3795,13 +3800,14 @@ class _ToolActivityHistory extends StatelessWidget {
           visualDensity: VisualDensity.compact,
           leading: const Icon(Icons.build_circle_outlined, size: 18),
           title: Text('工具活动 · ${outcomes.length} 项'),
-          subtitle: Text(summary),
+          subtitle: Text(summary, style: hasWebFault ? TextStyle(color: colors.error) : null),
           children: [
             for (final outcome in outcomes)
               ListTile(
                 dense: true,
                 visualDensity: VisualDensity.compact,
-                leading: Icon(_statusIcon(outcome.status), size: 18),
+                leading: Icon(webFault(outcome) ? Icons.warning_amber_rounded : _statusIcon(outcome.status),
+                    color: webFault(outcome) ? colors.error : null, size: 18),
                 title: Text(
                   AgentToolRegistry.byId(outcome.toolId)?.title ?? '本地工具',
                 ),
@@ -3818,7 +3824,9 @@ class _ToolActivityHistory extends StatelessWidget {
                     if (outcome.displayText.isNotEmpty) ...[
                       const SizedBox(height: 4),
                       SelectableText(outcome.displayText,
-                          style: Theme.of(context).textTheme.bodySmall),
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: webFault(outcome) ? colors.error : null,
+                          )),
                     ],
                   ],
                 ),

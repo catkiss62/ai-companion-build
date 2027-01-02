@@ -148,6 +148,10 @@ jobs:
           python3 tools/run_flutter_group.py --timeout 120s
           test/r17_*_test.dart
           test/deep_web_v04268_test.dart
+          test/web_provider_recovery_r299131_test.dart
+          test/public_web_autonomous_recovery_r299131_test.dart
+          test/web_user_turn_r299131_test.dart
+          test/r299131_web_evidence_test.dart
           test/web_prompt_history_v042109_test.dart
           test/public_web_deepseek_appraiser_v04139_test.dart
           test/layered_public_web_provider_v0349_test.dart

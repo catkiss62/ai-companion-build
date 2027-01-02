@@ -23,7 +23,7 @@ class AgentToolRegistry {
   static const publicWebSearch = AgentToolDefinition(
     id: 'public_web.search',
     title: '搜索公开网页',
-    description: '搜索当前公开网页并返回有来源的标题、摘要与网址。',
+    description: '搜索公开网页，提供来源、读取范围及可引用的原文。只有线索时另行标明。',
     risk: AgentToolRisk.readOnly,
     executable: true,
     userTurnAvailable: true,

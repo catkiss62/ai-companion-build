@@ -7,10 +7,13 @@ import 'package:http/http.dart' as http;
 
 import '../ai/generation_cancellation.dart';
 import '../models/public_web_candidate.dart';
+import '../storage/secure_config.dart';
 import 'wikimedia_public_web_provider.dart';
 import 'web_page_evidence.dart';
 import 'public_web_source_policy.dart';
 import 'public_web_topic.dart';
+
+part 'deepseek_web_recovery.dart';
 
 /// Search discovers URLs, Tavily Extract reads their public bodies, and Agnes
 /// produces bounded summaries when requested. The ordinary App route also
@@ -21,9 +24,13 @@ class LayeredPublicWebProvider implements PublicWebProvider {
     this.agnesApiKey = '',
     this.agnesEndpoint =
         'https://apihub.agnes-ai.com/v1/chat/completions',
-    this.agnesModel = 'agnes-2.5-flash',
-    this.agnesEnabled = true,
-    this.pageReadingEnabled = true,
+    this.agnesModel = 'agnes-3.0-flash',
+    bool agnesEnabled = true,
+    bool originalOnly = false,
+    this.summaryOnly = false,
+    DeepSeekWebRecovery? recovery,
+    this.allowSearchRecovery = true,
+    bool pageReadingEnabled = true,
     this.extraSources = '',
     this.recentMode = false,
     this.topic,
@@ -31,7 +38,11 @@ class LayeredPublicWebProvider implements PublicWebProvider {
     this.sourcePolicy,
     http.Client? client,
     PublicWebProvider? fallback,
-  })  : _client = client ?? http.Client(),
+  })  : agnesEnabled = agnesEnabled && !originalOnly && !summaryOnly,
+        originalOnly = originalOnly || summaryOnly,
+        pageReadingEnabled = pageReadingEnabled && !summaryOnly,
+        recovery = summaryOnly ? null : recovery,
+        _client = client ?? http.Client(),
         _fallback = fallback ?? WikimediaPublicWebProvider();
 
   final String tavilyApiKey;
@@ -39,6 +50,11 @@ class LayeredPublicWebProvider implements PublicWebProvider {
   final String agnesEndpoint;
   final String agnesModel;
   final bool agnesEnabled;
+  final bool originalOnly, summaryOnly;
+  final DeepSeekWebRecovery? recovery;
+  final bool allowSearchRecovery;
+  final stages = <WebStage>[];
+  GenerationCancellationToken? _token;
   final bool pageReadingEnabled;
   final String extraSources;
   final bool recentMode;
@@ -59,7 +75,10 @@ class LayeredPublicWebProvider implements PublicWebProvider {
     required String interestKey,
     required DateTime now,
     GenerationCancellationToken? cancellationToken,
-  }) {
+  }) async {
+    cancellationToken?.throwIfCancelled();
+    _token = cancellationToken;
+    stages.clear();
     if (cancellationToken != null) {
       unawaited(cancellationToken.whenCancelled.then<void>((_) {
         // http.Client.close aborts Tavily search/extract and Agnes requests
@@ -78,6 +97,16 @@ class LayeredPublicWebProvider implements PublicWebProvider {
         ),
         cancellationToken,
       );
+  }
+
+  Future<_TavilyBatch> _recordSearch(String service, Future<_TavilyBatch> request) async {
+    final clock = Stopwatch()..start();
+    final batch = await request;
+    _token?.throwIfCancelled();
+    stages.add(WebStage(stage: 'search', service: service, input: 1,
+      output: batch.results.length, error: batch.failureReason,
+      elapsed: clock.elapsed, statusCode: WebStage._status(batch.failureReason)));
+    return batch;
   }
 
   Future<PublicWebProviderResult> _discoverUncancelled({
@@ -105,19 +134,35 @@ class LayeredPublicWebProvider implements PublicWebProvider {
     final batches = selected != null && (selected.baidu || selected.domains.isNotEmpty)
         ? [
             selected.baidu
-                ? await _searchBaidu(normalized, selected)
-                : await _search(normalized, includeDomains: selected.domains),
+                ? await _recordSearch('baidu_qianfan', _searchBaidu(normalized, selected))
+                : await _recordSearch('tavily', _search(normalized, includeDomains: selected.domains)),
             const _TavilyBatch(),
           ]
         : await Future.wait([
-            _search(normalized),
+            _recordSearch('tavily', _search(normalized)),
             domains.isEmpty
                 ? Future<_TavilyBatch>.value(const _TavilyBatch())
-                : _search(normalized, includeDomains: domains),
+                : _recordSearch('tavily', _search(normalized, includeDomains: domains)),
           ]);
-    final global = batches[0];
+    var global = batches[0];
     final supplemental = batches[1];
-    final searchProvider = selected?.baidu == true ? 'baidu_qianfan' : 'tavily';
+    final primary = selected?.baidu == true ? 'baidu_qianfan' : 'tavily';
+    final failure = global.failureReason.isNotEmpty
+        ? global.failureReason : supplemental.failureReason;
+    final rescue = recovery;
+    _TavilyBatch? recovered;
+    if (rescue != null && !_requiresImageCandidates(intentAction)) {
+      final needsSearch = rescue._needsSearch(normalized, failure,
+          global.results.isNotEmpty || supplemental.results.isNotEmpty);
+      // A successful empty search alone is not a technical failure. If a
+      // preceding route already located URLs, only missing bodies need help.
+      if (allowSearchRecovery && needsSearch) {
+        recovered = await rescue._search(this, normalized, now);
+        _token?.throwIfCancelled();
+        if (recovered != null) global = recovered;
+      }
+    }
+    final searchProvider = recovered == null ? primary : 'deepseek';
     var drafts = _merge(
       global.results,
       supplemental.results,
@@ -156,7 +201,9 @@ class LayeredPublicWebProvider implements PublicWebProvider {
         intentAction: intentAction,
         interestKey: interestKey,
         now: now,
+        cancellationToken: _token,
       );
+      _token?.throwIfCancelled();
       final seen = drafts.map((item) => item.fingerprint).toSet();
       final supplementalImages = fallback.candidates
           .where((item) => item.imageUrl.trim().isNotEmpty)
@@ -168,134 +215,58 @@ class LayeredPublicWebProvider implements PublicWebProvider {
         ...supplementalImages,
       ];
     }
-    if (drafts.isEmpty && (recentMode || topic?.fresh == true)) {
+    if (drafts.isEmpty && (recentMode || topic?.fresh == true ||
+        topic?.domains.isNotEmpty == true || originalOnly || recovered != null)) {
       return PublicWebProviderResult(candidates: const [], provider: providerKey,
-        primaryProvider: searchProvider, primaryFailureReason: global.failureReason,
-        failureReason: global.failureReason); // A successful empty search is no-result, not a provider failure.
+        primaryProvider: primary, primaryFailureReason: failure.isEmpty ? 'empty_result' : failure,
+        fallbackProvider: recovered == null ? '' : 'deepseek',
+        fallbackEligible: recovered != null, fallbackAttempted: recovered != null,
+        fallbackFailureReason: recovered == null ? '' :
+            recovered.failureReason.isEmpty ? 'empty_result' : recovered.failureReason,
+        failureReason: recovered?.failureReason ?? failure);
     }
+    var resultProvider = searchProvider == 'tavily' ? providerKey : searchProvider;
+    if (imageFallbackSucceeded) resultProvider += '+wikimedia';
+    var primaryFailure = failure;
+    var attempted = imageFallbackAttempted || recovered != null;
+    var succeeded = imageFallbackSucceeded || recovered != null;
     if (drafts.isEmpty) {
+      final clock = Stopwatch()..start();
       final fallback = await _fallback.discover(
-        query: normalized,
-        driveKey: driveKey,
-        intentAction: intentAction,
-        interestKey: interestKey,
-        now: now,
+        query: normalized, driveKey: driveKey, intentAction: intentAction,
+        interestKey: interestKey, now: now, cancellationToken: _token,
       );
-      if (fallback.candidates.isNotEmpty) {
-        if (!pageReadingEnabled) {
-          return PublicWebProviderResult(
-            candidates: fallback.candidates,
-            provider: fallback.provider,
-            primaryProvider: searchProvider,
-            primaryFailureReason: global.failureReason.isNotEmpty
-                ? global.failureReason
-                : 'empty_result',
-            fallbackProvider: 'wikimedia',
-            fallbackEligible: true,
-            fallbackAttempted: true,
-            fallbackSucceeded: true,
-            compactionEnabled: false,
-          );
-        }
-        final extraction = await _extract(
-          fallback.candidates.map((item) => item.url).toList(growable: false),
-        );
-        var fallbackDrafts = fallback.candidates.map((draft) {
-          final body = extraction.contents[draft.url];
-          return body == null || body.trim().isEmpty
-              ? draft.copyWith(
-                  readState: 'unreadable',
-                  searchQuery: normalized,
-                )
-              : draft.copyWith(
-                  readState: 'extracted',
-                  pageBody: body,
-                  contentSha256: sha256.convert(utf8.encode(body)).toString(),
-                  readAt: now,
-                  searchQuery: normalized,
-                );
-        }).toList(growable: false);
-        var compactionAttempted = false;
-        var compactionSucceeded = false;
-        var compactionFailureReason = '';
-        if (agnesEnabled && agnesApiKey.trim().isNotEmpty) {
-          final compactor = AgnesWebCompactor(
-            apiKey: agnesApiKey,
-            endpoint: agnesEndpoint,
-            model: agnesModel,
-            client: _client,
-          );
-          fallbackDrafts = await compactor.summarizeExtracted(
-            query: normalized,
-            candidates: fallbackDrafts,
-            extractedContents: extraction.contents,
-          );
-          compactionAttempted = compactor.lastAttempted;
-          compactionSucceeded = compactor.lastSucceeded;
-          compactionFailureReason = compactor.lastFailureReason;
-        }
+      _token?.throwIfCancelled();
+      stages.add(WebStage(stage: 'search', service: 'wikimedia', recovery: true,
+        input: 1, output: fallback.candidates.length, elapsed: clock.elapsed,
+        error: fallback.failureReason, statusCode: WebStage._status(fallback.failureReason)));
+      if (primaryFailure.isEmpty) primaryFailure = 'empty_result';
+      if (fallback.candidates.isEmpty) {
         return PublicWebProviderResult(
-          candidates: fallbackDrafts,
-          provider: fallbackDrafts.any((item) => item.isVerifiedRead)
-              ? '${fallback.provider}+extract+agnes'
-              : fallback.provider,
-          primaryProvider: searchProvider,
-          primaryFailureReason: global.failureReason.isNotEmpty
-              ? global.failureReason
-              : 'empty_result',
-          fallbackProvider: 'wikimedia',
-          fallbackEligible: true,
-          fallbackAttempted: true,
-          fallbackSucceeded: true,
+          candidates: const [], provider: providerKey,
+          failureReason: failure.isNotEmpty ? failure : fallback.failureReason,
+          primaryProvider: primary, primaryFailureReason: primaryFailure,
+          fallbackProvider: 'wikimedia', fallbackEligible: true,
+          fallbackAttempted: true, fallbackSucceeded: false,
+          fallbackFailureReason: fallback.failureReason.isEmpty
+              ? 'empty_result' : fallback.failureReason,
           compactionEnabled: agnesEnabled,
           compactionConfigured: agnesApiKey.trim().isNotEmpty,
-          compactionAttempted: compactionAttempted,
-          compactionSucceeded: compactionSucceeded,
-          compactionInputCount: fallbackDrafts.length,
-          compactionOutputCount:
-              fallbackDrafts.where((item) => item.isVerifiedRead).length,
-          compactionFailureReason: compactionFailureReason,
-          extractionAttempted: extraction.attempted,
-          extractionSucceeded: extraction.contents.isNotEmpty,
-          extractionInputCount: extraction.inputCount,
-          extractionOutputCount: extraction.contents.length,
-          extractionFailureReason: extraction.failureReason,
         );
       }
-      return PublicWebProviderResult(
-        candidates: const [],
-        provider: providerKey,
-        failureReason: global.failureReason.isNotEmpty
-            ? global.failureReason
-            : fallback.failureReason,
-        primaryProvider: searchProvider,
-        primaryFailureReason: global.failureReason.isNotEmpty
-            ? global.failureReason
-            : 'empty_result',
-        fallbackProvider: 'wikimedia',
-        fallbackEligible: true,
-        fallbackAttempted: true,
-        fallbackSucceeded: false,
-        fallbackFailureReason: fallback.failureReason.isNotEmpty
-            ? fallback.failureReason
-            : 'empty_result',
-        compactionEnabled: agnesEnabled,
-        compactionConfigured: agnesApiKey.trim().isNotEmpty,
-      );
+      drafts = fallback.candidates.map((item) => item.copyWith(
+          searchQuery: normalized)).toList(growable: false);
+      resultProvider = fallback.provider;
+      attempted = succeeded = true;
     }
 
     if (!pageReadingEnabled) {
       return PublicWebProviderResult(
-        candidates: drafts,
-        provider: imageFallbackSucceeded
-            ? '$providerKey+wikimedia'
-            : providerKey,
-        primaryProvider: searchProvider,
-        fallbackProvider: 'wikimedia',
-        fallbackEligible: imageFallbackAttempted,
-        fallbackAttempted: imageFallbackAttempted,
-        fallbackSucceeded: imageFallbackSucceeded,
-        compactionEnabled: false,
+        candidates: drafts, provider: resultProvider,
+        primaryProvider: primary, primaryFailureReason: primaryFailure,
+        fallbackProvider: recovered == null ? 'wikimedia' : 'deepseek',
+        fallbackEligible: attempted, fallbackAttempted: attempted,
+        fallbackSucceeded: succeeded, compactionEnabled: false,
       );
     }
 
@@ -306,11 +277,14 @@ class LayeredPublicWebProvider implements PublicWebProvider {
         .map((draft) {
           final body = extraction.contents[draft.url];
           if (body == null || body.trim().isEmpty) {
-            return draft.copyWith(readState: 'unreadable');
+            return draft.copyWith(readState: 'unreadable',
+                appraisalReason: extraction.failureReason == 'tavily_extract_partial'
+                    ? 'tavily_extract_empty' : extraction.failureReason);
           }
           return draft.copyWith(
             readState: 'extracted',
-                  pageBody: body,
+            provider: _bodyProvider(draft),
+            pageBody: body,
             contentSha256: sha256.convert(utf8.encode(body)).toString(),
             readAt: now,
           );
@@ -320,7 +294,7 @@ class LayeredPublicWebProvider implements PublicWebProvider {
     var compactionAttempted = false;
     var compactionSucceeded = false;
     var compactionFailureReason = '';
-    final compactionInputCount = drafts.length;
+    final compactionInputCount = extraction.contents.length;
     if (agnesEnabled && agnesApiKey.trim().isNotEmpty) {
       final compactor = AgnesWebCompactor(
         apiKey: agnesApiKey,
@@ -328,7 +302,7 @@ class LayeredPublicWebProvider implements PublicWebProvider {
         model: agnesModel,
         client: _client,
       );
-      drafts = await compactor.summarizeExtracted(
+      drafts = await _summarize(compactor,
         query: normalized,
         candidates: drafts,
         extractedContents: extraction.contents,
@@ -339,11 +313,7 @@ class LayeredPublicWebProvider implements PublicWebProvider {
     }
     return PublicWebProviderResult(
       candidates: drafts,
-      provider: drafts.any((e) => e.provider.endsWith('+agnes'))
-          ? '${selected?.baidu == true ? searchProvider : providerKey}+agnes'
-          : imageFallbackSucceeded
-              ? '$providerKey+wikimedia'
-              : selected?.baidu == true ? searchProvider : providerKey,
+      provider: compactionSucceeded ? '$resultProvider+agnes' : resultProvider,
       compactionAttempted: compactionAttempted,
       compactionEnabled: agnesEnabled,
       compactionConfigured: agnesApiKey.trim().isNotEmpty,
@@ -352,11 +322,11 @@ class LayeredPublicWebProvider implements PublicWebProvider {
       compactionOutputCount:
           drafts.where((e) => e.provider.endsWith('+agnes')).length,
       compactionFailureReason: compactionFailureReason,
-      primaryProvider: searchProvider,
-      fallbackProvider: 'wikimedia',
-      fallbackEligible: imageFallbackAttempted,
-      fallbackAttempted: imageFallbackAttempted,
-      fallbackSucceeded: imageFallbackSucceeded,
+      primaryProvider: primary,
+      primaryFailureReason: primaryFailure,
+      fallbackProvider: recovered == null ? 'wikimedia' : 'deepseek',
+      fallbackEligible: attempted, fallbackAttempted: attempted,
+      fallbackSucceeded: succeeded,
       extractionAttempted: extraction.attempted,
       extractionSucceeded: extraction.contents.isNotEmpty,
       extractionInputCount: extraction.inputCount,
@@ -374,7 +344,10 @@ class LayeredPublicWebProvider implements PublicWebProvider {
     required String query,
     required DateTime now,
     GenerationCancellationToken? cancellationToken,
-  }) {
+  }) async {
+    cancellationToken?.throwIfCancelled();
+    _token = cancellationToken;
+    stages.clear();
     if (cancellationToken != null) {
       unawaited(cancellationToken.whenCancelled.then<void>((_) {
         _client.close();
@@ -395,23 +368,42 @@ class LayeredPublicWebProvider implements PublicWebProvider {
     required String query,
     required DateTime now,
   }) async {
+    if (summaryOnly) {
+      return candidate.copyWith(readState: 'snippet_only', pageBody: '');
+    }
     final extraction = await _extract(<String>[candidate.url]);
     final body = extraction.contents[candidate.url];
     if (body == null || body.trim().isEmpty) {
+      // A background share refresh must not schedule a paid replay from the
+      // earlier Tavily error if the official Fetch outcome is uncertain.
+      final fetch = stages.where((s) => s.stage == 'extract' && s.recovery).lastOrNull;
+      final reason = fetch == null ? extraction.failureReason : switch (fetch.statusCode) {
+        401 || 402 || 403 || 429 => 'deepseek_access_unavailable',
+        null || 200 => 'deepseek_unconfirmed',
+        _ => extraction.failureReason,
+      };
       return candidate.copyWith(
         readState: 'unreadable',
         pageBody: '',
         semanticState: 'unreadable',
-        appraisalReason: extraction.failureReason,
+        appraisalReason: reason,
       );
     }
     final extracted = candidate.copyWith(
       readState: 'extracted',
-                  pageBody: body,
+      provider: _bodyProvider(candidate),
+      appraisalReason: '',
+      pageBody: body,
       semanticState: 'pending_appraisal',
       contentSha256: sha256.convert(utf8.encode(body)).toString(),
       readAt: now,
     );
+    if (originalOnly) {
+      // A newly fetched version has no previous appraisal or summary. This
+      // also keeps explicit URL reads eligible for user-only browser history.
+      return extracted.copyWith(semanticState: 'unappraised', summary: '',
+          keyPoints: const [], uncertainties: const [], topicTags: const []);
+    }
     if (!agnesEnabled || agnesApiKey.trim().isEmpty) {
       return extracted.copyWith(
         readState: 'summary_failed',
@@ -424,7 +416,7 @@ class LayeredPublicWebProvider implements PublicWebProvider {
       model: agnesModel,
       client: _client,
     );
-    final summarized = await compactor.summarizeExtracted(
+    final summarized = await _summarize(compactor,
       query: query,
       candidates: <PublicWebCandidateDraft>[extracted],
       extractedContents: extraction.contents,
@@ -432,13 +424,72 @@ class LayeredPublicWebProvider implements PublicWebProvider {
     return summarized.single;
   }
 
+  Future<List<PublicWebCandidateDraft>> _summarize(AgnesWebCompactor compactor, {
+    required String query,
+    required List<PublicWebCandidateDraft> candidates,
+    required Map<String, String> extractedContents,
+  }) async {
+    _token?.throwIfCancelled();
+    final clock = Stopwatch()..start();
+    final results = await compactor.summarizeExtracted(query: query,
+        candidates: candidates, extractedContents: extractedContents);
+    _token?.throwIfCancelled();
+    if (compactor.lastAttempted) {
+      final count = results.where((d) => d.isVerifiedRead).length;
+      final error = compactor.lastFailureReason.isNotEmpty
+          ? compactor.lastFailureReason
+          : count < extractedContents.length ? 'agnes_summary_partial' : '';
+      stages.add(WebStage(stage: 'compact', service: 'agnes',
+          input: extractedContents.length, output: count,
+          elapsed: clock.elapsed, statusCode: WebStage._status(error), error: error));
+    }
+    return results;
+  }
+
+  String _bodyProvider(PublicWebCandidateDraft draft) {
+    final primary = draft.provider.split('+extract+').first.split('+deepseek_fetch').first;
+    return recovery?._read.containsKey(draft.url) == true
+        ? '$primary+deepseek_fetch' : primary;
+  }
+
   Future<_TavilyExtractBatch> _extract(List<String> urls) async {
-    final safeUrls = urls
-        .map(Uri.tryParse)
-        .where(_safePublicHttps)
-        .map((uri) => uri!.toString())
-        .take(3)
-        .toList(growable: false);
+    _token?.throwIfCancelled();
+    final safeUrls = urls.map(Uri.tryParse).where(_safePublicHttps)
+        .map((uri) => uri!.toString()).toSet().take(3).toList(growable: false);
+    final rescue = recovery;
+    final unread = safeUrls.where((url) =>
+        rescue == null || rescue._requestedBodies.add(url)).toList();
+    final clock = Stopwatch()..start();
+    final result = await _extractTavily(unread);
+    _token?.throwIfCancelled();
+    if (unread.isNotEmpty) {
+      stages.add(WebStage(stage: 'extract', service: 'tavily',
+          input: unread.length, output: result.contents.length,
+          elapsed: clock.elapsed, statusCode: WebStage._status(result.failureReason),
+          error: result.failureReason));
+    }
+    if (rescue == null) return result;
+    rescue._originals.addAll(result.contents);
+    for (final url in unread) {
+      if (result.contents.containsKey(url)) continue;
+      final body = await rescue._fetch(this, url);
+      _token?.throwIfCancelled();
+      if (body != null) rescue._read[url] = body;
+    }
+    final contents = <String, String>{};
+    for (final url in safeUrls) {
+      final body = rescue._originals[url] ?? rescue._read[url];
+      if (body != null) contents[url] = body;
+    }
+    return _TavilyExtractBatch(
+      attempted: result.attempted || stages.any((s) => s.stage == 'extract' && s.recovery),
+      inputCount: safeUrls.length, contents: contents,
+      failureReason: contents.length == safeUrls.length ? '' :
+          result.failureReason.isEmpty ? 'tavily_extract_empty' : result.failureReason,
+    );
+  }
+
+  Future<_TavilyExtractBatch> _extractTavily(List<String> safeUrls) async {
     final key = tavilyApiKey.trim();
     if (safeUrls.isEmpty) return const _TavilyExtractBatch();
     if (key.isEmpty) {
@@ -475,7 +526,7 @@ class LayeredPublicWebProvider implements PublicWebProvider {
           failureReason: 'tavily_extract_http_${response.statusCode}',
         );
       }
-      final decoded = jsonDecode(response.body);
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       if (decoded is! Map || decoded['results'] is! List) {
         return _TavilyExtractBatch(
           attempted: true,
@@ -486,17 +537,22 @@ class LayeredPublicWebProvider implements PublicWebProvider {
       final contents = <String, String>{};
       for (final raw in (decoded['results'] as List).whereType<Map>()) {
         final uri = Uri.tryParse(raw['url']?.toString() ?? '');
-        if (!_safePublicHttps(uri)) continue;
-        final content = raw['raw_content']?.toString().trim() ?? '';
+        if (!_safePublicHttps(uri) || !safeUrls.contains(uri.toString())) continue;
+        final rawBody = raw['raw_content'];
+        if (rawBody is! String) continue;
+        final content = rawBody.trim();
         if (WebPageEvidence.rejection(content,
-            truncated: raw['truncated'] == true || raw['is_truncated'] == true) != null) continue;
+            truncated: raw['truncated'] == true || raw['is_truncated'] == true) != null) {
+          continue;
+        }
         contents[uri!.toString()] = content;
       }
       return _TavilyExtractBatch(
         attempted: true,
         inputCount: safeUrls.length,
         contents: contents,
-        failureReason: contents.isEmpty ? 'tavily_extract_empty' : '',
+        failureReason: contents.isEmpty ? 'tavily_extract_empty' :
+            contents.length < safeUrls.length ? 'tavily_extract_partial' : '',
       );
     } on TimeoutException {
       return _TavilyExtractBatch(
@@ -504,6 +560,9 @@ class LayeredPublicWebProvider implements PublicWebProvider {
         inputCount: safeUrls.length,
         failureReason: 'tavily_extract_timeout',
       );
+    } on FormatException {
+      return _TavilyExtractBatch(attempted: true, inputCount: safeUrls.length,
+          failureReason: 'tavily_extract_invalid_response');
     } catch (_) {
       return _TavilyExtractBatch(
         attempted: true,
@@ -556,6 +615,8 @@ class LayeredPublicWebProvider implements PublicWebProvider {
       return _TavilyBatch(results: hits);
     } on TimeoutException {
       return const _TavilyBatch(failureReason: 'baidu_timeout');
+    } on FormatException {
+      return const _TavilyBatch(failureReason: 'baidu_invalid_response');
     } catch (_) {
       return const _TavilyBatch(failureReason: 'baidu_network_or_parse');
     }
@@ -565,7 +626,7 @@ class LayeredPublicWebProvider implements PublicWebProvider {
   /// reply consumes selected excerpts directly, with no extra summary call.
   Future<String?> readTopicPage(Uri url) async {
     final public = PublicWebTopic.publicPage(url.toString());
-    if (public == null) return null;
+    if (public == null || summaryOnly) return null;
     return (await _extract([public.toString()])).contents[public.toString()];
   }
 
@@ -610,22 +671,26 @@ class LayeredPublicWebProvider implements PublicWebProvider {
           failureReason: 'tavily_http_' + response.statusCode.toString(),
         );
       }
-      final decoded = jsonDecode(response.body);
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       if (decoded is! Map) {
         return const _TavilyBatch(failureReason: 'tavily_invalid_response');
       }
       final raw = decoded['results'];
-      if (raw is! List) return const _TavilyBatch();
+      if (raw is! List) return const _TavilyBatch(failureReason: 'tavily_invalid_response');
       final rootImages = _safeImages(decoded['images']);
       final results = <_TavilyResult>[];
       for (final item in raw.whereType<Map>()) {
         final uri = Uri.tryParse(item['url']?.toString() ?? '');
         if (!_safePublicHttps(uri)) continue;
-        if (topic != null && (PublicWebTopic.publicPage(uri.toString()) == null ||
-            !PublicWebTopic.matchesDomain(uri!.host, includeDomains))) continue;
+        if ((topic != null || originalOnly) &&
+            (PublicWebTopic.publicPage(uri.toString()) == null ||
+            !PublicWebTopic.matchesDomain(uri!.host, includeDomains))) {
+          continue;
+        }
         final title = _plain(item['title']?.toString() ?? '');
         final content = _plain(item['content']?.toString() ?? '');
-        if (title.isEmpty || content.isEmpty) continue;
+        // A missing search snippet does not make the public URL unreadable.
+        if (title.isEmpty || (!pageReadingEnabled && content.isEmpty)) continue;
         final image = _firstSafeImage(item['images']);
         results.add(_TavilyResult(
           title: _bounded(title, 160),
@@ -640,6 +705,8 @@ class LayeredPublicWebProvider implements PublicWebProvider {
       return _TavilyBatch(results: results, images: rootImages);
     } on TimeoutException {
       return const _TavilyBatch(failureReason: 'tavily_timeout');
+    } on FormatException {
+      return const _TavilyBatch(failureReason: 'tavily_invalid_response');
     } catch (_) {
       return const _TavilyBatch(failureReason: 'tavily_network_or_parse');
     }
@@ -722,7 +789,7 @@ class LayeredPublicWebProvider implements PublicWebProvider {
         continue;
       }
       images.add(_TavilyImage(
-        url: uri!.toString(),
+        url: uri.toString(),
         domain: uri.host.toLowerCase(),
         description: _bounded(description, 500),
       ));
@@ -745,7 +812,10 @@ class LayeredPublicWebProvider implements PublicWebProvider {
   }
 
   static bool _safePublicHttps(Uri? uri) {
-    if (uri == null || uri.scheme != 'https' || !uri.hasAuthority) return false;
+    if (uri == null || uri.scheme != 'https' || !uri.hasAuthority ||
+        uri.userInfo.isNotEmpty || uri.port != 443) {
+      return false;
+    }
     final host = uri.host.toLowerCase();
     if (host.isEmpty ||
         host == 'localhost' ||
@@ -789,12 +859,14 @@ class AgnesWebCompactor {
     required this.apiKey,
     required this.endpoint,
     required this.model,
+    this.firstCompletion,
     http.Client? client,
   }) : _client = client ?? http.Client();
 
   final String apiKey;
   final String endpoint;
   final String model;
+  final Future<String?> Function(String prompt)? firstCompletion;
   final http.Client _client;
   bool lastAttempted = false;
   bool lastSucceeded = false;
@@ -808,7 +880,7 @@ class AgnesWebCompactor {
     lastAttempted = candidates.any(
           (candidate) => extractedContents[candidate.url]?.trim().isNotEmpty == true,
         ) &&
-        apiKey.trim().isNotEmpty;
+        (firstCompletion != null || apiKey.trim().isNotEmpty);
     lastSucceeded = false;
     lastFailureReason = '';
     if (!lastAttempted) return candidates;
@@ -852,12 +924,11 @@ class AgnesWebCompactor {
         output.add(candidate.copyWith(readState:'summary_failed',appraisalReason:lastFailureReason.isEmpty?'agnes_summary_failed':lastFailureReason));
         continue;
       }
+      final suffix = firstCompletion == null ? '+extract+agnes' : '+extract+first';
       output.add(candidate.copyWith(
         summary: _bounded(merged.readerSummary, 1200),
         pageBody: content,
-        provider: candidate.provider.contains('+extract+agnes')
-            ? candidate.provider
-            : '${candidate.provider}+extract+agnes',
+        provider: candidate.provider.split('+extract+').first + suffix,
         readState: 'verified',
         semanticState: 'pending_appraisal',
         keyPoints: merged.keyPoints.take(8).toList(growable: false),
@@ -932,11 +1003,9 @@ ${jsonEncode(partials.map((item) => item.toJson()).toList(growable: false))}''',
               .take(limit)
               .toList(growable: false)
           : const <String>[];
-      final summary = decoded['reader_summary']
-              ?.toString()
-              .replaceAll(RegExp(r'\s+'), ' ')
-              .trim() ??
-          '';
+      final value = decoded['reader_summary'];
+      if (value is! String) return null;
+      final summary = value.replaceAll(RegExp(r'\s+'), ' ').trim();
       if (summary.isEmpty) return null;
       return _AgnesPageSummary(
         readerSummary: summary,
@@ -1048,6 +1117,7 @@ ${jsonEncode(partials.map((item) => item.toJson()).toList(growable: false))}''',
       );
 
   Future<String?> _complete(String prompt, {int? maxTokens}) async {
+    if (firstCompletion != null) return firstCompletion!(prompt);
     final uri = Uri.tryParse(endpoint.trim());
     if (uri == null || uri.scheme != 'https' || !uri.hasAuthority) {lastFailureReason='agnes_not_configured';return null;}
     try {
@@ -1060,7 +1130,7 @@ ${jsonEncode(partials.map((item) => item.toJson()).toList(growable: false))}''',
               'Accept': 'application/json',
             },
             body: jsonEncode({
-              'model': model.trim().isEmpty ? 'agnes-2.5-flash' : model.trim(),
+              'model': model.trim().isEmpty ? 'agnes-3.0-flash' : model.trim(),
               'messages': [
                 {
                   'role': 'system',
@@ -1075,7 +1145,7 @@ ${jsonEncode(partials.map((item) => item.toJson()).toList(growable: false))}''',
           )
           .timeout(const Duration(seconds: 30));
       if (response.statusCode != 200) {lastFailureReason='agnes_http_${response.statusCode}';return null;}
-      final decoded = jsonDecode(response.body);
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       if (decoded is! Map || decoded['choices'] is! List) {lastFailureReason='agnes_response_format';return null;}
       final choices = decoded['choices'] as List;
       if (choices.isEmpty || choices.first is! Map) {lastFailureReason='agnes_response_format';return null;}

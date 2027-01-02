@@ -1,4 +1,8 @@
 import 'web_read_failure.dart';
+import 'public_web_first_channel.dart';
+import 'layered_public_web_provider.dart' show WebStage;
+import '../storage/secure_config.dart';
+import '../ai/first_channel_route.dart';
 import 'recent_web_topics.dart';
 import 'dart:convert';
 
@@ -6,7 +10,6 @@ import '../ai/deepseek_client.dart';
 import '../ai/generation_cancellation.dart';
 import '../ai/model_profile.dart';
 import '../desire/desire_engine.dart';
-import '../models/desire_state.dart';
 import '../models/public_web_candidate.dart';
 import 'public_web_appraisal_policy.dart';
 import 'subjective_search_seed.dart';
@@ -29,13 +32,33 @@ class DeepSeekPublicWebAppraiser implements PublicWebCandidateAppraiser {
     required this.endpoint,
     DeepSeekClient? client,
     this.sharedHeadlines = const [],
-  }) : client = client ?? DeepSeekClient();
+    this.secure,
+    this.current,
+    this.stages,
+  }) : client = client ?? DeepSeekClient(secureConfig: secure);
 
   final DeepSeekModelProfile model;
   final String apiKey;
   final String endpoint;
   final DeepSeekClient client;
   final List<String> sharedHeadlines;
+  final SecureConfig? secure;
+  final Future<bool> Function()? current;
+  final List<WebStage>? stages;
+  static const _states = {'valid', 'history_only', 'mismatch', 'garbled', 'unreadable', 'unsafe'};
+
+  static Map<int, Map> _decisions(Object? items, int length) {
+    final decisions = <int, Map>{};
+    if (items is List) {
+      for (final raw in items.whereType<Map>()) {
+        final id = raw['id'];
+        if (id is int && id >= 0 && id < length && _states.contains(raw['semantic_state'])) {
+          decisions.putIfAbsent(id, () => raw);
+        }
+      }
+    }
+    return decisions;
+  }
 
   @override
   Future<List<PublicWebCandidateDraft>> appraise({
@@ -46,6 +69,7 @@ class DeepSeekPublicWebAppraiser implements PublicWebCandidateAppraiser {
     SubjectiveSearchSeed? subjectiveSeed,
     GenerationCancellationToken? cancellationToken,
   }) async {
+    cancellationToken?.throwIfCancelled();
     final verified = candidates.where((item) => item.isVerifiedRead).toList();
     if (verified.isEmpty) {
       return candidates
@@ -56,9 +80,21 @@ class DeepSeekPublicWebAppraiser implements PublicWebCandidateAppraiser {
               ))
           .toList(growable: false);
     }
-    if (apiKey.trim().isEmpty) {
+    final blocked = candidates.where((page) => !page.isVerifiedRead &&
+        const {'deepseek_access_unavailable', 'deepseek_unconfirmed'}.contains(page.appraisalReason)).firstOrNull;
+    if (blocked != null) return _conservative(candidates, blocked.appraisalReason);
+    final config = secure;
+    if (apiKey.trim().isEmpty && (config == null || !(await FirstChannelPlan.read(config)).active)) {
+      stages?.add(WebStage(stage: 'appraise', service: 'deepseek',
+          error: 'deepseek_not_configured', input: verified.length));
       return _conservative(candidates, 'deepseek_not_configured');
     }
+    final session = WebFirstSession(
+      stage: 'appraise', input: verified.length, stages: stages,
+      accepted: (data) => _decisions(data['items'], verified.length).length,
+      current: () async => (await current?.call() ?? true) &&
+          (config == null || (apiKey: apiKey, endpoint: endpoint) == await config.readFirstProfile()),
+    );
     try {
       final result = await client.jsonCompletion(
         apiKey: apiKey,
@@ -68,6 +104,8 @@ class DeepSeekPublicWebAppraiser implements PublicWebCandidateAppraiser {
         maxTokens: 1400,
         cancellationToken: cancellationToken,
         usageLane: 'web_appraisal',
+        firstChannelSession: session,
+        requestTimeout: const Duration(seconds: 35),
         messages: <Map<String, Object?>>[
           <String, Object?>{
             'role': 'system',
@@ -111,37 +149,21 @@ why_cared 用她自己的第一人称写一句具体原因，例如“这个细�
           },
         ],
       );
+      cancellationToken?.throwIfCancelled();
       final rawItems = result['items'];
       if (rawItems is! List) return _conservative(candidates, 'invalid_items');
-      final decisions = <int, Map>{};
-      for (final raw in rawItems.whereType<Map>()) {
-        final id = (raw['id'] as num?)?.toInt();
-        if (id != null && id >= 0 && id < verified.length) decisions[id] = raw;
-      }
+      final decisions = _decisions(rawItems, verified.length);
       if (decisions.isEmpty) return _conservative(candidates, 'empty_items');
-      final updatedByFingerprint = <String, PublicWebCandidateDraft>{};
+      final updated = Map<PublicWebCandidateDraft, PublicWebCandidateDraft>.identity();
       for (var index = 0; index < verified.length; index++) {
         final original = verified[index];
         final decision = decisions[index];
         if (decision == null) {
-          updatedByFingerprint[original.fingerprint] =
+          updated[original] =
               _notAppraised(original, 'DeepSeek 未返回这一项');
           continue;
         }
-        const allowed = <String>{
-          'valid',
-          'history_only',
-          'mismatch',
-          'garbled',
-          'unreadable',
-          'unsafe',
-        };
-        var semantic = decision['semantic_state']?.toString() ?? '';
-        if (!allowed.contains(semantic)) {
-          updatedByFingerprint[original.fingerprint] =
-              _notAppraised(original, 'DeepSeek 语义状态无效');
-          continue;
-        }
+        var semantic = decision['semantic_state'] as String;
         if (RecentWebTopics.isRecent(original.interestKey) && semantic == 'valid' &&
             (!RecentWebTopics.recentEvent(original.topicTags, DateTime.now()) ||
               decision['new_development'] != true)) {
@@ -193,7 +215,7 @@ why_cared 用她自己的第一人称写一句具体原因，例如“这个细�
                 surpriseScore: surprise,
                 selfRelevanceScore: selfRelevance,
               );
-        updatedByFingerprint[original.fingerprint] = original.copyWith(
+        updated[original] = original.copyWith(
           semanticState: semantic,
           interestScore: interest,
           learningScore: learning,
@@ -210,7 +232,7 @@ why_cared 用她自己的第一人称写一句具体原因，例如“这个细�
         );
       }
       return candidates
-          .map((item) => updatedByFingerprint[item.fingerprint] ??
+          .map((item) => updated[item] ??
               item.copyWith(
                 semanticState: WebReadFailure.failedRead(item.appraisalReason)?'pending_appraisal':item.readState == 'unreadable'?'unreadable':'garbled',
                 appraisalState: PublicWebAppraisalPolicy.discard,
@@ -222,7 +244,7 @@ why_cared 用她自己的第一人称写一句具体原因，例如“这个细�
     } on GenerationSuspendedByRuntimeGateException {
       rethrow;
     } catch (_) {
-      return _conservative(candidates, 'deepseek_failure');
+      return _conservative(candidates, session.failure);
     }
   }
 
@@ -237,7 +259,7 @@ why_cared 用她自己的第一人称写一句具体原因，例如“这个细�
                   ? 'unreadable'
                   : 'garbled',
               appraisalState: PublicWebAppraisalPolicy.discard,
-              appraisalReason: reason,
+              appraisalReason: WebReadFailure.failedRead(item.appraisalReason) ? item.appraisalReason : reason,
             ))
       .toList(growable: false);
 

@@ -3,6 +3,7 @@ import '../memory/turn_recall_trace.dart';
 import '../memory/original_recall.dart';
 import '../memory/spoken_scope.dart';
 import '../agent/read_instruction.dart';
+import '../autonomy/public_web_topic.dart';
 import '../fishbowl/island_service.dart';
 import '../fishbowl/island_notebook.dart';
 import '../rules/user_address_policy.dart';
@@ -490,12 +491,13 @@ class PromptBuilder {
       selectedThought: selectedConversationThought,
       selectedCandidateId: selectedPublicWebCandidateId,
     );
-    final historicalPublicKnowledge = skipPublicWeb || freshTopicSourceOnly || worldBookContext.hasRoleplay
+    final excludePages = skipPublicWeb || limits?.webSummaryOnly == true;
+    final historicalPublicKnowledge = excludePages || freshTopicSourceOnly || worldBookContext.hasRoleplay
         ? const <PublicWebContextItem>[]
         : (await db.activePublicWebKnowledgeContext(query: query))
             .where((page) => historicalWebIds == null || historicalWebIds.contains(page.id))
             .toList();
-    final webBundle = skipPublicWeb ? const PublicWebPromptBundle() : await PublicWebReadService(db, reader: webReader,
+    final webBundle = excludePages ? const PublicWebPromptBundle() : await PublicWebReadService(db, reader: webReader,
         workFence: webWorkFence).preparePromptBundle(
       candidateIds: publicWebCandidateIds,
       historicalKnowledgeIds: historicalPublicKnowledge.map((page) => page.id)
@@ -503,7 +505,9 @@ class PromptBuilder {
       selectedShareCandidateId: mode == PromptGenerationMode.proactive
           ? selectedPublicWebCandidateId : null,
       selectedShareThoughtId: selectedPublicWebThoughtId,
-      allowRefresh: limits?.noWeb != true && limits?.noTools != true,
+      allowRefresh: limits?.noWeb != true && limits?.noTools != true &&
+          limits?.noOfficialWebRecovery != true,
+      allowedDomains: limits == null ? const [] : PublicWebTopic.requiredDomains(limits.webInstruction),
       query: query, cancellation: webCancellationToken,
       onActivity: onWebReadActivity,
     );

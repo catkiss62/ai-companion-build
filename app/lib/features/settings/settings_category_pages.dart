@@ -31,6 +31,7 @@ import '../../core/ai/qwen_vision_client.dart';
 import '../../core/database/app_database.dart';
 import '../../core/diagnostics/conversation_initiative_telemetry.dart';
 import '../../core/diagnostics/provider_health.dart';
+import '../../core/diagnostics/web_trace.dart';
 import '../../core/diagnostics/vision_failure_presentation.dart';
 import '../../core/platform/android_bridge.dart';
 import '../../core/perception/weather_context.dart';
@@ -109,6 +110,9 @@ class _ModelNetworkSettingsPageState
   bool _restoringCreation = false;
   bool _publicWeb = true;
   bool _agnesCompaction = true;
+  bool _deepSeekWebRecovery = false;
+  bool _savingWebRecovery = false;
+  String _webWarning = '';
   bool _loading = true;
   bool _testingFirst = false;
   bool _testingSecond = false;
@@ -372,6 +376,8 @@ class _ModelNetworkSettingsPageState
     );
     _publicWeb =
         (await _db.getSetting('public_web_discovery_enabled')) != '0';
+    _deepSeekWebRecovery = await _db.getSetting(WebTrace.recoverySetting) == '1';
+    _webWarning = await WebTrace.latestWarning(_db);
     _agnesCompaction =
         (await _db.getSetting('agnes_web_compaction_enabled')) != '0';
     if (mounted) setState(() => _loading = false);
@@ -1512,6 +1518,28 @@ class _ModelNetworkSettingsPageState
                           );
                         },
                       ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('允许 DeepSeek 官方补查网页'),
+                        subtitle: const Text('当 App 查证或自主找资料遇到故障时，向官方发送公开搜索词或缺失网页的网址。需要官方密钥，可能另行计费，不使用订阅额度。QQ 不受影响。'),
+                        value: _deepSeekWebRecovery,
+                        onChanged: _savingWebRecovery ? null : (value) async {
+                          setState(() => _savingWebRecovery = true);
+                          try {
+                            await _db.setSetting(WebTrace.recoverySetting, value ? '1' : '0');
+                            if (mounted) setState(() => _deepSeekWebRecovery = value);
+                          } catch (_) {
+                            if (mounted) setState(() => _webWarning = '未能保存补查开关，请核对设置。');
+                          } finally {
+                            if (mounted) setState(() => _savingWebRecovery = false);
+                          }
+                        },
+                      ),
+                      if (_webWarning.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Text(_webWarning, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                        ),
                       _SecretField(
                         controller: _tavilyKey,
                         label: 'Tavily API Key（可选）',
@@ -1553,11 +1581,11 @@ class _ModelNetworkSettingsPageState
                   ),
                   _ModelFold(
                     title: 'Agnes 网页整理',
-                    subtitle: '只发送公开标题和片段，不发送聊天、记忆、Thought、关系或屏幕内容。',
+                    subtitle: '自主发现时仅整理公开网页资料。关闭、未配置或整理失败时可用第一通道，可能消耗模型额度。聊天查证直接读取原文。',
                     children: [
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('用 Agnes 整理网页片段'),
+                        title: const Text('优先用 Agnes 整理自主发现的网页'),
                         value: _agnesCompaction,
                         onChanged: (value) async {
                           setState(() => _agnesCompaction = value);
@@ -1588,7 +1616,12 @@ class _ModelNetworkSettingsPageState
                       const SizedBox(height: 12),
                       TextField(
                         controller: _agnesModel,
-                        decoration: const InputDecoration(
+                        onChanged: (_) => setState(() {}),
+                        decoration: InputDecoration(
+                          helperText: _agnesModel.text.trim() == 'agnes-2.5-flash'
+                              ? '已保留原配置。若服务不可用，请核对模型或试用 agnes-3.0-flash。'
+                              : null,
+                          helperMaxLines: 2,
                           labelText: 'Agnes 整理模型',
                           border: OutlineInputBorder(),
                         ),

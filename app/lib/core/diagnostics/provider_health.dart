@@ -1,4 +1,5 @@
 import '../models/public_web_candidate.dart';
+import '../autonomy/layered_public_web_provider.dart' show WebStage;
 
 class ProviderHealthEvent {
   const ProviderHealthEvent({
@@ -61,7 +62,7 @@ class ProviderHealth {
   };
   static const providers = <String>{
     'none',
-    'tavily',
+    'tavily', 'baidu_qianfan',
     'wikimedia',
     'agnes',
     'deepseek', 'minimax_plan',
@@ -155,7 +156,7 @@ class ProviderHealth {
         text.contains('填写千问')) {
       return 'missing_key';
     }
-    if (text.contains('quota exhausted') ||
+    if (text.endsWith('_http_402') || text.contains('quota exhausted') ||
         text.contains('insufficient balance') ||
         text.contains('free quota') ||
         text.contains('free tier only') ||
@@ -230,6 +231,7 @@ class ProviderHealth {
     required PublicWebProviderResult result,
     required String context,
     required Duration elapsed,
+    List<WebStage> stages = const [],
   }) {
     final primaryFailure = result.primaryFailureReason;
     final primaryOutcome = primaryFailure.isEmpty
@@ -249,7 +251,7 @@ class ProviderHealth {
         : result.succeeded
             ? 'no_result'
             : 'failed';
-    return ProviderHealthEvent(
+    return withWebStages(ProviderHealthEvent(
       lane: 'search',
       context: context,
       primaryProvider: result.primaryProvider.isEmpty
@@ -270,13 +272,15 @@ class ProviderHealth {
       finalOutcome: finalOutcome,
       resultCount: result.candidates.length,
       latencyBucket: latencyBucket(elapsed),
-    );
+    ), stages);
   }
 
   static ProviderHealthEvent webCompactionEvent({
+    int? resultCount,
     required PublicWebProviderResult result,
     required String context,
     required Duration elapsed,
+    List<WebStage> stages = const [],
   }) {
     final outcome = !result.compactionEnabled
         ? 'not_called'
@@ -287,7 +291,7 @@ class ProviderHealth {
                 : result.compactionSucceeded
                     ? 'success'
                     : 'failed';
-    return ProviderHealthEvent(
+    return withWebStages(ProviderHealthEvent(
       lane: 'compaction',
       context: context,
       primaryProvider: 'agnes',
@@ -296,15 +300,16 @@ class ProviderHealth {
           ProviderHealth.errorCategory(result.compactionFailureReason),
       finalProvider: result.compactionSucceeded ? 'agnes' : 'none',
       finalOutcome: outcome,
-      resultCount: result.compactionOutputCount,
+      resultCount: resultCount ?? result.compactionOutputCount,
       latencyBucket: latencyBucket(elapsed),
-    );
+    ), stages);
   }
 
   static ProviderHealthEvent webExtractionEvent({
     required PublicWebProviderResult result,
     required String context,
     required Duration elapsed,
+    List<WebStage> stages = const [],
   }) {
     final outcome = !result.extractionAttempted
         ? result.extractionFailureReason == 'tavily_extract_not_configured'
@@ -315,7 +320,7 @@ class ProviderHealth {
             : result.extractionFailureReason.contains('empty')
                 ? 'no_result'
                 : 'failed';
-    return ProviderHealthEvent(
+    return withWebStages(ProviderHealthEvent(
       lane: 'extraction',
       context: context,
       primaryProvider: 'tavily',
@@ -325,6 +330,63 @@ class ProviderHealth {
       finalOutcome: outcome,
       resultCount: result.extractionOutputCount,
       latencyBucket: latencyBucket(elapsed),
+    ), stages);
+  }
+
+  /// Preserve the compact health table without claiming Tavily or Agnes
+  /// succeeded when another provider recovered the missing pages. The trace
+  /// keeps every attempt; this table has only one slot for a fallback.
+  static ProviderHealthEvent withWebStages(
+    ProviderHealthEvent base,
+    List<WebStage> stages, {
+    int? resultCount,
+  }) {
+    final name = switch (base.lane) {
+      'extraction' => 'extract',
+      'compaction' => 'compact',
+      'appraisal' => 'appraise',
+      _ => 'search',
+    };
+    final attempts = stages.where((s) => s.stage == name).toList();
+    if (attempts.isEmpty) return base;
+    final recovery = attempts.where((s) => s.recovery);
+    final fallback = recovery.where((s) => s.output > 0).lastOrNull ?? recovery.lastOrNull;
+    final primary = attempts.where((s) => !s.recovery).firstOrNull;
+    final count = resultCount ?? base.resultCount;
+    final winner = attempts.where((s) => s.output > 0).lastOrNull;
+    String outcome(WebStage s) {
+      if (s.error.endsWith('not_configured')) return 'not_configured';
+      if (s.error.contains('blocked')) return 'gate_blocked';
+      if (s.error.contains('cancelled')) return 'cancelled';
+      if (s.output > 0) return 'success';
+      if (s.error.isEmpty || s.error.endsWith('_empty') && name == 'search') return 'no_result';
+      return 'failed';
+    }
+    String category(WebStage s) {
+      if (s.error.endsWith('not_configured')) return 'missing_key';
+      if (s.error.contains('partial')) return 'invalid_response';
+      return errorCategories.contains(s.error) ? s.error : errorCategory(s.error);
+    }
+    final successful = count > 0 && winner != null;
+    final last = attempts.last;
+    final complete = successful ? 'success'
+        : outcome(last) == 'success' ? (name == 'search' ? 'no_result' : 'failed')
+        : outcome(last);
+    return ProviderHealthEvent(
+      lane: base.lane, context: base.context,
+      primaryProvider: primary?.service ?? base.primaryProvider,
+      primaryOutcome: primary == null ? base.primaryOutcome : outcome(primary),
+      primaryErrorCategory: primary == null ? base.primaryErrorCategory : category(primary),
+      fallbackProvider: fallback?.service ?? 'none',
+      fallbackEligible: fallback != null || base.fallbackEligible,
+      fallbackAttempted: fallback != null && !fallback.error.endsWith('not_configured'),
+      fallbackOutcome: fallback == null ? 'not_attempted' : outcome(fallback),
+      fallbackErrorCategory: fallback == null ? 'none' : category(fallback),
+      finalProvider: successful ? winner.service : 'none',
+      finalOutcome: complete,
+      resultCount: count,
+      createdAt: base.createdAt,
+      latencyBucket: latencyBucket(attempts.fold(Duration.zero, (total, s) => total + s.elapsed)),
     );
   }
 
@@ -332,6 +394,8 @@ class ProviderHealth {
     final normalized = value.toLowerCase();
     if (normalized.contains('wikimedia')) return 'wikimedia';
     if (normalized.contains('tavily')) return 'tavily';
+    if (normalized.contains('baidu_qianfan')) return 'baidu_qianfan';
+    if (normalized.contains('deepseek')) return 'deepseek';
     if (normalized.contains('agnes')) return 'agnes';
     if (normalized.contains('qwen')) return 'qwen_vision';
     return 'none';

@@ -1,4 +1,8 @@
 import '../ai/first_channel_model.dart';
+import '../ai/generation_cancellation.dart';
+import '../diagnostics/web_trace.dart';
+import 'public_web_first_channel.dart';
+import 'web_read_failure.dart';
 import 'recent_web_topics.dart';
 import 'ai_interest_evidence_policy.dart';
 import '../mood/mood_service.dart';
@@ -221,7 +225,14 @@ class PublicWebDiscoveryEngine {
       somatic: await db.activeSomaticAggregates(now: instant),
       now: instant,
     );
-    final provider = _providerOverride ?? await _configuredProvider(recentMode: recentMode);
+    final fence = await db.captureBrainWorkFence(settingKeys: const [
+      'public_web_discovery_enabled', 'conversation_context_reset_at', 'conversation_context_reset_count',
+    ]);
+    if (fence == null || fence.expectedSettings['public_web_discovery_enabled'] == '0') {
+      return const PublicWebDiscoveryDecision(state: 'blocked');
+    }
+    Future<bool> current() => db.brainWorkFenceCurrent(fence);
+    final providerKey = _providerOverride?.providerKey ?? 'tavily_layered';
     final toolIntent = PublicWebDiscoveryPolicy.toToolIntent(sourceIntent);
     final capability = await availability(
       sourceIntent: sourceIntent,
@@ -242,7 +253,7 @@ class PublicWebDiscoveryEngine {
       intent: toolIntent,
       tool: AutonomousToolKind.publicWeb,
       dedupeMaterial:
-          '${provider.providerKey}|${topic.interestKey}|${subjectiveSeed.seedHash}|'
+          '$providerKey|${topic.interestKey}|${subjectiveSeed.seedHash}|'
           '${PublicWebDiscoveryPolicy.dedupeWindow(instant)}',
       providerAvailable: true,
       screenInteractive: screenInteractive,
@@ -256,7 +267,7 @@ class PublicWebDiscoveryEngine {
       await db.recordProviderHealthEvent(ProviderHealthEvent(
         lane: 'search',
         context: 'autonomous',
-        primaryProvider: ProviderHealth.providerKey(provider.providerKey),
+        primaryProvider: ProviderHealth.providerKey(providerKey),
         primaryOutcome: 'not_called',
         finalOutcome: 'gate_blocked',
         latencyBucket: 'under_1s',
@@ -313,6 +324,11 @@ class PublicWebDiscoveryEngine {
       subjectiveSeed.seedHash,
     );
 
+    final provider = _providerOverride ?? await _configuredProvider(
+      recentMode: recentMode, current: current);
+    final stages = provider is LayeredPublicWebProvider ? provider.stages : <WebStage>[];
+    try {
+    await requireCurrentSource(current);
     final providerStarted = DateTime.now();
     final result = await provider.discover(
       query: questionPlan.query,
@@ -325,17 +341,12 @@ class PublicWebDiscoveryEngine {
     await db.recordProviderHealthEvent(ProviderHealth.webSearchEvent(
       result: result,
       context: 'autonomous',
-      elapsed: providerElapsed,
-    ));
-    await db.recordProviderHealthEvent(ProviderHealth.webCompactionEvent(
-      result: result,
-      context: 'autonomous',
-      elapsed: providerElapsed,
+      elapsed: providerElapsed, stages: stages,
     ));
     await db.recordProviderHealthEvent(ProviderHealth.webExtractionEvent(
       result: result,
       context: 'autonomous',
-      elapsed: providerElapsed,
+      elapsed: providerElapsed, stages: stages,
     ));
     await _recordCompactionTelemetry(result, instant);
     if (!result.succeeded) {
@@ -373,6 +384,14 @@ class PublicWebDiscoveryEngine {
       );
     }
 
+    final pages = await WebFirstCompaction.recover(
+      db: db, secure: secureConfig, query: questionPlan.query,
+      pages: result.candidates, current: current, stages: stages, client: ai,
+    );
+    await db.recordProviderHealthEvent(ProviderHealth.webCompactionEvent(
+      result: result, context: 'autonomous', elapsed: providerElapsed, stages: stages,
+      resultCount: pages.where((p) => p.isVerifiedRead).length,
+    ));
     final sql = await db.database;
     final sharedPages = await sql.query('public_web_candidates', columns: ['title'],
       where: "lifecycle_state = 'shared' AND COALESCE(last_viewed_at, discovered_at) >= ?",
@@ -386,11 +405,12 @@ class PublicWebDiscoveryEngine {
         apiKey: first.apiKey,
         endpoint: first.endpoint,
         client: ai,
+        secure: secureConfig, current: current, stages: stages,
         sharedHeadlines: sharedPages.map((r) => r['title'] as String? ?? '').toList(),
       );
     }
     final appraisalStarted = DateTime.now();
-    final seededCandidates = result.candidates
+    final seededCandidates = pages
         .map((candidate) => candidate.copyWith(
               motiveKind: subjectiveSeed.motiveKind,
               whyCared: subjectiveSeed.whyNow,
@@ -405,16 +425,15 @@ class PublicWebDiscoveryEngine {
           (snapshot.baselines[DriveKey.social] ?? 0.0),
       subjectiveSeed: subjectiveSeed,
     );
-    final appraisalCalled = result.candidates.any(
+    final appraisalCalled = pages.any(
       (candidate) => candidate.isVerifiedRead,
     );
     final appraisalFailed = appraisalCalled && appraised.any(
-      (candidate) => candidate.appraisalReason == 'deepseek_failure' ||
-          candidate.appraisalReason == 'deepseek_not_configured' ||
-          candidate.appraisalReason == 'invalid_items' ||
-          candidate.appraisalReason == 'empty_items',
+      (candidate) => candidate.isVerifiedRead && candidate.semanticState == 'pending_appraisal' &&
+          WebReadFailure.missingAppraisal(candidate.appraisalReason),
     );
-    await db.recordProviderHealthEvent(ProviderHealthEvent(
+    await requireCurrentSource(current);
+    await db.recordProviderHealthEvent(ProviderHealth.withWebStages(ProviderHealthEvent(
       lane: 'appraisal',
       context: 'autonomous',
       primaryProvider: 'deepseek',
@@ -441,7 +460,8 @@ class PublicWebDiscoveryEngine {
         DateTime.now().difference(appraisalStarted),
       ),
       createdAt: instant,
-    ));
+    ), stages, resultCount: appraised.where((page) =>
+      page.isVerifiedRead && page.semanticState != 'pending_appraisal').length));
     final kept = appraised
         .where(
           (candidate) =>
@@ -457,18 +477,21 @@ class PublicWebDiscoveryEngine {
       _appraisalCounts(appraised),
     );
     if (kept.isEmpty) {
+      final failed = !appraisalCalled && (pages.any(
+          (page) => page.readState == 'summary_failed') ||
+          result.extractionAttempted && !result.extractionSucceeded);
       final completed = await coordinator.completeWithoutSatisfaction(
         run: run,
         runToken: runToken,
-        status: AutonomousActionStatus.noResult,
-        outcome: AutonomousOutcomeKind.noUsefulResult,
+        status: failed ? AutonomousActionStatus.failed : AutonomousActionStatus.noResult,
+        outcome: failed ? AutonomousOutcomeKind.providerFailure : AutonomousOutcomeKind.noUsefulResult,
         now: DateTime.now(),
       );
       if (completed) {
-        await _recordRuntime(at: instant, outcome: 'appraised_discard');
+        await _recordRuntime(at: instant, outcome: failed ? 'provider_failure' : 'appraised_discard');
       }
       return PublicWebDiscoveryDecision(
-        state: completed ? 'appraised_discard' : 'ownership_lost',
+        state: !completed ? 'ownership_lost' : failed ? 'provider_failure' : 'appraised_discard',
       );
     }
 
@@ -519,6 +542,15 @@ class PublicWebDiscoveryEngine {
     return const PublicWebDiscoveryDecision(
       state: 'duplicate_or_ownership_lost',
     );
+    } on GenerationSuspendedByRuntimeGateException {
+      final stopped = await coordinator.completeWithoutSatisfaction(
+        run: run, runToken: runToken, status: AutonomousActionStatus.cancelled,
+        outcome: AutonomousOutcomeKind.cancelled, now: DateTime.now());
+      return PublicWebDiscoveryDecision(state: stopped ? 'cancelled_before_commit' : 'ownership_lost');
+    } finally {
+      if (_providerOverride == null && provider is LayeredPublicWebProvider) provider.close();
+      if (await current()) await WebTrace.record(db, stages, context: 'autonomous');
+    }
   }
 
   String _appraisalCounts(List<PublicWebCandidateDraft> candidates) {
@@ -531,16 +563,19 @@ class PublicWebDiscoveryEngine {
     return keys.map((key) => '$key:${counts[key]}').join(',');
   }
 
-  Future<PublicWebProvider> _configuredProvider({bool recentMode = false}) async {
+  Future<PublicWebProvider> _configuredProvider({
+    bool recentMode = false, required Future<bool> Function() current,
+  }) async {
     final agnesEnabled =
         (await db.getSetting('agnes_web_compaction_enabled')) != '0';
-    final agnes = await secureConfig.readAgnesProfile();
+    final agnes = agnesEnabled ? await secureConfig.readAgnesProfile() : null;
     return LayeredPublicWebProvider(
+      recovery: WebTrace.recovery(db, secureConfig, allowed: current),
       recentMode: recentMode,
       tavilyApiKey: await secureConfig.readTavilyApiKey() ?? '',
-      agnesApiKey: agnes.apiKey,
-      agnesEndpoint: agnes.endpoint,
-      agnesModel: agnes.model,
+      agnesApiKey: agnes?.apiKey ?? '',
+      agnesEndpoint: agnes?.endpoint ?? '',
+      agnesModel: agnes?.model ?? '',
       agnesEnabled: agnesEnabled,
       extraSources: await db.getSetting('public_web_extra_sources') ?? '',
     );

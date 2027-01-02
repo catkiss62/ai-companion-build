@@ -1,3 +1,4 @@
+import 'web_trace.dart';
 import 'island_usage.dart';
 import 'daily_spend.dart';
 import '../fishbowl/island_service.dart';
@@ -1176,6 +1177,8 @@ class PreflightDiagnosticsService {
         'publicWebCandidates': publicWebCandidates,
         'companionAlbum': companionAlbum,
         'providerHealth': providerHealth,
+        'webStageHistory': await WebTrace.recent(db),
+        'deepSeekWebRecoveryEnabled': await db.getSetting(WebTrace.recoverySetting) == '1',
         'proactivePolicy': proactivePolicy,
         'proactiveSceneContinuity': _safeJsonObject(
           await db.getSetting('proactive_scene_continuity_last_v1') ?? '',
@@ -2326,7 +2329,23 @@ class PreflightDiagnosticsService {
     try {
       final value = jsonDecode(await db.getSetting(setting) ?? '{}');
       if (value is! Map) return const {};
+      final web = value['webDelivery'];
+      // A restored settings row is untrusted. Keep only counts and bounded
+      // numeric part positions, never the source object, URL or page text.
       return {
+        if (web is Map) 'webDelivery': {
+          for (final key in ['pageCount', 'wholePages', 'estimatedRoom'])
+            if (web[key] is int && (web[key] as int) >= 0 && (web[key] as int) <= 98304)
+              key: web[key],
+          if (web['coverage'] is List) 'coverage': [
+            for (final page in (web['coverage'] as List).whereType<Map>().take(48))
+              {
+                for (final key in ['parts', 'excerpts'])
+                  if (page[key] is List) key: (page[key] as List).whereType<int>()
+                      .where((n) => n > 0 && n <= 128).take(128).toList(),
+              },
+          ],
+        },
         for (final key in ['lane', 'provider', 'configuredProvider', 'phase', 'errorType', 'streamEndReason'])
           key: value[key]?.toString().substring(0,
               min(96, value[key]?.toString().length ?? 0)) ?? '',

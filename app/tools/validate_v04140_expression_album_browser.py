@@ -48,7 +48,10 @@ for needle in (
     "candidate.isVerifiedRead",
 ):
     require(database, needle, "explicit browser history")
-require(runner, "DeepSeekPublicWebAppraiser", "user web semantic appraisal")
+lookup = runner.split("Future<AgentToolResult> _searchWeb(", 1)[1].split("Future<AgentToolResult> _readRules", 1)[0]
+require(lookup, "originalOnly: true", "direct user search must preserve extracted evidence")
+require(lookup, "webEvidence:", "user web evidence for writer handoff")
+assert "DeepSeekPublicWebAppraiser" not in lookup and "readAgnesProfile" not in lookup
 require(runner, "recordUserTurnBrowserVisits", "user web browser persistence")
 require(database, "'browserHistory':", "browser origin diagnostics")
 

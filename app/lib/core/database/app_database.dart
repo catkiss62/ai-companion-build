@@ -1,3 +1,4 @@
+import '../autonomy/web_page_evidence.dart';
 import '../fishbowl/island_keepsakes.dart';
 import 'dart:async';
 import 'dart:io' show Directory, Platform;
@@ -15077,12 +15078,13 @@ class AppDatabase {
     return result;
   }
 
-  /// Persists only verified, semantically accepted results from an explicit
-  /// user-turn web tool. These rows are browser history, not autonomous runs:
-  /// they consume no Desire budget and cannot become proactive candidates.
+  /// User-requested originals need no autonomous interest or sharing decision.
+  /// These browser visits retain their unappraised state, consume no Desire
+  /// budget and cannot become proactive candidates.
   Future<int> recordUserTurnBrowserVisits({
     required String eventId,
     required List<PublicWebCandidateDraft> candidates,
+    bool includeOriginals = false,
     DateTime? now,
   }) async {
     if (candidates.isEmpty) return 0;
@@ -15101,9 +15103,13 @@ class AppDatabase {
       var stored = 0;
       for (final candidate in candidates.take(3)) {
         final uri = Uri.tryParse(candidate.url);
-        if (!candidate.isVerifiedRead ||
-            !const <String>{'valid', 'history_only'}
-                .contains(candidate.semanticState) ||
+        final accepted = candidate.isVerifiedRead &&
+            const {'valid', 'history_only'}.contains(candidate.semanticState);
+        final original = includeOriginals && candidate.readState == 'extracted' &&
+            candidate.semanticState == 'unappraised' &&
+            candidate.readAt != null &&
+            WebPageEvidence.rejection(candidate.pageBody) == null;
+        if ((!accepted && !original) ||
             candidate.title.trim().isEmpty ||
             candidate.sourceDomain.trim().isEmpty ||
             uri == null ||
@@ -15120,7 +15126,7 @@ class AppDatabase {
           <String, Object?>{
             'id': id,
             'title': _bounded(candidate.title.trim(), 240),
-            'summary': _bounded(candidate.summary.trim(), 1800),
+            'summary': original ? '已取得网页原文，未做自主整理或兴趣判断。' : _bounded(candidate.summary.trim(), 1800),
             'url': candidate.url,
             'source_domain': candidate.sourceDomain,
             'provider': candidate.provider,

@@ -95,7 +95,35 @@ class ReadInstruction {
       r'(?:联网|上网|(?:查|搜|搜索|打开|读|读取|访问|刷新)(?:一下)?(?:公开)?(?:网页|网站|网址|网络))');
   static final _allowWeb = RegExp(
       r'^(?:这次|现在|还是|改成|改为)?(?:请|可以|允许|帮我|直接|重新)*(?:上网|联网)(?:查|看|搜|读|吧|了|$)');
-  late final bool noWeb = _deniesWeb();
+  // Limit public-page reads independently of room transcripts. A later
+  // explicit request for the page can reopen reading in this turn.
+  late final String webInstruction = instructionText.replaceAll(_quotes, ' ');
+  late final bool webSummaryOnly = _webSummaryLimit();
+  late final String webEngineOnly = RegExp(
+    r'(?:只|仅)(?:允许|能)?(?:使用|用|走)\s*(百度|Tavily)', caseSensitive: false,
+  ).allMatches(webInstruction).lastOrNull?[1]?.toLowerCase() ?? '';
+  late final bool noOfficialWebRecovery = webEngineOnly.isNotEmpty || RegExp(
+    r'(?:只|仅)(?:允许|能)?(?:使用|用|走)\s*(?:订阅|M\s*Plan)|'
+    r'(?:别|不用|禁止|不要)(?:再)?(?:使用|用|走)?(?:官方补查|官方搜索|DeepSeek补查|付费补查)',
+    caseSensitive: false,
+  ).hasMatch(webInstruction);
+  bool _webSummaryLimit() {
+    var limited = false;
+    for (final raw in webInstruction.split(split)) {
+      final clause = raw.replaceAll(RegExp(r'\s+'), '');
+      if (RegExp(r'对谈|房间|群聊|档案|记忆').hasMatch(clause) &&
+          !RegExp(r'网页|网址|网站|搜索结果').hasMatch(clause)) continue;
+      if (RegExp(r'(?:只|仅)(?:要|看|读|查|需|用)(?:看|读)?(?:已有的?|网页的?|搜索(?:结果)?的?)?(?:摘要|片段|标题)|(?:不要|禁止|别|不许|不用)(?:再)?(?:点开|打开|抓取|读|读取|查阅)(?:网页)?(?:原文|正文|全文)').hasMatch(clause)) {
+        limited = true;
+      } else if (RegExp(r'^(?:现在|还是|改成|改为|可以|请|再)*(?:打开|读|读取|看|通读)(?:网页)?(?:原文|正文|全文)').hasMatch(clause)) {
+        limited = false;
+      }
+    }
+    return limited;
+  }
+
+  late final bool noWeb = _deniesWeb() ||
+      RegExp(r'(?:禁止|不要|不得|不允许)(?:将[^。！？]{0,15})?外发').hasMatch(webInstruction);
   bool _deniesWeb() {
     var denied = false;
     for (final raw in instructionText.split(split)) {
@@ -172,6 +200,7 @@ class ReadInstruction {
   }
 
   bool blocks(String id) => noTools ||
+      (id == 'public_web.read' && (webSummaryOnly || webEngineOnly == '百度')) ||
       (noWeb && (id.startsWith('public_web.') || id == 'image.find_and_save' || id == 'image.web_send')) ||
       (id == 'system_self.read' && noSystem) ||
       ((id == 'memory.search' || id.startsWith('chat_history.')) && noMemory) ||

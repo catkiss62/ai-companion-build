@@ -102,6 +102,7 @@ import '../storage/secure_config.dart';
 import '../platform/android_bridge.dart';
 import 'chat_api_provider.dart';
 import 'deepseek_client.dart';
+import 'web_answer_evidence.dart';
 import 'dialogue_expression_plan.dart';
 import 'final_reply_failure_policy.dart';
 import 'generation_cancellation.dart';
@@ -377,6 +378,9 @@ class DurableGenerationRunner {
         runToken: job.runToken, reason: 'attempt_fence_unavailable');
       return const GenerationRunResult(status: 'suspended');
     }
+    // The job id survives regeneration. A new attempt must re-establish
+    // permission and provenance before it can follow a previously seen URL.
+    agentToolRunner.clearWebAttempt(job.id);
     final pendingMediaOwner = PendingMediaOwner.generation(originalAttempt);
 
     var lastCheckpoint = DateTime.now();
@@ -1259,7 +1263,14 @@ class DurableGenerationRunner {
         // A tool planning request and its later answer have separate budgets.
         // Track the actual author of each response, including a first-channel
         // planning result reused as a standalone answer.
-        final session = FirstChannelSession();
+        final webReceipts = <WebAnswerReceipt>[
+          if (usageLane == 'final_reply' && !expressingIsland)
+            for (final result in agentToolResults)
+              if (result.succeeded && result.webEvidence.isNotEmpty)
+                (prompt: result.promptData, pages: result.webEvidence),
+        ];
+        final web = webReceipts.isEmpty ? null : WebAnswerEvidence(webReceipts);
+        final session = web == null ? FirstChannelSession() : WebAnswerSession(web);
         final second = requestProvider?.isGeminiRelay == true;
         var reasoning = '';
         var content = '';
@@ -1297,6 +1308,7 @@ class DurableGenerationRunner {
             await db.setSetting('generation_request_state_v1', jsonEncode({
               'jobId': job.id,
               'lane': usageLane,
+              if (web?.diagnostic != null) 'webDelivery': web!.diagnostic,
               'provider': allowThird ? (phase == 'waiting' || finalRoute.currentProvider.isEmpty
                   ? 'routing' : finalRoute.currentProvider)
                 : session.provider ?? (requestProvider ?? ChatApiProvider.deepSeek).name,
@@ -1497,7 +1509,7 @@ class DurableGenerationRunner {
           }
           streamEndedMs = requestClock.elapsedMilliseconds;
           await recordRequest('stream_ended');
-          submittedMessages = messages;
+          submittedMessages = web?.submitted ?? messages;
           if (usageLane != 'agent_tool_planning') {
             recordCommitTiming = () => recordRequest('committed');
           }

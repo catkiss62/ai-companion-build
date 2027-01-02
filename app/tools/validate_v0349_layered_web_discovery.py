@@ -32,7 +32,7 @@ assert "api.tavily.com" in provider
 assert "'include_domains': includeDomains" in provider
 assert "_search(normalized)" in provider
 assert "WikimediaPublicWebProvider()" in provider
-assert "agnes-2.5-flash" in provider
+assert "agnes-3.0-flash" in provider and "agnes-3.0-flash" in secure
 assert "不可信的公开网页搜索片段" in provider
 assert "聊天、记忆" not in provider  # prompts must not contain private payloads
 assert "parseExtraSourceDomains" in provider

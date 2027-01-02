@@ -1,3 +1,4 @@
+import '../autonomy/web_page_evidence.dart';
 import '../models/message_attachment.dart';
 import '../memory/turn_recall_trace.dart' show MemoryToolLine;
 import '../database/conversation_source_store.dart';
@@ -160,6 +161,7 @@ class AgentToolResult {
     this.submittedArguments = const <String, Object?>{},
     this.historySources = const <QualifiedConversationSource>[],
     this.memoryToolLines = const [],
+    this.webEvidence = const [],
     this.valleyFish,
     this.valleyDetails = const [],
     this.valleyCurrent,
@@ -199,6 +201,8 @@ class AgentToolResult {
   /// They never authorize actions or become fresh memory evidence.
   final List<QualifiedConversationSource> historySources;
   final List<MemoryToolLine> memoryToolLines;
+  // Only live, authorized page reads for this generation. Never persisted.
+  final List<WebPageSource> webEvidence;
   final QqContextEvidence? qqEvidence;
 
   bool get succeeded => status == AgentToolStatus.succeeded;

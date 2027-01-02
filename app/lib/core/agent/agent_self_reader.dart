@@ -170,7 +170,7 @@ class AgentSelfReader {
       id: 'proactive_web',
       title: '主动联系与公开网页',
       status: 'implemented',
-      detail: '主动联系由 Desire/Thought/Intent/Gate 决定；公开网页先搜索网址，再读取完整清洗正文、整理概要并由主模型分别判断语义、兴趣、学习与分享价值。自主问题从她此刻的 Desire 与脱敏主观种子自然生长；成熟兴趣消费注入当前已暂停。分享前会重新读取来源。',
+      detail: '主动联系由 Desire/Thought/Intent/Gate 决定；聊天查证按需取原文、来源和目录，可追读。只取得线索或部分原文时说明范围。开启官方补查后，故障时可补搜或补读。自主发现另行整理，Agnes 不可用时可由第一通道接手。主模型判断语义、兴趣、学习与分享价值。自主问题从她此刻的 Desire 与脱敏主观种子自然生长；成熟兴趣消费注入当前已暂停。分享前会重新读取来源。',
     ),
     AgentSystemFact(
       id: 'phone_album',
@@ -416,6 +416,7 @@ system_self.read 是本轮真实执行的本地只读接口，不是根据上下
 
   static String _fallbackToolTitle(String id) => switch (id) {
         'public_web.search' => '搜索公开网页',
+        'public_web.read' => '读取网页原文',
         'public_web' => '公开网页',
         'screen_observation.inspect' || 'screen_observation' => '当前屏幕观察',
         'video_understanding.inspect' || 'video_understanding' => '视频理解',

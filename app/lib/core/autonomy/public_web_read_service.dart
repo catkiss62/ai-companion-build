@@ -11,8 +11,11 @@ import '../storage/secure_config.dart';
 import 'layered_public_web_provider.dart';
 import 'public_web_deepseek_appraiser.dart';
 import 'public_web_share_contract.dart';
+import 'public_web_topic.dart';
 import 'web_page_evidence.dart';
 import 'web_read_failure.dart';
+import 'public_web_first_channel.dart';
+import '../diagnostics/web_trace.dart';
 
 typedef WebCandidateReader =
     Future<PublicWebCandidateDraft> Function(
@@ -36,6 +39,11 @@ class PublicWebReadService {
   final WebCandidateReader? reader;
   final BrainWorkFence? workFence;
 
+  /// Sufficient for quoting current public text, never for autonomous use.
+  static bool hasBody(PublicWebCandidateDraft page) =>
+      const {'extracted', 'summary_failed', 'verified'}.contains(page.readState) &&
+      WebPageEvidence.rejection(page.pageBody) == null;
+
   static bool usable(PublicWebCandidateDraft page) =>
       page.isVerifiedRead &&
       WebPageEvidence.rejection(page.pageBody) == null &&
@@ -51,6 +59,7 @@ class PublicWebReadService {
     String? selectedShareCandidateId,
     String? selectedShareThoughtId,
     bool allowRefresh = true,
+    List<String> allowedDomains = const [],
     String query = '',
     GenerationCancellationToken? cancellation,
     int limit = 5,
@@ -75,10 +84,16 @@ class PublicWebReadService {
             where: 'id = ?', whereArgs: [id], limit: 1);
         if (rows.isEmpty) continue;
         final row = rows.single;
+        if (allowedDomains.isNotEmpty) {
+          final uri = PublicWebTopic.publicPage(row['url'] as String? ?? '');
+          if (uri == null || !PublicWebTopic.matchesDomain(uri.host, allowedDomains)) continue;
+        }
         if (!allowRefresh) {
           final readAt = (row['read_at'] as num?)?.toInt();
           if (readAt == null || !WebPageEvidence.fresh(row['page_body'] as String? ?? '',
-              DateTime.fromMillisecondsSinceEpoch(readAt), now)) continue;
+              DateTime.fromMillisecondsSinceEpoch(readAt), now)) {
+            continue;
+          }
         }
         if (id == shareId) {
           // An explicit new-share request must not fall back to history and
@@ -135,47 +150,74 @@ class PublicWebReadService {
     PublicWebCandidateDraft source, {
     required String query,
     GenerationCancellationToken? cancellation,
+    bool immediate = false,
+    DeepSeekWebRecovery? recovery,
+    void Function(List<WebStage>)? onStages,
+    Future<bool> Function()? sourceCurrent,
   }) async {
     cancellation?.throwIfCancelled();
     if (reader != null) return reader!(source, query, cancellation);
-    final agnes = await secureConfig.readAgnesProfile();
+    Future<bool> current() async => !(cancellation?.isCancelled ?? false) &&
+        (workFence == null ? await db.brainWorkAllowed() : await db.brainWorkFenceCurrent(workFence!)) &&
+        (await sourceCurrent?.call() ?? true);
+    final enabled = !immediate && (await db.getSetting('agnes_web_compaction_enabled')) != '0';
+    final agnes = enabled ? await secureConfig.readAgnesProfile() : null;
     final provider = LayeredPublicWebProvider(
+      originalOnly: immediate,
+      recovery: recovery ?? WebTrace.recovery(db, secureConfig, allowed: current),
       tavilyApiKey: await secureConfig.readTavilyApiKey() ?? '',
-      agnesApiKey: agnes.apiKey,
-      agnesEndpoint: agnes.endpoint,
-      agnesModel: agnes.model,
-      agnesEnabled:
-          (await db.getSetting('agnes_web_compaction_enabled')) != '0',
+      agnesApiKey: agnes?.apiKey ?? '',
+      agnesEndpoint: agnes?.endpoint ?? '',
+      agnesModel: agnes?.model ?? '',
+      agnesEnabled: enabled,
     );
-    final page = await provider.rereadCandidate(
-      candidate: source,
-      query: query,
-      now: DateTime.now(),
-      cancellationToken: cancellation,
-    );
-    if (!page.isVerifiedRead) return page;
-    final first = await secureConfig.readFirstProfile();
-    final judged =
-        await DeepSeekPublicWebAppraiser(
-          model: await FirstChannelModel.read(db),
-          apiKey: first.apiKey,
-          endpoint: first.endpoint,
-          client: ai,
-        ).appraise(
-          query: query,
-          candidates: [page],
-          sourceIntent: const DesireIntent(
-            drive: DriveKey.curiosity,
-            score: 1,
-            reason: 'source_read_before_use',
-            wantAction: 'answer_user_with_tool',
-            reasonSource: 'public_web_read',
-          ),
-          socialExcess: 0,
-          cancellationToken: cancellation,
-        );
-    cancellation?.throwIfCancelled();
-    return judged.single;
+    try {
+      cancellation?.throwIfCancelled();
+      await requireCurrentSource(current);
+      final extracted = await provider.rereadCandidate(
+        candidate: source,
+        query: query,
+        now: DateTime.now(),
+        cancellationToken: cancellation,
+      );
+      cancellation?.throwIfCancelled();
+      if (immediate) return extracted;
+      final page = (await WebFirstCompaction.recover(
+        db: db, secure: secureConfig, query: query, pages: [extracted],
+        current: current, stages: provider.stages, client: ai, cancellation: cancellation,
+      )).single;
+      if (!page.isVerifiedRead) return page;
+      final first = await secureConfig.readFirstProfile();
+      final judged =
+          await DeepSeekPublicWebAppraiser(
+            model: await FirstChannelModel.read(db),
+            apiKey: first.apiKey,
+            endpoint: first.endpoint,
+            client: ai,
+            secure: secureConfig, current: current, stages: provider.stages,
+          ).appraise(
+            query: query,
+            candidates: [page],
+            sourceIntent: const DesireIntent(
+              drive: DriveKey.curiosity,
+              score: 1,
+              reason: 'source_read_before_use',
+              wantAction: 'answer_user_with_tool',
+              reasonSource: 'public_web_read',
+            ),
+            socialExcess: 0,
+            cancellationToken: cancellation,
+          );
+      cancellation?.throwIfCancelled();
+      return judged.single;
+    } finally {
+      provider.close();
+      if (onStages != null) {
+        onStages(provider.stages);
+      } else {
+        await WebTrace.record(db, provider.stages, context: immediate ? 'user_turn' : 'share_refresh');
+      }
+    }
   }
 
   Future<bool> refreshForUse(
@@ -193,8 +235,9 @@ class PublicWebReadService {
           'discarded',
           'declined',
           'share_staging',
-        }.contains(source.appraisalState))
+        }.contains(source.appraisalState)) {
       return false;
+    }
     final instant = now ?? DateTime.now();
     if (usable(source) &&
         WebPageEvidence.fresh(source.pageBody, source.readAt, instant)) {
@@ -202,12 +245,17 @@ class PublicWebReadService {
     }
     final refreshed = await read(
       source,
-      query: query.isNotEmpty
-          ? query
-          : source.searchQuery.isNotEmpty
-          ? source.searchQuery
-          : source.title,
+      // Re-read only the public topic. The latest private turn belongs in
+      // local excerpt ranking, never in a third-party summarization request.
+      query: source.searchQuery.isNotEmpty ? source.searchQuery : source.title,
       cancellation: cancellation,
+      sourceCurrent: () async {
+        final saved = await db.publicWebCandidateReadSnapshot(id);
+        return saved != null && saved.materialHash == snapshot!.materialHash &&
+            saved.draft.appraisalState == source.appraisalState &&
+            saved.draft.readState == source.readState &&
+            saved.draft.semanticState == source.semanticState;
+      },
     );
     cancellation?.throwIfCancelled();
     if (!usable(refreshed)) return false;

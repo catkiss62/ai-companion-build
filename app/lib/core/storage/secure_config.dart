@@ -40,7 +40,7 @@ class SecureConfig {
   static const _weatherBinding = 'qweather_confirmed_origin_v1';
   static const defaultAgnesEndpoint =
       'https://apihub.agnes-ai.com/v1/chat/completions';
-  static const defaultAgnesModel = 'agnes-2.5-flash';
+  static const defaultAgnesModel = 'agnes-3.0-flash';
 
   final FlutterSecureStorage _storage;
 

@@ -1,4 +1,7 @@
 import '../ai/first_channel_model.dart';
+import '../diagnostics/web_trace.dart';
+import 'public_web_first_channel.dart';
+import 'web_read_failure.dart';
 import '../ai/deepseek_client.dart';
 import '../database/app_database.dart';
 import '../database/brain_work_fence.dart';
@@ -108,27 +111,43 @@ class PublicWebShareCoordinator {
         refreshed: refreshed, eligible: eligible) && eligible;
     }
     final healthEvents = <ProviderHealthEvent>[];
-    final agnes = await secureConfig.readAgnesProfile();
+    Future<bool> authorized() async =>
+        (await db.getSetting('public_web_discovery_enabled')) != '0' &&
+        await (await db.database).transaction((txn) =>
+            claimed.matches(txn, checkOriginalMaterial: true));
+    if (!await authorized()) return false;
+    final enabled = (await db.getSetting('agnes_web_compaction_enabled')) != '0';
+    final agnes = enabled ? await secureConfig.readAgnesProfile() : null;
     final provider = LayeredPublicWebProvider(
+      recovery: WebTrace.recovery(db, secureConfig, allowed: authorized),
       tavilyApiKey: await secureConfig.readTavilyApiKey() ?? '',
-      agnesApiKey: agnes.apiKey,
-      agnesEndpoint: agnes.endpoint,
-      agnesModel: agnes.model,
-      agnesEnabled:
-          (await db.getSetting('agnes_web_compaction_enabled')) != '0',
+      agnesApiKey: agnes?.apiKey ?? '',
+      agnesEndpoint: agnes?.endpoint ?? '',
+      agnesModel: agnes?.model ?? '',
+      agnesEnabled: enabled,
       extraSources: await db.getSetting('public_web_extra_sources') ?? '',
     );
+    final query = original.searchQuery.isEmpty ? original.title : original.searchQuery;
     final rereadStarted = DateTime.now();
-    final reread = await provider.rereadCandidate(
-      candidate: original,
-      query: original.searchQuery.isEmpty ? original.title : original.searchQuery,
-      now: instant,
-    );
+    final PublicWebCandidateDraft primary;
+    try {
+      primary = await provider.rereadCandidate(
+        candidate: original,
+        query: query,
+        now: instant,
+      );
+    } finally {
+      provider.close();
+    }
+    final reread = (await WebFirstCompaction.recover(
+      db: db, secure: secureConfig, query: query, pages: [primary],
+      current: authorized, stages: provider.stages, client: ai,
+    )).single;
     final rereadElapsed = DateTime.now().difference(rereadStarted);
     final extracted = reread.readState == 'extracted' ||
         reread.readState == 'summary_failed' ||
         reread.readState == 'verified';
-    healthEvents.add(ProviderHealthEvent(
+    healthEvents.add(ProviderHealth.withWebStages(ProviderHealthEvent(
       lane: 'extraction',
       context: 'share_refresh',
       primaryProvider: 'tavily',
@@ -140,11 +159,11 @@ class PublicWebShareCoordinator {
       resultCount: extracted ? 1 : 0,
       latencyBucket: ProviderHealth.latencyBucket(rereadElapsed),
       createdAt: instant,
-    ));
-    final compacted = reread.isVerifiedRead;
+    ), provider.stages));
+    final compacted = primary.isVerifiedRead;
     final compactionNotConfigured =
-        reread.appraisalReason == 'agnes_not_configured';
-    healthEvents.add(ProviderHealthEvent(
+        primary.appraisalReason == 'agnes_not_configured';
+    healthEvents.add(ProviderHealth.withWebStages(ProviderHealthEvent(
       lane: 'compaction',
       context: 'share_refresh',
       primaryProvider: 'agnes',
@@ -157,7 +176,7 @@ class PublicWebShareCoordinator {
                   : 'not_called',
       primaryErrorCategory: compacted
           ? 'none'
-          : ProviderHealth.errorCategory(reread.appraisalReason),
+          : ProviderHealth.errorCategory(primary.appraisalReason),
       finalProvider: compacted ? 'agnes' : 'none',
       finalOutcome: compacted
           ? 'success'
@@ -166,10 +185,10 @@ class PublicWebShareCoordinator {
               : extracted
                   ? 'failed'
                   : 'not_called',
-      resultCount: compacted ? 1 : 0,
+      resultCount: reread.isVerifiedRead ? 1 : 0,
       latencyBucket: ProviderHealth.latencyBucket(rereadElapsed),
       createdAt: instant,
-    ));
+    ), provider.stages));
     final drive = DriveKey.values.firstWhere(
       (item) => item.name == original.driveKey,
       orElse: () => DriveKey.curiosity,
@@ -179,11 +198,11 @@ class PublicWebShareCoordinator {
       model: await FirstChannelModel.read(db),
       apiKey: first.apiKey,
       endpoint: first.endpoint,
-      client: ai,
+      client: ai, secure: secureConfig, current: authorized, stages: provider.stages,
     );
     final appraisalStarted = DateTime.now();
     final appraised = await appraiser.appraise(
-      query: original.searchQuery.isEmpty ? original.title : original.searchQuery,
+      query: query,
       candidates: <PublicWebCandidateDraft>[reread],
       sourceIntent: DesireIntent(
         drive: drive,
@@ -196,12 +215,11 @@ class PublicWebShareCoordinator {
     );
     final current = appraised.single;
     final appraisalCalled = reread.isVerifiedRead;
-    final appraisalFailed = appraisalCalled &&
-        (current.appraisalReason == 'deepseek_failure' ||
-        current.appraisalReason == 'deepseek_not_configured' ||
-        current.appraisalReason == 'invalid_items' ||
-        current.appraisalReason == 'empty_items');
-    healthEvents.add(ProviderHealthEvent(
+    final appraisalFailed = appraisalCalled && current.semanticState == 'pending_appraisal' &&
+        WebReadFailure.missingAppraisal(current.appraisalReason);
+    if (!await authorized()) return false;
+    await WebTrace.record(db, provider.stages, context: 'share_refresh');
+    healthEvents.add(ProviderHealth.withWebStages(ProviderHealthEvent(
       lane: 'appraisal',
       context: 'share_refresh',
       primaryProvider: 'deepseek',
@@ -223,7 +241,7 @@ class PublicWebShareCoordinator {
         DateTime.now().difference(appraisalStarted),
       ),
       createdAt: instant,
-    ));
+    ), provider.stages));
     final eligible = current.isVerifiedRead &&
         current.semanticState == 'valid' &&
         current.shareScore >= 0.68 &&

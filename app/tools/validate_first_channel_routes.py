@@ -40,7 +40,17 @@ for path in lib.rglob('*.dart'):
         assert name in {'core/ai/first_channel_route.dart','core/ai/m_plan_quota.dart','core/diagnostics/daily_spend.dart'}, name
     if re.search(r'api\.deepseek\.com', src) and 'Authorization' in src:
         assert name in {'core/ai/deepseek_client.dart', 'core/ai/deepseek_balance.dart',
-                        'features/video/video_reader.dart'}, name
+                        'features/video/video_reader.dart', 'core/autonomy/deepseek_web_recovery.dart'}, name
+        if name == 'core/autonomy/deepseek_web_recovery.dart':
+            # Separate first-party tools, with no model/relay credentials.
+            for guard in ('await allowed()', 'await _secure.readFirstProfile()',
+                          "endpoint.host != 'api.deepseek.com'", "endpoint.scheme != 'https'",
+                          'endpoint.port != 443', 'followRedirects = false',
+                          "Uri.https('api.deepseek.com', '/v1/tools/$tool')",
+                          "_post(provider._client, provider._token, 'search'",
+                          "_post(provider._client, provider._token, 'fetch'"):
+                assert guard in src, f'{name} lost {guard}'
+            assert 'chat/completions' not in src and 'readFirstPlanRaw' not in src
 assert seen == third, seen
 for name, markers in {
     'core/ai/deepseek_client.dart': ('session.stream<DeepSeekDelta>', 'session.request<', 'FirstChannelFailure.checkFrame'),

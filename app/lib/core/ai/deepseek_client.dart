@@ -17,6 +17,7 @@ import 'optional_tool_compatibility.dart';
 import '../storage/secure_config.dart';
 import 'third_channel_client.dart';
 import 'third_channel_config.dart';
+import 'web_answer_evidence.dart';
 
 class DeepSeekToolCallDelta {
   const DeepSeekToolCallDelta({
@@ -150,6 +151,13 @@ class SourceCheckedSession extends FirstChannelSession {
   final Future<bool> Function() sourceCurrent;
 }
 
+/// A final writer may switch providers. Keep original sources on this one
+/// attempt only. Planning, unrelated calls and explicit dialogue are unchanged.
+class WebAnswerSession extends FirstChannelSession {
+  WebAnswerSession(this.evidence);
+  final WebAnswerEvidence evidence;
+}
+
 class DeepSeekClient {
   static Future<void> Function(Map<String, Object?> attempt)? planCostRecorder;
   Future<void> _planCost(Map<String, Object?> attempt) async {
@@ -201,6 +209,7 @@ class DeepSeekClient {
   Future<ThirdChannelResponse?> tryThirdChannel({
     required List<Map<String, Object?>> messages,
     required FinalReplyRoute route,
+    WebAnswerEvidence? webEvidence,
     SecureConfig? secure,
     List<Map<String, Object?>> tools = const [], String? toolChoice,
     int? maxTokens,
@@ -219,7 +228,9 @@ class DeepSeekClient {
     if (!config.enabled) return null;
     route.thirdAttempted = true;
     route.currentProvider = 'third_channel';
-    final prompt = FinalReplyRoute.prepareMessages(messages);
+    final prepared = FinalReplyRoute.prepareMessages(messages);
+    final prompt = webEvidence?.prepare(prepared, model: config.requestedModel,
+        tools: tools, outputTokens: maxTokens ?? 8192) ?? prepared;
     final shape = _promptShape(prompt, tools);
     Future<bool> valid() async =>
       (current == null || await current()) &&
@@ -276,8 +287,10 @@ class DeepSeekClient {
     FirstChannelRole firstChannelRole = FirstChannelRole.first,
     FirstChannelSession? firstChannelSession,
   }) async* {
+    final webEvidence = firstChannelSession is WebAnswerSession ? firstChannelSession.evidence : null;
     if (finalReplyRoute != null) {
       final third = await tryThirdChannel(messages: messages, route: finalReplyRoute,
+        webEvidence: webEvidence,
         secure: thirdChannelSecure, current: thirdChannelCurrent, sourceCurrent: sourceCurrent,
         tools: tools, toolChoice: toolChoice, maxTokens: maxTokens,
         cancellationToken: thirdCancellationToken ?? cancellationToken, usageLane: usageLane, usageExecutionId: usageExecutionId);
@@ -310,7 +323,10 @@ class DeepSeekClient {
           }
           finalReplyRoute.currentProvider = target.isPlan ? FirstChannelPlan.provider : provider.name;
         }
-        return _streamOnce(target: target, provider: provider, messages: messages,
+        final grounded = webEvidence?.prepare(messages, model: target.model,
+            tools: tools, outputTokens: maxTokens ?? 8192, plan: target.isPlan,
+            official: !provider.isGeminiRelay && isOfficialEndpoint(target.endpoint));
+        return _streamOnce(target: target, provider: provider, messages: grounded ?? messages,
           sourceCurrent: sourceCurrent,
           effort: effort, thinking: thinking, maxTokens: maxTokens,
           tools: tools, toolChoice: toolChoice, cancellationToken: cancellationToken,

@@ -68,13 +68,16 @@ void main() {
           selectedPublicWebCandidateId:id);
       return built.messages.map((m)=>m['content']).join('\n');
     }
-    for (final raw in ['不要联网，只查聊天记录', '不用任何工具，只聊聊天']) {
+    for (final raw in ['不要联网，只查聊天记录', '不用任何工具，只聊聊天',
+        '只看搜索摘要', '只查B站的座头鲸', '不要官方补查']) {
       expect(await prompt(raw), isNot(contains(body)));
       expect(reads, 0);
     }
     expect(await prompt('这次可以上网查座头鲸的歌声'), contains('unexpected-network-739'));
     expect(reads, 1);
     expect(await prompt('不要联网，只用已有资料'), contains('unexpected-network-739'));
+    expect(await prompt('只看摘要'), isNot(contains('unexpected-network-739')));
+    expect(await prompt('只查B站的座头鲸'), isNot(contains('unexpected-network-739')));
     expect(reads, 1);
   });
 
