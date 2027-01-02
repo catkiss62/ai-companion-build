@@ -36,6 +36,8 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       (widget.link == null ? ValleyNotebook(AppDatabase.instance, link: _link) : null);
   late final _decision = widget.decision ?? (widget.link == null ? ValleyDecisionGrant(_link) : null);
   bool _deciding = false;
+  bool? _npcEnabled = false;
+  String? _npcNotice;
   String? _decisionNotice;
   late final _play = widget.play ?? (widget.link==null ? ValleyPlay(AppDatabase.instance) : null);
   late final _sharing = widget.sharing ??
@@ -77,6 +79,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       _playNotice = null;
       _shareNotice = null;
       _decisionNotice = null;
+      _npcNotice = null;
       _visionNotice = null;
       _snapshot = null;
       _facts = null;
@@ -93,6 +96,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     } catch (_) {
       _notice = '无法读取本机绑定，请稍后重试。';
     }
+    await _readLocalNpc();
     await _readLocalVision();
     await _readPictureConsent();
     if (mounted) setState(() => _busy = false);
@@ -338,6 +342,8 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
   Future<void> _stopDecision() async {
     await _decision?.disable();
     _deciding = false;
+    _npcEnabled = false;
+    _npcNotice = null;
     _decisionNotice = null;
   }
 
@@ -377,11 +383,69 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
       if (accepted != true || !here()) return;
       await grant.enable(current);
       _deciding = true;
+      await _readLocalNpc();
     } on FishingFailure catch (e) {
       if (here()) _decisionNotice = e.message;
     } catch (_) {
       if (here()) _decisionNotice = '未能更新游戏决策权限，请重试。';
     } finally {
+      if (mounted) setState(() { _busy = false; _confirming = false; });
+    }
+  }
+
+  Future<void> _readLocalNpc() async {
+    try {
+      _npcEnabled = _deciding && (await _decision?.npcEnabled() ?? false);
+    } catch (_) {
+      _npcEnabled = null;
+    }
+  }
+
+  Future<void> _toggleNpc() async {
+    final grant = _decision;
+    final identity = _identity;
+    if (_busy || grant == null || identity == null || !_deciding) return;
+    final epoch = _foreground;
+    bool here() => mounted && epoch == _foreground && _identity == identity;
+    setState(() { _busy = true; _npcNotice = null; });
+    try {
+      if (_npcEnabled != false) {
+        // Local withdrawal must not wait for the game or a provider.
+        await grant.disableNpc();
+        if (here()) _npcNotice = '已改用本地台词。已发出的请求仍可能计费。';
+        return;
+      }
+      final token = await grant.token();
+      Future<bool> current() async => here() && token != null &&
+          await _link.binding() == identity && await grant.token() == token && here();
+      if (!await current()) throw const FishingFailure('changed');
+      if (!mounted) return;
+      setState(() => _confirming = true);
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const Text('允许镇民使用第一通道？'),
+          content: const Text('仅在新版山谷里，这位居民和镇民正式交谈时，镇民可以用第一通道的低成本 Flash 模型回复。'
+              '手动推进和自主游玩都适用。\n\n'
+              '会发送镇民资料、镇内姓名、现场情况和两人的游戏交谈记录。不会带上小鲸鱼的人设、主聊、私人记忆或山谷记事本。\n\n'
+              '每次相遇最多三轮正式交谈。生成回复和整理较早的交谈记录分开计量，三轮不等于三次请求。'
+              '可能消耗订阅额度或官方余额。在主 App 关闭游戏决策或更换绑定后需要重新允许。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('允许镇民使用 Flash')),
+          ],
+        ),
+      );
+      if (accepted != true || !here()) return;
+      if (!await current()) throw const FishingFailure('changed');
+      await grant.enableNpc(current: current);
+    } on FishingFailure catch (e) {
+      if (here()) _npcNotice = e.message;
+    } catch (_) {
+      if (here()) _npcNotice = '未能确认镇民对话许可，请重新核对。';
+    } finally {
+      await _readLocalNpc();
       if (mounted) setState(() { _busy = false; _confirming = false; });
     }
   }
@@ -397,6 +461,17 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
         if (_decisionNotice != null) Text(_decisionNotice!),
         OutlinedButton(onPressed: _busy ? null : _toggleDecision,
             child: Text(_deciding ? '关闭游戏决策' : '允许游戏决策')),
+        const Divider(),
+        Text('镇民对话', style: Theme.of(context).textTheme.titleSmall),
+        Text(switch (_npcEnabled) {
+          true => '本机已允许。镇民可用 Flash 回复，交谈记录较长时可另行整理。两项分别计量，实际请求请查诊断报告。',
+          false => '默认使用本地情境台词。允许游戏决策后，可单独为镇民开启 Flash 回复。每次相遇最多三轮正式交谈。',
+          null => '暂时无法核对镇民对话许可，可以直接关闭。',
+        }),
+        if (_npcNotice != null) Text(_npcNotice!),
+        if (_deciding)
+          OutlinedButton(onPressed: _busy ? null : _toggleNpc,
+              child: Text(_npcEnabled == false ? '允许镇民 AI 对话' : '关闭镇民 AI 对话')),
       ]),
     ),
   );

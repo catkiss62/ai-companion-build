@@ -405,6 +405,10 @@ class DeepSeekClient {
       'at': DateTime.now().millisecondsSinceEpoch, 'model': effectiveModel,
       'endpoint': endpoint, 'lane': usageLane};
     final billable = !plan && !provider.isGeminiRelay;
+    Future<void> recordAttempt() async {
+      if (plan) { await _planCost(costAttempt); }
+      else if (billable || runCostRecorder != null) { await _cost(costAttempt); }
+    }
     DeepSeekUsageEvent? latestUsage;
     Map? latestRawUsage;
     Future<void> recordUsage(DeepSeekUsageEvent? event, Object? raw) async {
@@ -464,8 +468,7 @@ class DeepSeekClient {
 
     try {
       cancellationToken?.throwIfCancelled();
-      if (plan) { await _planCost(costAttempt); }
-      else if (billable || runCostRecorder != null) { await _cost(costAttempt); }
+      if (sourceCurrent == null) await recordAttempt();
       if (sourceCurrent != null) await requireCurrentSource(sourceCurrent);
       cancellationToken?.throwIfCancelled();
       if (_closed || runtimeGateAborted) throw const GenerationSuspendedByRuntimeGateException();
@@ -482,9 +485,15 @@ class DeepSeekClient {
         correction: messages.isNotEmpty && messages.last['role'] == 'user',
         gameStep: usageExecutionId,
         userMessage: requestMessages.any((m) => m['role'] == 'user'));
-      final response = await cancelWithToken(
+      final pending = cancelWithToken(
         streamClient.send(request).timeout(sendTimeout), cancellationToken,
       );
+      // A revoked source must cost zero attempts. Keep the final check adjacent
+      // to dispatch, then persist even if that request disconnects without usage.
+      final recording = sourceCurrent == null ? null : recordAttempt();
+      final response = await (recording == null
+          ? pending
+          : pending.whenComplete(() => recording));
       attempt?.status(response.statusCode);
       cancellationToken?.throwIfCancelled();
       if (response.statusCode < 200 || response.statusCode >= 300) {

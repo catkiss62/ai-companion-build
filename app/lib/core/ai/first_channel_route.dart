@@ -15,17 +15,18 @@ part 'first_channel_trace.dart';
 
 /// A role describes who owns a call, independent of the wire protocol.
 /// Direct includes the dialogue participants and explicit connection tests.
-enum FirstChannelRole { first, work, direct, planTest }
+enum FirstChannelRole { first, work, direct, planTest, flash }
 
 class FirstChannelPlan {
   const FirstChannelPlan({
     this.enabled = false,
     this.apiKey = '',
-    this.model = 'DeepSeek-Flash',
+    this.model = flashModel,
     this.workModel = '',
     this.allowCredits = true,
   });
 
+  static const flashModel = 'DeepSeek-Flash';
   static const endpoint = 'https://api.minimax.cn/v1/chat/completions';
   static const provider = 'minimax_plan';
   final bool enabled, allowCredits;
@@ -428,7 +429,7 @@ class FirstChannelSession {
     }
     final writer = FirstChannelTrace.writer;
     final trace = writer != null &&
-        (role == FirstChannelRole.first || role == FirstChannelRole.work)
+        (role == FirstChannelRole.first || role == FirstChannelRole.work || role == FirstChannelRole.flash)
         ? FirstChannelTrace._(usageLane, writer) : null;
     Stream<T> route(FirstChannelTarget target, Duration budget, String reason) {
       if (trace == null) return send(target, budget);
@@ -540,7 +541,10 @@ class FirstChannelSession {
     final official = FirstChannelTarget(apiKey, endpoint, model);
     final plan = !guarded && role == FirstChannelRole.direct
         ? const FirstChannelPlan() : await readPlan();
-    final name = role == FirstChannelRole.work ? plan.workModel : plan.model;
+    // Keep the subscription, quota and official fallback policy. A Flash-only
+    // use should not inherit a Pro setting or its model-specific cooldown.
+    final name = role == FirstChannelRole.work ? plan.workModel :
+        role == FirstChannelRole.flash ? FirstChannelPlan.flashModel : plan.model;
     final changed = expectedPlanFingerprint != null && expectedPlanFingerprint != plan.fingerprint;
     if (guarded && changed) _block('订阅配置已变化', 'config', pause: true);
     if (guarded && plan.active) {

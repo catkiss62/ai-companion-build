@@ -10,6 +10,7 @@ import '../ai/deepseek_client.dart';
 import '../ai/first_channel_model.dart';
 import '../ai/first_channel_route.dart';
 import '../ai/generation_cancellation.dart';
+import '../ai/model_profile.dart';
 import '../database/app_database.dart';
 import '../diagnostics/model_usage_telemetry.dart';
 import '../personality/personality_catalog.dart';
@@ -17,6 +18,7 @@ import '../storage/secure_config.dart';
 import 'valley_decision_grant.dart';
 import 'valley_fishing.dart';
 import 'valley_notebook.dart';
+import 'valley_npc_turn.dart';
 import 'valley_game_views.dart';
 import 'valley_vision.dart';
 import 'valley_play.dart';
@@ -54,9 +56,11 @@ List<_Json> _residentTurn(List<_Json> messages, Map<String, String> settings, bo
 final _uuid = RegExp(r'^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$');
 final _function = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
 
-String _status(String id, String status, {String outcome = 'unknown'}) => jsonEncode({
+String _status(String id, String status, {String outcome = 'unknown', String? npcGrant, bool npcLocal = false}) => jsonEncode({
   'v': 1, 'id': id, 'status': status,
   if (status != 'ok') 'outcome': outcome,
+  'npcGrant': ?npcGrant,
+  if (npcLocal) 'npcLocal': true,
 });
 
 /// Runs only on a previously started, recovered engine. It never wakes the
@@ -154,9 +158,11 @@ class ValleyDecision {
     }
     final key = data['key'] as _Json;
     final check = data['type'] == 'check';
+    final npc = ValleyNpcTurn.parse(data);
     final expires = data['expiresAt'] as int;
     int remaining() => expires - DateTime.now().millisecondsSinceEpoch;
-    if (data['v'] != 1 || data['v'] is! int || (!check && data['type'] != 'decide') ||
+    if (data['v'] != 1 || data['v'] is! int || (!check && data['type'] != 'decide' && npc == null) ||
+        (npc == null && (data.containsKey('npcGrant') || data.containsKey('npc'))) ||
         remaining() <= 0 || remaining() > 120000 ||
         !const {'manual', 'auto'}.contains(key['origin']) ||
         key['residentId'] is! String || (key['residentId'] as String).length > 128 ||
@@ -166,7 +172,7 @@ class ValleyDecision {
     if (seq < 1 || seq > 9007199254740991 || (check && seq != 1)) return denied();
     final messages = (data['messages'] as List).cast<_Json>();
     final tools = (data['tools'] as List).cast<_Json>();
-    if (check ? messages.isNotEmpty || tools.isNotEmpty : messages.isEmpty) return denied();
+    if ((check || npc != null) ? messages.isNotEmpty || tools.isNotEmpty : messages.isEmpty) return denied();
     final names = <String>{};
     for (final tool in tools) {
       final fn = tool['function'] as _Json;
@@ -183,7 +189,7 @@ class ValleyDecision {
     }
     final token = await grant.token();
     if (token == null || db.isSimulation) return denied();
-    final fence = await db.captureBrainWorkFence(settingKeys: const [
+    final fence = await db.captureBrainWorkFence(settingKeys: npc != null ? const [] : const [
       'deepseek_model', 'deepseek_reasoning_effort', 'model', 'reasoning_effort',
       'personality_base_key', 'personality_posture_key',
     ]);
@@ -199,7 +205,7 @@ class ValleyDecision {
     final wake = decisionHash(key['wake']!);
     final step = decisionHash([key['task'], wake, seq]);
     final automatic = key['origin'] == 'auto';
-    final notebook = ValleyNotebook(db, link: grant.link);
+    final notebook = npc == null ? ValleyNotebook(db, link: grant.link) : null;
     ValleyNotebookSnapshot? notes;
     ValleyGameViews? visual;
     String? owner;
@@ -212,7 +218,7 @@ class ValleyDecision {
       final look = visual;
       if (recheckView && look != null && !await look.session.current()) return false;
       final attached = notes;
-      if (attached != null && !await notebook.current(attached, verifiedIdentity: identity)) return false;
+      if (attached != null && !await notebook!.current(attached, verifiedIdentity: identity)) return false;
       final state = automatic ? await play.status() : null;
       // "unknown" keeps the game mutex busy, but is not proof of a live
       // owner. A visible game or a manual takeover can also set a reason.
@@ -241,13 +247,26 @@ class ValleyDecision {
     }
 
     if (!await authorized(opening: check)) return denied();
-    if (check) return _status(id, 'ok');
-    notes = await notebook.forDecision(identity, messages.reversed
+    if (check) return _status(id, 'ok', npcGrant: await grant.npcGrantFor(token));
+    notes = await notebook?.forDecision(identity, messages.reversed
         .where((m) => m['role'] != 'system' && m['content'] is String)
         .take(3).map((m) => m['content'] as String).join(' '));
     if (!live()) return denied();
     if (!await grant.reserve(token, session, request, step, wake, seq)) return denied();
     outcome = 'not_sent'; // Unique reservation, no paid operation admitted yet.
+
+    Future<bool> npcCurrent() async => npc == null || await grant.npcGrantFor(token) == npc.nonce;
+    Future<String> sourceChanged() async {
+      // Only consume a revoked town step if the underlying game session is
+      // still permitted and no provider request could have been dispatched.
+      if (npc != null && outcome == 'not_sent' && await authorized() &&
+          await grant.skipRevokedNpc(token, session, request, npc.nonce)) {
+        _note(id, 'denied');
+        return _status(id, 'denied', outcome: 'not_sent', npcLocal: true);
+      }
+      return denied('source_changed');
+    }
+    if (!await npcCurrent()) return sourceChanged();
 
     final deadline = Timer(Duration(milliseconds: remaining()), () {
       if (!cancellation.isCancelled) _note(id, 'dart_deadline');
@@ -257,7 +276,7 @@ class ValleyDecision {
       abortWhen: () async => !live() || !await db.brainWorkFenceCurrent(fence) || await grant.token() != token,
       onUsage: (event) => ModelUsageTelemetry.record(db, event));
     try {
-      if (data['savedViews'] == true && (names.contains('see') || names.contains('wardrobe'))) {
+      if (npc == null && data['savedViews'] == true && (names.contains('see') || names.contains('wardrobe'))) {
         final looks = data['looks'];
         final observing = seq > 1 && looks is List && looks.isNotEmpty;
         try {
@@ -293,12 +312,15 @@ class ValleyDecision {
         // which does not go through FirstChannelSession.onAttempt.
         if (!maySend() || (route.routeProvider != FirstChannelPlan.provider && !official)) return false;
         if (!await authorized()) return false;
-        if (posts == 0 && !await grant.transition(token, session, request, 'reserved', 'sent')) return false;
+        if (posts == 0 && !await grant.transition(token, session, request, 'reserved', 'sent',
+            npcGrant: npc?.nonce)) {
+          return false;
+        }
         // Do not infer non-delivery from a timeout, cancellation or a
         // second route check once a first send may have taken place.
         outcome = 'unknown';
         posts++;
-        final ready = await connected() && await grant.token() == token && live();
+        final ready = await connected() && await grant.token() == token && await npcCurrent() && live();
         if (ready) _note(id, 'send_ready');
         return ready;
       }
@@ -308,11 +330,15 @@ class ValleyDecision {
       String? finish;
       await for (final delta in client.streamChat(
         apiKey: profile.apiKey, endpoint: profile.endpoint, requestProvider: ChatApiProvider.deepSeek,
-        model: await FirstChannelModel.read(db), effort: await FirstChannelModel.readEffort(db),
-        firstChannelSession: route, messages: _residentTurn(messages, fence.expectedSettings, automatic, notes, visual),
+        model: npc == null ? await FirstChannelModel.read(db) : DeepSeekModelProfile.flash,
+        effort: npc == null ? await FirstChannelModel.readEffort(db) : ReasoningEffort.low,
+        firstChannelRole: npc == null ? FirstChannelRole.first : FirstChannelRole.flash,
+        thinking: npc == null, maxTokens: npc?.maxTokens,
+        firstChannelSession: route, messages: npc?.messages ??
+            _residentTurn(messages, fence.expectedSettings, automatic, notes, visual),
         tools: visual?.withReplay(tools) ?? tools, sourceCurrent: beforeSend,
         cancellationToken: cancellation, requestTimeout: Duration(milliseconds: remaining()),
-        usageLane: 'valley_decision', usageExecutionId: request,
+        usageLane: npc?.lane ?? 'valley_decision', usageExecutionId: request,
       )) {
         content.write(delta.content);
         calls.addAll(delta.toolCallDeltas);
@@ -327,8 +353,11 @@ class ValleyDecision {
         // This is not evidence of zero cost.
         return _status(id, 'failed', outcome: complete ? 'rejected' : 'unknown');
       }
-      if (!complete ||
-          calls.isEmpty && (finish == 'tool_calls' || content.toString().trim().isEmpty)) return invalid();
+      final text = npc == null ? content.toString() : npc.result(content.toString());
+      if (!complete || text == null || (npc != null && (finish != 'stop' || !calls.isEmpty)) ||
+          calls.isEmpty && (finish == 'tool_calls' || text.trim().isEmpty)) {
+        return invalid();
+      }
       final ids = <String>{};
       final output = <_Json>[];
       for (final call in calls.build(limit: calls.length)) {
@@ -338,18 +367,20 @@ class ValleyDecision {
         output.add({'id': call.id, 'name': call.name, 'arguments': args});
       }
       final tickets = visual?.tickets(output);
+      final available = npc == null ? await grant.npcGrantFor(token) : null;
       final reply = jsonEncode({'v': 1, 'id': id, 'status': 'ok',
+          'npcGrant': ?available,
           if (tickets != null && tickets.isNotEmpty) 'looks':tickets,
-          'content': content.isEmpty ? null : content.toString(), 'toolCalls': output});
+          'content': text.isEmpty ? null : text, 'toolCalls': output});
       if (utf8.encode(reply).length > 98304) return invalid();
       if (!await authorized()) return denied('source_changed');
-      if (!await grant.transition(token, session, request, 'sent', 'returned')) return denied();
-      if (!await connected()) return denied('source_changed');
+      if (!await grant.transition(token, session, request, 'sent', 'returned', npcGrant: npc?.nonce)) return denied();
+      if (!await connected() || !await npcCurrent()) return denied('source_changed');
       await visual?.session.adopted('game');
       _note(id, 'return_ready');
       return reply;
     } on GenerationSourceChangedException {
-      return denied('source_changed');
+      return sourceChanged();
     } on GenerationSuspendedByRuntimeGateException {
       return denied();
     } on GenerationCancelledByUserException {

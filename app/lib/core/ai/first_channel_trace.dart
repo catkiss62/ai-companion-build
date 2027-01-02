@@ -21,6 +21,7 @@ class FirstChannelTrace {
     'fishbowl_event_share', 'fishbowl_visit', 'fishbowl_agency',
     'fishbowl_chat_plan', 'fishbowl_recap', 'fishbowl_report',
     'fishbowl_photo_vision', 'valley_decision', 'valley_share', 'vision_valley',
+    'valley_npc_reply', 'valley_npc_summary',
     'creative_build', 'creative_inspiration', 'creative_visual_review',
     'creative_illustration_planning', 'creative_completion_final',
     'agent_tool_planning', 'commission_final_reply', 'commission_research_planning',

@@ -121,9 +121,11 @@ class DailySpend {
 
   // A second view of the same calls. Screenshots remain in images, and the
   // share nomination is separate from the eventual proactive chat reply.
+  static const _valleyText = {
+    'valley_decision', 'valley_share', 'valley_npc_reply', 'valley_npc_summary',
+  };
   static String? valleyUse(Object? lane) =>
-      lane is String && const {'valley_decision', 'valley_share', 'vision_valley'}.contains(lane)
-          ? lane : null;
+      lane is String && (_valleyText.contains(lane) || lane == 'vision_valley') ? lane : null;
 
   // Never export an arbitrary lane, attempt ID, endpoint or stored payload.
   // Each attempt belongs to one feature, e.g. QQ history extraction is QQ.
@@ -132,7 +134,7 @@ class DailySpend {
     if (lane.startsWith('qq_')) return 'qq';
     if (lane.startsWith('fishbowl_')) return 'fishbowl';
     if (lane.startsWith('cedar_')) return 'cedar';
-    if (lane == 'valley_decision' || lane == 'valley_share') return 'valley';
+    if (_valleyText.contains(lane)) return 'valley';
     if (lane.startsWith('creative_')) return 'creative';
     if (lane.startsWith('memory_') ||
         lane == 'explicit_memory_query_expansion' ||

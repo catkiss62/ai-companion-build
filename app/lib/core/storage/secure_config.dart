@@ -51,6 +51,7 @@ class SecureConfig {
     'account': 'minimax_backoff_v1:account',
     'first': 'minimax_backoff_v1:first',
     'work': 'minimax_backoff_v1:work',
+    'flash': 'minimax_backoff_v1:flash',
   };
 
   Future<String?> readFirstPlanRaw() => _storage.read(key: _firstPlanName);

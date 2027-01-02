@@ -61,7 +61,7 @@ void main() {
 
   test('subscription and bounded cooldowns remain device-only', () async {
     await plan.save(secure);
-    const slots = ['account', 'first', 'work'];
+    const slots = ['account', 'first', 'work', 'flash'];
     for (final slot in slots) {
       await secure.writePlanBackoff(slot, 'private-$slot');
     }
