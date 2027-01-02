@@ -2,6 +2,28 @@
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。
 
+## 联网查证与原文交接
+
+从[工具与联网](AGENT.md#r299131-联网查证与按需阅读)、[正文](CHAT.md#r299131-网页原文交接)及[自主发现](AUTONOMY.md#r299131-自主发现整理和判断)进入。使用模拟服务和临时 SQLite 数据库。
+
+```bash
+flutter test test/web_user_turn_r299131_test.dart test/web_provider_recovery_r299131_test.dart test/public_web_autonomous_recovery_r299131_test.dart test/r299131_web_evidence_test.dart
+flutter test test/*web*_test.dart test/*first_channel*_test.dart test/third_channel_chat_v042149_test.dart test/final_reply_route_v04241_test.dart test/failed_reply_ds_recovery_v042130_test.dart test/on_demand_agent_v042127_test.dart test/r17_*_test.dart test/*provider_health*_test.dart test/r2973_*test.dart test/agent_self_reader_v0416_test.dart test/agent_tool_*test.dart test/model_network_config_transfer_test.dart test/third_channel_v042149_test.dart test/third_channel_network_v042152_test.dart test/third_channel_public_relay_test.dart test/r215_ordinary_writer_test.dart test/prompt_history_policy_v0311_test.dart test/first_plan_storage_v594_test.dart test/portable_snapshot_v04256_test.dart test/sqlite_settings_backup_v04255_test.dart test/weather_context_v04228_test.dart
+python3 tools/validate_first_channel_routes.py
+python3 tools/validate_v0402_provider_diagnostics.py
+python3 tools/validate_v04280_connection_retirement.py
+python3 tools/validate_v0349_layered_web_discovery.py
+python3 tools/validate_v04139_public_web_reading.py
+python3 tools/validate_v04140_expression_album_browser.py
+python3 tools/validate_v04268_deep_web.py
+```
+
+1. 模拟两页已提取、整理全失败。即时结果仍含原句和来源，浏览记录无自主候选。分别关闭整理、模拟 5xx、超时、空结果和部分成功。检查正常拒绝不重判。
+2. 比对禁网、仅摘要、引用他人指令、限定站点、未授权补查、撤权、取消和额度不足。检查实际发出的请求及未确认结果的重放次数。
+3. 长页面把限制放在中段，并模拟跨表、来源冲突和上下文紧张。对照三条通道、手动及自动切换发出的请求，检查段号、读取时间、出处和无原文的标记。
+4. 核对[本机授权](STORAGE.md#r299131-官方网页补查授权)。把带有开启标志的来源档导入空库和已关闭的本机，再把关闭或无键的档导入已启用的本机。两边只用本机的选择，且导出不携带授权。
+5. 待合包真机验证模型设置、红色故障与恢复提示、实际读取范围、时延和费用。未经启用不做真实付费补查。
+
 ## 山谷联动验收
 
 先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。R29.9.6～.8 的识图、回放和配图已进入源码，专项入口见下文。

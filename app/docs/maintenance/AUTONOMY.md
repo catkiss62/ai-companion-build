@@ -2,6 +2,12 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.13.1 自主发现整理和判断
+
+[自主发现](../../lib/core/autonomy/public_web_discovery_engine.dart)、[历史页刷新](../../lib/core/autonomy/public_web_read_service.dart)和[分享前复读](../../lib/core/autonomy/public_web_share_coordinator.dart)保留各自的授权、版本和预算。Agnes 默认模型为 `agnes-3.0-flash`。已保存的旧模型无法区分手选和历史默认时只提示核对，保留地址和密钥。刷新发送原公开主题，不把本轮私聊当作整理题目。
+
+[第一通道](../../lib/core/autonomy/public_web_first_channel.dart)只接手有原文但未完成整理的页面。每批整理最多 8 次逻辑请求、45 秒，使用现行第一通道服务配置。仅当全部段落整理成功才接受该页。[兴趣判断](../../lib/core/autonomy/public_web_deepseek_appraiser.dart)保留有效拒绝与已返回的判断，技术失败不归因为不感兴趣。未确认的付费结果不能按先前的提取错误自动重发。QQ 保持自己的权限和片段路径。[验收入口](VERIFICATION.md#联网查证与原文交接)
+
 ## R29.9.13 旁观、接管与续玩
 
 [操作和边界](../LLM_VALLEY_PLAN.md#r29913-旁观与后台续玩) · [验证入口](VERIFICATION.md#山谷联动验收)
