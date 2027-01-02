@@ -28,6 +28,8 @@ python3 tools/validate_v04268_deep_web.py
 
 先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。R29.9.6～.8 的识图、回放和配图已进入源码，专项入口见下文。
 
+**R29.9.16 双端测试包。** [主 App +640 与山谷 +9](../ledger/AI_Companion_总账_v4.md#r29916-双端测试包)。保留应用和数据，解压后覆盖安装。先核对原档、已绑定居民与各项许可，再用临时档检查新镇初始暂停、手动后台、旁观与保存接管。镇民对话和官方网页补查分开授权，分别核对请求与费用。
+
 **R29.9.16 双端综合复查。** [新旧端组合](../LLM_VALLEY_PLAN.md#r29916-双端综合复查) · [复现与结果](../ledger/AI_Companion_总账_v4.md#r29916-双端综合复查)
 
 - 主仓在 `app/` 先运行 `flutter test test/r29916_valley_control_test.dart test/r29916_valley_grants_test.dart test/r2981_valley_consent_test.dart test/r29910_valley_freshness_test.dart`。再跑下方 R29.9.15 的扩大回归，加上 `test/backup_restore_summary_v591_test.dart` 和 `test/sqlite_settings_backup_v04255_test.dart`。检查许可落盘、切后台与同人重绑，钓鱼或旧日常在最后核对时跨过 24 小时，记事本回溯与重绑，识图及回放撤权、错帧和图文入库防重。

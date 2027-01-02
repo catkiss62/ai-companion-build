@@ -4,7 +4,8 @@
 
 ## 当前接班快照
 
-- 2027-01-02 · **[R29.9.16 双端测试包](#r29916-双端测试包)开工。** 用户已确认构建。主 App 拟升 0.42.396+640，schema 67 保持不变。山谷拟升 0.2.0-r29.9.16 +9。合入待交付的联网改进、创建和联动设置、镇民对话、双端复查修复。未交付前仍以 +639 和 +8 为准。下方为历史快照。
+- 2027-01-02 · **[R29.9.16 双端测试包](#r29916-双端测试包)已交付，待 HyperOS 验收。** [主 App 0.42.396+640](https://github.com/catkiss62/ai-companion-build/actions/runs/53304411048/artifacts/18470236167) / schema 67，开发分支 `agent/v042107-review-recovery` 构建提交 `296bfefa`。[山谷 0.2.0-r29.9.16 +9](https://github.com/catkiss62/little-whale-valley/actions/runs/53308419357/artifacts/18469327996)，私库 `main` 至 `5b444330`。合入 R29.9.13.1 联网、.14 创建与联动、.15 镇民对话和 .16 复查修正。两个 ZIP 各解压后覆盖安装，保留原应用与数据。
+- **下一步。** 先用临时档核对[双端联动](../maintenance/VERIFICATION.md#山谷联动验收)、息屏与恢复，再看[联网验收](#实施与验证记录-r299131)。真实请求与计费待验。若存在真机阻断，优先修复。后续为 [R29.10 鱼缸岛查询](#r2910-鱼缸岛查询与经历连续性)、[R29.11 模型对谈](#r2911-模型对谈自然正文与历史窗口)，均未开工。下方为历史快照。
 
 - 2027-01-02 · **[R29.9.16 双端综合复查](#r29916-双端综合复查)已修正并回归，未构建。** 主 App `agent/v042107-review-recovery` 业务 `25cc5cc2`，山谷 `main` 至 `f61d8b10`。修正授权中断和跨绑定、主动分享过期、同分钟改档续玩、后台保存过早确认、旧配置停用后复活与打包检查。主仓 450 项测试、168 项验证、山谷完整会话和 6 组新旧端模拟联调通过。[主 App 系统 #971](https://github.com/catkiss62/ai-companion-build/actions/runs/53294323076)和山谷 #52 通过。 [搭配与验收](../LLM_VALLEY_PLAN.md#r29916-双端综合复查) · [复跑入口](../maintenance/VERIFICATION.md#山谷联动验收)。
 - **下一步。** 已交付主 App 0.42.395+639 / schema 67 与山谷 0.2.0-r29.9.13 +8，不含 .14～.16。仍待 HyperOS 后台和旁观反馈。建议合并一次双端测试包，按原排期另行确认。若现有包仍会异常中断，先结合诊断定位。之后依次为 [R29.10 鱼缸岛查询](#r2910-鱼缸岛查询与经历连续性)、[R29.11 模型对谈](#r2911-模型对谈自然正文与历史窗口)，均未开工。下方为历史快照。
@@ -9250,3 +9251,12 @@ P9 汇总后再按证据和影响面排修复轮次。可复现的错误与明�
 ## R29.9.16 双端测试包
 
 2027-01-02 · **开工登记。** 用户确认合包。主 App `agent/v042107-review-recovery` 起点 `d1b10750`，系统 #971、文档 #748、范围 #2472 通过。山谷 `main` 起点 `f61d8b10`，#52 通过。本轮只做版本、构建、签名及交付验证，保留已装包名与升级证书。不得交付未签名中间件，不改用户存档，不启动 R29.10。
+
+**构建与复核已完成。** 两端均递增版本号，沿用已装包名和各自的固定签名证书。主 App 数据库仍为 schema 67，未迁移用户存档。使用临时合成档，未调用真实模型。
+
+- 主 App [开工登记](https://github.com/catkiss62/ai-companion-build/commit/b477b012af8823ecdda5ea81f4249f0eb45a4040)后，[构建提交](https://github.com/catkiss62/ai-companion-build/commit/296bfefa5fa816fde64b62a3cdb26c9b52939dd1)只同步版本与对应校验。独立复核 20 个文件。本地 27 个发布场景、168 项验证通过，资源检查临时借用同源 25 项素材，未提交这些文件。[文档 #750](https://github.com/catkiss62/ai-companion-build/actions/runs/53304411028)、[系统 #972](https://github.com/catkiss62/ai-companion-build/actions/runs/53304410985)和[构建 #2474](https://github.com/catkiss62/ai-companion-build/actions/runs/53304411048)通过。两组原生测试、Flutter、成品包名、版本、资源及证书检查通过。
+- 山谷 [版本提交](https://github.com/catkiss62/little-whale-valley/commit/9473abd7033f9e4ac6e8231837e0448d154c8ee7) 仅同步打包及验包标识。[#53](https://github.com/catkiss62/little-whale-valley/actions/runs/53304322533) 两次启动均已进入标题页，Quickstep 的无响应弹窗遮挡了「快速体验」，导致画面检查失败。[修正](https://github.com/catkiss62/little-whale-valley/commit/5b444330ef586de10d855e0c0565f3bf59b4b6c8)仅涉及一次性 AVD，给桌面留出启动时间。确认 launcher3 无响应时最多恢复一次，保留截图，不操作游戏。新增游戏进程无响应即失败。7 个本地模拟场景及独立复查通过，未降低标题、进镇或覆盖安装的验收要求。
+- [山谷 #54](https://github.com/catkiss62/little-whale-valley/actions/runs/53306731592)通过。模拟器记录到桌面无响应并执行一次定向处理。确认快速体验进镇后保持暂停，保存退出，覆盖升级后重新载入同一个小镇。 模拟器使用临时证书和 x86_64。三份 ARM64 构建的 ZIP 元数据有差异，逐一解包后 6,480 个文件字节一致。仅用最后成功任务的产物签名交付，签前 SHA-256 为 `0eeea3f3f5cc1bb987bbebd7cb34228499588a7bd162c1624b809d9a3f500810`。本地最初缺少 ZXing 许可对照文件，按同一提交补取并校验文件哈希后通过。+8 原包验签并比对 180 个游戏源码文件。+9 签名前后均核对 6,470 个游戏条目，在模拟、在线和混合合成档上验证升级、重启和停用旧设置。模拟档另做 +8 → +9 → 重启 → +8 回读，核对居民、农田、背包、设置和槽位保护。
+- [主 App +640](https://github.com/catkiss62/ai-companion-build/actions/runs/53304411048/artifacts/18470236167) APK SHA-256 为 `7fad26705856f723e6c3749970568a699528b996cbd95ee73b52dd2117eb894f`。成品 866,207,072 字节。构建端校验值与发布监控记录一致，下载条目对应同一提交。GitHub 接口多次取回 ZIP 失败，未做本地复验。下载后可对照包内 app-release.apk.sha256。
+- [山谷 ARM64 +9](https://github.com/catkiss62/little-whale-valley/actions/runs/53308419357/artifacts/18469327996) APK SHA-256 为 `15f861433e9947ad9ff0a3ee5a48fe841f4142d2bc7dc28e10f9e42e239e266d`。[独立交付](https://github.com/catkiss62/little-whale-valley/actions/runs/53308419357) 使用 [签名包结构记录](https://github.com/catkiss62/little-whale-valley/commit/e6514e9da5d465f555f462839821619e3d855bbf)，本地兼容 V3.0 Signer 字样并要求唯一证书匹配。复用原包 11 项压缩数据，尾部包含签名新增的三项 META-INF 记录。交付工作流核对签名前后哈希与升级证书，未上传私钥或口令。从下载 ZIP 取出 APK 与离线签名件逐字节相同。
+- **仍待验证。** Redmi K80 Ultra / HyperOS 正式包覆盖升级、旧档和绑定、后台通知与息屏、旁观、暂停续玩及系统回收。先保留旧应用与数据，用临时档核验。镇民对话与官方网页补查分别授权，真实模型响应、网络恢复与账单另验。未进入下一轮。
