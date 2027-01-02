@@ -129,6 +129,7 @@ class AgentToolCall {
     required this.reasonTag,
     this.nativeCallId = '',
     this.validationError = '',
+    this.ownerReadClause,
   });
 
   final String toolId;
@@ -137,6 +138,8 @@ class AgentToolCall {
   /// Identity survives filtering; a name is not a call identity.
   final String nativeCallId;
   final String validationError;
+  /// Original owner clause for a local subtask, never a native tool argument.
+  final String? ownerReadClause;
 }
 
 class AgentToolPlan {
@@ -160,6 +163,7 @@ class AgentToolResult {
     this.continuationRecommended = false,
     this.submittedArguments = const <String, Object?>{},
     this.historySources = const <QualifiedConversationSource>[],
+    this.historyHandles = const [],
     this.memoryToolLines = const [],
     this.webEvidence = const [],
     this.valleyFish,
@@ -200,6 +204,9 @@ class AgentToolResult {
   /// Read-only history dependencies, checked again in the final commit.
   /// They never authorize actions or become fresh memory evidence.
   final List<QualifiedConversationSource> historySources;
+  /// Handles issued by this directory page. Do not parse titles or model text
+  /// to authorize a follow-up read.
+  final List<String> historyHandles;
   final List<MemoryToolLine> memoryToolLines;
   // Only live, authorized page reads for this generation. Never persisted.
   final List<WebPageSource> webEvidence;

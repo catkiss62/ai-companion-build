@@ -511,7 +511,8 @@ class AgentToolRunner {
           () => cancellationToken?.isCancelled ?? false, retry: gameRetry, facts: facts);
     }
     if (call.toolId == WorkHistoryLookup.tool && origin == AgentToolOrigin.userTurn) {
-      return WorkHistoryLookup.run(db, latestUserText, userMessageId, call.arguments);
+      return WorkHistoryLookup.run(db, latestUserText, userMessageId, call.arguments,
+          ownerClause: call.ownerReadClause);
     }
     if(call.toolId.startsWith('qq_history.')) return _readQq(call,latestUserText,userMessageId,cancellationToken);
     if (call.toolId == AgentToolRegistry.memorySearch.id) {
@@ -553,8 +554,14 @@ class AgentToolRunner {
         call.toolId == AgentToolRegistry.roomHistoryRead.id) {
       // The requested maximum applies to directory previews, retries and
       // direct reads, independently of how the caller obtained the target.
-      final view = origin == AgentToolOrigin.userTurn
-          ? ReadInstruction(latestUserText).roomView : null;
+      final owner = ReadInstruction(latestUserText);
+      final clause = call.ownerReadClause;
+      // A second room may have a different view. Constrain both the directory
+      // preview and the actual read, including when a summary does not exist.
+      final view = origin != AgentToolOrigin.userTurn ? null
+          : clause == null ? owner.roomView
+          : owner.summaryOnly || !owner.text.contains(clause) ? 'summary'
+          : ReadInstruction(clause).roomView ?? 'summary';
       final reader = RoomHistoryReader(db);
       if (call.toolId == AgentToolRegistry.roomHistorySearch.id) {
         return reader.search(call.arguments, summaryOnly: view == 'summary');

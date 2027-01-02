@@ -89,6 +89,12 @@ class GameRecordQuery {
       r'2\s*D|3\s*D|俯视|场景|形象|模型视角|试衣镜|穿搭|画面|长什么样|长啥样|'
       r'界面|页面|面板|气泡|对话框|聊天框|按钮|图标|菜单',caseSensitive:false);
   static final _readCapability = RegExp(r'(?:能不能|可以|能)(?:看|读|查)');
+  // Share clause boundaries across both reads. An unpunctuated conjunction
+  // needs a preceding object, never cut the “再帮我” out of “不要再帮我查”.
+  static final viewParts = RegExp(
+    '${ReadInstruction.split.pattern}|(?=顺便|另外|再帮我|然后|同时|并且)(?<=(?:${_views.pattern}'
+    r'|俯视图|地图|布局|外观|回放|风景|摘要|原文|原话|对谈|记忆|\.md|\.html)\s*)', caseSensitive:false);
+  static bool mentionsView(String clause) => _views.hasMatch(clause);
   static final _otherDomain = RegExp(
     r'星露谷|我的世界|现实|群聊|群里|QQ|工作模式|沉浸房间|模型对谈|假如|假设|如果|比如|举例|'
     r'原话|说过|记不记得|提示词|测试用例|怎么绑定|翻译|转告|带话|转述|帮我发|聊天记录|查相册|翻相册|'
@@ -232,7 +238,7 @@ class GameRecordQuery {
   }
 
   static final _stop = RegExp(
-    r'(?:^|[，,。；;！!？?\n])\s*(?:算了|取消查询|(?:不用|不必|别|不要|无需|先不|不)(?:再|继续|去)?'
+    r'(?:^|[，,。；;！!？?\n])\s*(?:算了[吧啊啦]?|取消查询|(?:不用|不必|别|不要|无需|先不|不)(?:再|继续|去)?'
     r'(?:查查?|查询|看|核对)(?:记录|结果)?(?:了|啦|吧)?)\s*[。！!？?]*$');
 
   static bool cancelledRead(String text) => _stop.hasMatch(_direct(text));
@@ -406,11 +412,22 @@ class GameRecordQuery {
         _otherDomain.hasMatch(domain) || _requestsAction(s)) return null;
 
     final deniedTopics = <String>{};
+    var excludedView = false;
     final excluded = <GameSource>{};
     final clauses = <String>[];
     for (final part in s.split(ReadInstruction.split)) {
       if (_declined(part)) {
         final denied = sources(part);
+        // A refusal of pixels alone is not a refusal of a separately named
+        // save record. Never let the removed clause supply the record's owner.
+        if (valley && _views.hasMatch(part) &&
+            (denied.isEmpty || denied.length == 1 && denied.contains(GameSource.valley)) &&
+            !_outcome.hasMatch(part) && !_records.hasMatch(part) &&
+            !_factSubjects.values.any((subject) => subject.hasMatch(part)) &&
+            !RegExp(r'记录|所有|全部|一切|都别|都不').hasMatch(part)) {
+          excludedView = true;
+          continue;
+        }
         if (factInquiry && (denied.isEmpty || denied.length == 1 && denied.contains(GameSource.valley))) {
           final topics = _factSubjects.entries.where((e)=>e.value.hasMatch(part)).map((e)=>e.key);
           if (topics.isNotEmpty && !_outcome.hasMatch(part) && !_records.hasMatch(part)) {
@@ -425,8 +442,9 @@ class GameRecordQuery {
         clauses.add(part);
       }
     }
-    final text = excluded.isEmpty && deniedTopics.isEmpty ? s : clauses.join('，');
+    final text = !excludedView && excluded.isEmpty && deniedTopics.isEmpty ? s : clauses.join('，');
     final mentioned = sources(text)..removeAll(excluded);
+    if (excludedView && mentioned.isEmpty) return null;
     if (!(_asked(text) || factInquiry) ||
         (excluded.isNotEmpty || deniedTopics.isNotEmpty) && mentioned.isEmpty) return null;
 

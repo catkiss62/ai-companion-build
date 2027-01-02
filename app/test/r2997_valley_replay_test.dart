@@ -88,6 +88,26 @@ void main() {
     expect(await host.hasReplayConsent(),isFalse);
   });
 
+  test('V15 three requested frames share the two remaining calls, re-entry does not rebill', () async {
+    await session.enableReplay();
+    episodes = [episodes.first];
+    final q = ValleyViewQuery.forTurn(user('回看山谷战斗的画面'), [])!;
+    Future<List<String>> run() {
+      var remaining = 2;
+      return q.replay(session, (m, t) async => const [
+        DeepSeekToolCall(id:'pick', name:'valley_replay', arguments:'{"episode":1,"frames":[1,2,3]}'),
+      ], 'one-turn', () => remaining-- > 0);
+    }
+    expect(await run(), hasLength(2));
+    expect(q.decisionNote, contains('不足'));
+    expect(sent, ["${episodes.single['event']}/0", "${episodes.single['event']}/1"]);
+    final paid = device.requests;
+    expect(paid, greaterThan(0));
+    await run();
+    expect(device.requests, paid);
+    expect(sent.any((key) => key.endsWith('/2')), isFalse);
+  });
+
   test('R29.9.7 only matching encounter and phase are sent, not the latest battle',() async {
     await session.enableReplay();
     final ask=user('回看山谷远观海龙时的画面');
@@ -107,6 +127,8 @@ void main() {
         createdAt:time.add(const Duration(seconds:3)),worldBookContextJson:context);
     final again=ValleyViewQuery.forTurn(user('再看看中段',offset:1),[ask,answer])!;
     expect(again.views,{'replay'});
+    final frame = ValleyViewQuery.forTurn(user('再看看刚刚那帧画面',offset:1),[ask,answer])!;
+    expect(frame.views,{'replay'});
     await host.disableReplay();
     final renewed=await host.session(yes);
     await renewed.enableReplay();

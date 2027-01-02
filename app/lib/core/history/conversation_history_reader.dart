@@ -438,6 +438,7 @@ class ConversationHistoryReader {
     if (result == null) return _empty(tool,'状态已切换，目录读取作废');
     final entries = result['entries'] as List;
     return AgentToolResult(toolId:tool,status:entries.isEmpty ? AgentToolStatus.noResult : AgentToolStatus.succeeded,
+      historyHandles: [for (final item in entries) if (item['handle'] is String) item['handle'] as String],
       displayText:'找到 ' + entries.length.toString() + ' 段聊天线索',resultCount:entries.length,
       promptData:'【普通聊天目录】$contract\n' + jsonEncode(result) +
         '\n目录与摘要不能代替逐字原话；使用chat_history.read的handle读取，需要时用next_cursor续读。未找到不代表从未发生。');

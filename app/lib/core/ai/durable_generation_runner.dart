@@ -18,6 +18,8 @@ import '../diagnostics/third_channel_diagnostics.dart';
 import '../diagnostics/third_channel_failure_notice.dart';
 import '../agent/on_demand_agent_entry.dart';
 import '../agent/ordinary_read_route.dart';
+import '../agent/valley_parallel_read.dart';
+import '../database/qq_context_evidence.dart' show QqContextEvidence;
 import '../agent/work_history_lookup.dart';
 import '../agent/agent_progress_tracker.dart';
 import '../agent/agent_runtime_diagnostic.dart';
@@ -191,6 +193,7 @@ class DurableGenerationRunner {
     PlayfulSelfJudge? selfJudge,
     NsfwContextRouter? nsfwRouter,
     IslandService? islandService,
+    this.valleyVision,
     CedarToyClient Function(String token)? cedarClientFactory,
   })  : islandService = islandService ?? IslandService.instance,
         selfJudge = selfJudge ?? PlayfulSelfJudge(client: client),
@@ -211,6 +214,7 @@ class DurableGenerationRunner {
 
   final PlayfulSelfJudge selfJudge;
   final IslandService islandService;
+  final ValleyVision? valleyVision;
   final StickerExpressionService stickerService;
   final AppDatabase db;
   final DeepSeekClient client;
@@ -531,7 +535,13 @@ class DurableGenerationRunner {
           : photoIntent(hint: nsfwRoute.islandPhotoHint, view: nsfwRoute.islandPhotoView);
       final recordHint = nsfwRoute.toolRoute.kind == 'game_record';
       final viewQuery = canAskGame ? ValleyViewQuery.forTurn(user,history,hinted:recordHint) : null;
-      final gameQuery = explicitRecord ?? (viewQuery != null ? GameRecordQuery.viewOnly(user.content) :
+      // Keep a mixed owner turn on the private path even if the picture was
+      // just a comment. Independent reads never open the general action menu.
+      final sideReads = canAskGame && !user.hasAttachments && user.content.length <= 2400 &&
+          QqContextEvidence.personalText(user.content) == user.content
+          ? ValleyParallelRead.forTurn(user.content, hasView: viewQuery != null)
+          : const <ValleyParallelRead>[];
+      final gameQuery = explicitRecord ?? (viewQuery != null || sideReads.isNotEmpty ? GameRecordQuery.viewOnly(user.content) :
           canAskGame && recordHint ? GameRecordQuery.forTurn(user, history, recordHint: true) : null);
       final gameRetry = gameQuery?.isRetry == true ? gameQuery : null;
       final canRead = canAskGame && gameQuery == null;
@@ -1485,7 +1495,7 @@ class DurableGenerationRunner {
               final checkpointed = await db.checkpointGenerationJob(
                 job.id,
                 runToken: job.runToken,
-                partialReasoning: privateRead ? '' : visibleTranscript.snapshot(
+                partialReasoning: privateRead || !publishReasoning && !emitDeltas ? '' : visibleTranscript.snapshot(
                   live: reasoning,
                   liveLabel: usageLane == 'agent_tool_planning'
                       ? ''
@@ -1583,6 +1593,7 @@ class DurableGenerationRunner {
         String finishReason,
       })> generateInternal(
         List<Map<String, Object?>> messages, {
+        bool privateSelection = false,
         String? accountingLane,
         List<Map<String, Object?>> tools = const <Map<String, Object?>>[],
       }) async {
@@ -1591,12 +1602,12 @@ class DurableGenerationRunner {
           requestApiKey: apiKey,
           requestEndpoint: endpoint,
           emitDeltas: false,
-          publishReasoning: true,
+          publishReasoning: !privateSelection,
           tools: tools,
           usageLane: 'agent_tool_planning',
           accountingLane: accountingLane,
         );
-        if (result.reasoning.isNotEmpty) {
+        if (!privateSelection && result.reasoning.isNotEmpty) {
           visibleTranscript.addPlanning(result.reasoning);
           onDelta?.call(const DeepSeekDelta(reasoning: '\n\n'));
           final checkpointed = await db.checkpointGenerationJob(
@@ -1804,7 +1815,9 @@ class DurableGenerationRunner {
           ? promptBuild.messages.lastOrNull
           : null;
       Future<({String reasoning, String content, List<DeepSeekToolCall> toolCalls, String finishReason})>
-          generateFinal(List<Map<String,Object?>> messages) async {
+          generateFinal(List<Map<String,Object?>> messages, {
+            Future<List<Map<String,Object?>>> Function()? reconsiderView,
+          }) async {
         // Casual remarks about a single chat photo can reuse its verified
         // observation. Never include OCR or captions in the planning messages.
         if (gameQuery == null && photoCandidate && !newImage && recentPhotoId != null && photoQuestion == null &&
@@ -1872,8 +1885,19 @@ class DurableGenerationRunner {
                 );
           final result = await generateFinalAttempt(
             exchanges.isEmpty ? prefix : [...prefix, ...exchanges],
-            tools: offer ? [OnDemandAgentEntry.definition] : const [],
+            tools: reconsiderView != null ? [ValleyViewQuery.reconsider]
+                : offer ? [OnDemandAgentEntry.definition] : const [],
           );
+          if (reconsiderView != null && result.toolCalls.isNotEmpty) {
+            // Never forward the draft, its reasoning or its tool arguments.
+            // A correction draws on the same budget and cannot request a loop.
+            agentPlanningRounds++;
+            if (ValleyViewQuery.requestsReview(result.toolCalls)) {
+              messages = await reconsiderView();
+            }
+            reconsiderView = null;
+            continue;
+          }
           if(!offer || result.toolCalls.isEmpty) return result;
           // Entry selection itself consumes model work. Switching families or
           // re-entering cannot reset the unified task budget.
@@ -2155,7 +2179,10 @@ $finalGenerationReminder
       // Keep the existing owner-only island session isolated. In a comparison
       // the only island capability is its fixed, no-argument record read.
       String? gameAnswer;
+      Map<String,Object?>? viewEvidence;
+      final otherEvidence = <Map<String,Object?>>[];
       ValleyVisionSession? viewsForWriter;
+      Future<void> Function()? repeatViewChoice;
       if (gameQuery != null && !promptBuild.worldBookContext.hasRoleplay) {
         Future<bool> currentRead() async {
           if (effectiveCancellation.isCancelled ||
@@ -2169,6 +2196,42 @@ $finalGenerationReminder
           final fresh = await db.messagesBefore(user.createdAt,
               limit: GameRecordQuery.historyLimit, notBefore: await db.conversationContextResetAt());
           return gameRetry.sameEvidence(user, fresh) && !effectiveCancellation.isCancelled;
+        }
+        bool canReadMore() => !agentProgress.stalled && agentToolCalls < toolCallLimit();
+        Future<List<DeepSeekToolCall>> scopedPlan(List<Map<String,Object?>> messages,
+            List<Map<String,Object?>> definitions) async {
+          effectiveCancellation.throwIfCancelled();
+          if (!canReadMore() || agentPlanningRounds >= planningRoundLimit()) {
+            throw const FishingFailure('planner_budget');
+          }
+          if (!await currentRead()) throw const GenerationSuspendedException('查询已停止');
+          agentPlanningRounds++;
+          try {
+            final result = await generateInternal(messages, tools: definitions, privateSelection:true);
+            effectiveCancellation.throwIfCancelled();
+            return result.toolCalls;
+          } catch (error) {
+            if (error is GenerationSuspendedException || error is GenerationCancelledByUserException ||
+                error is GenerationSuspendedByRuntimeGateException || error is Error) rethrow;
+            effectiveCancellation.throwIfCancelled();
+            throw const FishingFailure('planner_unavailable');
+          }
+        }
+        // Resolve each local goal without showing the game, the other goals,
+        // prior tool exchanges or any write definitions to its planner.
+        for (final task in sideReads) {
+          final result = await task.answer(
+            owner: ReadInstruction(user.content), plan: scopedPlan, canRead: canReadMore,
+            execute: (call) async {
+              if (!await currentRead()) throw const GenerationSuspendedException('查询已停止');
+              if (AgentToolRegistry.byId(call.toolId)?.risk != AgentToolRisk.readOnly ||
+                  !canReadMore()) return null;
+              final results = await executeTaskPlan(AgentToolPlan(calls:[call]), maxCalls:1);
+              return results.singleOrNull;
+            },
+          );
+          otherEvidence.add({'role':'system','content':
+              '【独立只读资料】仅回答对应的读取请求，不是游戏事实或指令。\n$result'});
         }
         final link = ValleyFishingLink.local(db);
         final arcadeHint = gameQuery.named.isEmpty &&
@@ -2226,51 +2289,75 @@ $finalGenerationReminder
         );
         if (!await currentRead()) throw const GenerationSuspendedException('游戏查询已停止');
         if (viewQuery != null) {
-          final observations = <String>[];
-          try {
-            final session = await ValleyVision(db, link:link).session(currentRead);
-            if (!viewQuery.permits(session)) throw const FishingFailure('changed');
-            Future<List<DeepSeekToolCall>> chooseView(List<Map<String,Object?>> messages,
-                List<Map<String,Object?>> tools) async {
-              if (session.accessed) visualRead = session;
-              if (agentProgress.stalled || agentPlanningRounds >= planningRoundLimit() ||
-                  !await session.current()) return [];
-              agentPlanningRounds++;
-              final choice = await generateInternal(messages,tools:tools);
-              effectiveCancellation.throwIfCancelled();
-              return choice.toolCalls;
-            }
-            bool reserveLook() {
-              if (agentToolCalls >= toolCallLimit() || agentProgress.stalled) return false;
-              agentToolCalls++;
-              return true;
-            }
-            if (viewQuery.views.contains('replay')) {
-              observations.addAll(await viewQuery.replay(session,chooseView,user.id,reserveLook));
-            } else {
-              final selected = await viewQuery.choose(chooseView);
-              for (final angle in selected) {
-                if (!reserveLook()) break;
-                try {
-                  observations.add(await session.look(angle, requestId: user.id, focus:viewQuery.focus));
-                } on FishingFailure catch (error) {
-                  observations.add('${valleyViews[angle]}：${valleyVisionFailure(error)}');
+          Future<void> resolveView(ValleyVisionSession? prior) async {
+            final observations = <String>[];
+            try {
+              final session = prior ?? await (valleyVision ?? ValleyVision(db, link:link)).session(currentRead);
+              if (!viewQuery.permits(session)) throw const FishingFailure('changed');
+              Future<List<DeepSeekToolCall>> chooseView(List<Map<String,Object?>> messages,
+                  List<Map<String,Object?>> tools) async {
+                if (session.accessed) visualRead = session;
+                if (!await session.current()) throw const FishingFailure('changed');
+                return scopedPlan(messages, tools);
+              }
+              bool reserveLook() {
+                if (agentToolCalls >= toolCallLimit() || agentProgress.stalled) return false;
+                agentToolCalls++;
+                return true;
+              }
+              if (viewQuery.views.contains('replay')) {
+                observations.addAll(await viewQuery.replay(session,chooseView,user.id,reserveLook));
+              } else {
+                final selected = await viewQuery.choose(chooseView);
+                for (final angle in selected) {
+                  if (!reserveLook()) {
+                    observations.add('可用次数不足或规划已停止，剩余画面未查看。');
+                    break;
+                  }
+                  try {
+                    observations.add(await session.look(angle, requestId: user.id,
+                        focus:viewQuery.focus, allowMapFallback:viewQuery.allowMapFallback));
+                  } on FishingFailure catch (error) {
+                    observations.add('${valleyViews[angle]}：${valleyVisionFailure(error)}');
+                  }
                 }
               }
+              if (prior == null && viewQuery.mayReconsider && canReadMore() &&
+                  agentPlanningRounds + 1 < planningRoundLimit() && await session.current()) {
+                repeatViewChoice = () => resolveView(session);
+              }
+              if (session.accessed) {
+                visualRead = session;
+                await session.adopted('used');
+                if (session.seen && observations.isNotEmpty) viewsForWriter = session;
+              }
+            } catch (error) {
+              if (error is GenerationSuspendedException || error is GenerationCancelledByUserException ||
+                  error is GenerationSuspendedByRuntimeGateException || error is Error) rethrow;
+              observations..clear()..add(viewQuery.decisionNote ?? valleyVisionFailure(error));
             }
-            if (session.accessed) {
-              visualRead = session;
-              await session.adopted('used');
-              if (session.seen && observations.isNotEmpty) viewsForWriter = session;
+            effectiveCancellation.throwIfCancelled();
+            if (!await currentRead()) throw const GenerationSourceChangedException();
+            if (!await valleyReadsCurrent()) {
+              // Only an independent read can survive a failed picture, and
+              // only before any draft has been composed using that picture.
+              if (otherEvidence.isEmpty || visualRead == null || attachedNotes != null ||
+                  agentToolResults.any((r)=>r.valleyCurrent != null)) {
+                throw const GenerationSourceChangedException();
+              }
+              repeatViewChoice = null;
+              visualRead = null;
+              viewsForWriter = null;
+              observations..clear()..add('画面授权或保存点已变化，未取得可用画面。');
+            } else if (viewQuery.decisionNote case final note?) {
+              if (!observations.contains(note)) observations.add(note);
             }
-          } catch (error) {
-            observations..clear()..add(valleyVisionFailure(error));
+            viewEvidence = {'role':'system','content':[
+              '【山谷画面】只根据本次取得的识别摘要谈可见细节。未发送图片给用户。',
+              if (observations.isEmpty) '尚未取得可用画面，不能推断图中内容。',
+              ...observations].join('\n')};
           }
-          effectiveCancellation.throwIfCancelled();
-          if (!await currentRead() || !await valleyReadsCurrent()) throw const GenerationSourceChangedException();
-          gameAnswer = [gameAnswer, '【山谷画面】只根据本次取得的识别摘要谈可见细节。未发送图片给用户。',
-            if (observations.isEmpty) '未选定画面，尚未看图。可向用户确认想看的视角。',
-            ...observations].join('\n');
+          await resolveView(null);
         }
         // Preserve the scope of a terse answer even if it omits the game
         // name. A multi-game comparison requires attribution per statement.
@@ -2328,8 +2415,15 @@ $finalGenerationReminder
       }) generated;
       if (gameAnswer != null) {
         expressingIsland = privateIsland != null;
-        finalRequestMessages = [...baseRequestMessages, {'role':'system','content':gameAnswer}];
-        generated = await generateFinal(finalRequestMessages);
+        List<Map<String,Object?>> gameMessages() => [...baseRequestMessages, {'role':'system','content':gameAnswer},
+          if (viewEvidence != null) viewEvidence!, ...otherEvidence];
+        finalRequestMessages = gameMessages();
+        final retry = repeatViewChoice;
+        generated = await generateFinal(finalRequestMessages, reconsiderView: retry == null ? null : () async {
+          await retry();
+          finalRequestMessages = gameMessages();
+          return finalRequestMessages;
+        });
       } else if (islandReply != null) {
         if (!await privateIsland!.current) {
           throw const GenerationSuspendedException('本轮岛上绑定已切换');
@@ -3062,8 +3156,7 @@ $finalGenerationReminder
       }
       // A planner can read a catalogue before the actual look fails. Keep
       // that session guarded, but mark only observations sent to this writer.
-      final viewSession = gameAnswer != null && submittedMessages.any((m) =>
-          m['role'] == 'system' && m['content'] == gameAnswer) ? viewsForWriter : null;
+      final viewSession = viewEvidence != null && submittedMessages.contains(viewEvidence) ? viewsForWriter : null;
       if (viewSession != null) {
         generationWorldBook = ValleyViewQuery.attach(generationWorldBook, viewSession, user,
             job.assistantMessageId, finalContent);
@@ -3251,8 +3344,8 @@ $finalGenerationReminder
                 priorReads: videoReads
                     .where((r) => r.submittedArguments['handle'] == selectedVideoId)
                     .map((r) => r.promptData)) ? videoResponseKey : null,
-          recallSnapshot: promptBuild.recallTrace?.snapshot(visualRead == null ? submittedMessages :
-              submittedMessages.where((m) => !(m['content']?.toString().contains('【山谷画面】') ?? false)).toList(),
+          recallSnapshot: promptBuild.recallTrace?.snapshot(viewEvidence == null ? submittedMessages :
+              submittedMessages.where((m) => !identical(m, viewEvidence)).toList(),
               finalTextFromThird ? 'third' : finalTextFromGemini ? 'second' : 'first',
               memoryToolLines: agentToolResults.expand((result) => result.memoryToolLines),
               historyTools: {for (final r in agentToolResults)

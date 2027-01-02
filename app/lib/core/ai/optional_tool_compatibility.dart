@@ -1,9 +1,9 @@
-/// Only the voluntary, optional reader entry may fall back to plain chat.
+/// Only voluntary writer requests may fall back to plain chat.
 /// Explicit task tool schemas and their permissions must never be discarded.
 class OptionalToolCompatibility {
   static final Map<String,DateTime> _plainUntil = {};
   static bool isOptionalEntry(List<Map<String,Object?>> tools) => tools.length==1 &&
-      (tools.single['function'] as Map?)?['name']=='agent_request';
+      const {'agent_request','valley_reconsider'}.contains((tools.single['function'] as Map?)?['name']);
   static bool plainChat(String key) {
     final until=_plainUntil[key];
     if(until==null)return false;

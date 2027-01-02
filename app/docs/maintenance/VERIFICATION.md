@@ -10,6 +10,24 @@
 
 例如对照“山谷支持看图吗”“你先看看能不能看到山谷里的画面”和“不要取图，只说支持哪些视角”。核对模型能否理解完整意图、实际有没有读取及反馈是否属实。用例供验证，不把例句写成运行时触发词，也不要求每轮必须规划或调用工具。
 
+## R30.1 主聊山谷画面与独立读取
+
+从 app 目录运行。以下对真实主聊和本地 SQLite 使用合成会话，设备、模型及计费采用替身。先看模型实际获得的选项，再比对读取次数、请求体、写入和失败回执。不能只看最后一句是否顺口。
+
+```sh
+flutter test test/r301_valley_intent_test.dart test/r301_independent_read_test.dart test/r301_mixed_read_test.dart test/r301_valley_vision_test.dart
+flutter test test/game_record_query_test.dart test/r2996_valley_views_test.dart test/r2996_valley_vision_client_test.dart test/r2997_valley_replay_test.dart test/r2973_read_runner_test.dart test/r2973_workspace_test.dart
+```
+
+| 场景 | 核查入口 |
+|---|---|
+| V01 至 V06 | [意图](../../test/r301_valley_intent_test.dart)与[主聊](../../test/r301_mixed_read_test.dart)。只问能力、委托尝试、跳过与故障、评论和翻译、末尾撤回、只拒绝一项。更换轻量判断后仍能选择。正文提出漏选时，对照正常纠正、再次空选、夹带参数、撤权与不支持可选入口。确认原委托、独立结果和次数上限不变 |
+| V07 至 V10 | [独立任务](../../test/r301_independent_read_test.dart)、[主聊](../../test/r301_mixed_read_test.dart)、[视角](../../test/r2996_valley_views_test.dart)和[回放](../../test/r2997_valley_replay_test.dart)。摘要缺失、两种房间、工作区、找诗、有效相邻凭证、引文与附件 |
+| V11 至 V14 | [主聊](../../test/r301_mixed_read_test.dart)、[识图](../../test/r301_valley_vision_test.dart)和[第一通道](../../test/r2996_valley_vision_client_test.dart)。只开第一通道、正文回退、两次撤权时机、并发、重启、明确额度拒绝与超时 |
+| V15 | [预算与工具范围](../../test/r301_independent_read_test.dart)、[回放帧](../../test/r2997_valley_replay_test.dart)和[主聊](../../test/r301_mixed_read_test.dart)。闲聊不强制规划，选三帧只余两次，不接收写操作或伪造句柄 |
+
+真机用临时档分别核对双端开关、当前保存点和历史回放。对照只问能力、尝试查看、看图同时查摘要、重答和切档。按真实观察区分模型选择、识图投递、订阅与官方用量。不要将模拟次数记成实际费用。
+
 ## 选择验证入口
 
 维护卡列出的测试是选择起点，不是完整覆盖承诺。以下命令从仓库 `app/` 执行，Flutter/Java/NDK 版本和构建步骤以 [BUILDING](../BUILDING.md)及实际工作流为准。

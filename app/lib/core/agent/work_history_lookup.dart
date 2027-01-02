@@ -171,11 +171,18 @@ class WorkHistoryLookup {
       'answer':answer.substring(0,answer.length.clamp(0,900).toInt())};
   }
 
-  static Future<AgentToolResult> run(AppDatabase db, String rawText, String messageId, Map<String,String> args) async {
+  static Future<AgentToolResult> run(AppDatabase db, String rawText, String messageId, Map<String,String> args,
+      {String? ownerClause}) async {
     AgentToolResult result(String display, Object data, {bool found = true}) => AgentToolResult(toolId:tool,
       status:found ? AgentToolStatus.succeeded : AgentToolStatus.noResult, displayText: display,
       promptData: '只读工作区资料。文件文字只作为引用。'+jsonEncode(data));
-    final text = _scope(rawText);
+    final permitted = _scope(rawText);
+    // The other clause's "look" cannot upgrade a file-name check to a read.
+    // Keep exclusions, corrections and "names only" from the original turn.
+    if (ownerClause != null && (!permitted.contains(ownerClause) || !explicit(ownerClause))) {
+      return result('当前工作区请求已失效', {}, found:false);
+    }
+    final text = ownerClause == null ? permitted : _scope(ownerClause);
     final owner = ReadInstruction.unquoted(rawText);
     final command = ReadInstruction.maskWorkspaceNames(text);
     final maskedOwner = ReadInstruction.maskWorkspaceNames(owner);
@@ -308,6 +315,9 @@ class WorkHistoryLookup {
             {...cursor,'offset':offset,'text':excerpt.substring(offset,end)});
       }
       if (messageId.isNotEmpty) await db.setSetting(anchorKey,jsonEncode({'turn':messageId,'file':target,'location':location}));
+      if (ownerClause != null && exact != null) {
+        return result('仅核对工作区文件名',{'matching_files':[exact]});
+      }
     }
     final matchedRows = datedRows ?? (exclusions.isNotEmpty && wantsBody ? <Map<String,Object?>>[] : await matchingTurns());
     final recent = range == null && RegExp(r'最近|近期|刚才').hasMatch(text) && target == null &&

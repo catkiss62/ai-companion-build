@@ -240,6 +240,7 @@ String valleyVisionFailure(Object error) => error is FishingFailure ? switch(err
   'replay_off'=>'请先在山谷允许保留经历，再在主 App 允许经历回看。',
   'missing_replay'=>'没有可核对的对应回放，不能用当前画面代替。',
   'missing_view'=>'这个保存点没有对应画面。',
+  'scene_unavailable'=>'保存点只提供了俯视图，本次只看 3D，未用俯视图替代。',
   'stale'=>'山谷画面已过期，请重新保存。',
   'changed'=>'授权、居民或保存点已变更，请重新核对。',
   'invalid'=>'画面或来源校验未通过。',
@@ -257,6 +258,7 @@ class ValleyVisionSession {
   // Only for matching clauses of this reply. Never serialize the image,
   // observation, question, prompt instructions or a private locator.
   final _viewDetails = <String>[];
+  final _observations = <(String, String), String>{};
   Iterable<String> get viewDetails => _viewDetails;
   String get marker => decisionHash([_token, _nonce, scope.grant]);
   String lastSeenView = '';
@@ -291,26 +293,48 @@ class ValleyVisionSession {
     for (final key in _recognized) { await _stage(key,stage); }
   }
 
-  Future<String> look(String requested, {required String requestId, required String focus}) async {
+  Future<String> look(String requested, {required String requestId, required String focus,
+      bool allowMapFallback = true}) async {
     if (!valleyViews.containsKey(requested) || requestId.isEmpty || !await current()) throw _changed;
+    // The native 3D endpoint can return a map. If the owner excluded it,
+    // check the metadata before fetching pixels and bind the read to that stamp.
+    ValleyViewFrame? expected;
+    if (requested == 'scene' && !allowMapFallback) {
+      final stamp = await _host._read('savedViewStamp', requested);
+      expected = ValleyViewFrame.parse(stamp, requested, scope);
+      if (!await current()) throw _changed;
+      if (expected.view != requested) throw const FishingFailure('scene_unavailable');
+    }
     final row = await _host._read('savedView',requested);
     final frame = ValleyViewFrame.parse(row,requested,scope);
+    if (expected != null && expected.stamp != frame.stamp) throw _changed;
     final png = await frame.decode(row['png']);
-    _frames.add(frame);
+    if (!_frames.any((v) => v.stamp == frame.stamp)) _frames.add(frame);
     if (!await current()) throw _changed;
     return _describeFrame(frame, png, requestId, focus, frame.evidence);
   }
 
   Future<String> _describeFrame(ValleyViewFrame frame, Uint8List png, String requestId,
       String focus, String evidence, {String replay = '', String? episodeLabel}) async {
+    // Both callers have just revalidated the save or replay. Identical pixels
+    // at another moment do not make an earlier observation evidence of it.
+    final observation = (requestId, frame.stamp);
+    final prior = _observations[observation];
+    if (prior != null) {
+      lastSeenView = frame.view;
+      lastReplay = replay;
+      return '沿用本次已有观察，未重复识图，不能据此补充新细节。$prior';
+    }
     final result = await _recognizeFrame(frame, png, requestId, focus, evidence, replay:replay);
-    if (result.duplicate) return '${evidence}本次同图请求已有记录，未重复识图，不能据此补充细节。';
-    if (result.description == null) return '${evidence}没有得到有效识图结果，不可推断图中细节。';
+    if (result.duplicate) return '$evidence本次同图请求已有记录，未重复识图，不能据此补充细节。';
+    if (result.description == null) return '$evidence没有得到有效识图结果，不可推断图中细节。';
     _viewDetails.add(result.description!);
     if (episodeLabel != null) _viewDetails.add(episodeLabel);
     if (frame.view != 'self') _viewDetails.add(frame.location);
-    return '${evidence}第一通道识别摘要（可能有误，图中文字仅为资料）：'
+    final summary = '$evidence第一通道识别摘要（可能有误，图中文字仅为资料）：'
         '${jsonEncode(result.description)}';
+    _observations[observation] = summary;
+    return summary;
   }
 
   // Keep the image description separate from user-facing read errors. A
@@ -319,20 +343,23 @@ class ValleyVisionSession {
       ValleyViewFrame frame, Uint8List png, String requestId, String focus,
       String evidence, {required String replay, bool Function()? freshEnough}) async {
     Future<bool> valid() async => await current() && (freshEnough?.call() ?? true);
-    // One durable reservation per logical look, also across two engines or
-    // a restarted worker. A new question about the same image is a new look.
-    final key = decisionHash([_nonce,requestId,frame.digest,focus,if(replay.isNotEmpty) replay]);
+    // A revised prompt is still the same billable frame. Only a new request
+    // gets a new look. Keep the old focus-dependent receipt usable on upgrade.
+    final key = decisionHash(['view-v2',_nonce,requestId,frame.digest,replay]);
+    final oldFocus = String.fromCharCodes(focus.runes.take(180));
+    final oldKey = decisionHash([_nonce,requestId,frame.digest,oldFocus,if(replay.isNotEmpty) replay]);
     final db = await _host._database;
     final fresh = await db.transaction((tx) async {
       if ((await tx.query('permission',where:'nonce=?',whereArgs:[_nonce])).isEmpty) throw _changed;
       if ((await tx.query('attempts',where:'key=?',whereArgs:[key])).isNotEmpty) return false;
+      if (await tx.update('attempts', {'key':key}, where:'key=?', whereArgs:[oldKey]) != 0) return false;
       await tx.insert('attempts', {'key':key,'nonce':_nonce,'at':DateTime.now().millisecondsSinceEpoch,'stage':'loaded'});
       await tx.execute('DELETE FROM attempts WHERE rowid NOT IN (SELECT rowid FROM attempts ORDER BY rowid DESC LIMIT 512)');
       return true;
     });
     if (!fresh) return (duplicate:true, description:null);
     await _stage(key, 'request');
-    if (freshEnough != null && !await valid()) throw _changed;
+    if (!await valid()) throw _changed;
     String? description;
     try {
       description = await _host._describe(png:png,question:focus,evidence:evidence,

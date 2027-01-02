@@ -79,8 +79,17 @@ assert "preambleSource?.model == replySource?.model" in runner
 # See r2991_valley_read_guard_test.dart for the interrupted turn.
 assert "final privateRead = hasValleyRead();" in runner
 assert "if (!privateRead && emitDeltas)" in runner
-assert "partialReasoning: privateRead ? '' : visibleTranscript.snapshot(" in runner
 checkpoint = " ".join(runner.split())
+# A scoped selection can see a private directory before a view exists.
+# Withhold its live deltas, interrupted checkpoint and completed planning text.
+assert "if (!privateRead && !emitDeltas && publishReasoning && delta.reasoning.isNotEmpty)" in checkpoint
+assert ("partialReasoning: privateRead || !publishReasoning && !emitDeltas "
+        "? '' : visibleTranscript.snapshot(") in checkpoint
+assert "emitDeltas: false, publishReasoning: !privateSelection," in checkpoint
+assert ("if (!privateSelection && result.reasoning.isNotEmpty) { "
+        "visibleTranscript.addPlanning(result.reasoning);") in checkpoint
+selection = runner.partition(" scopedPlan(")[2].partition("return result.toolCalls;")[0]
+assert "generateInternal(messages,tools:definitions,privateSelection:true)" in "".join(selection.split()).replace(",)", ")")
 assert ("partialContent: privateRead || usageLane == 'agent_tool_planning' || "
         "expressingIsland ? '' : EmotionEnvelope.streamingVisible(content)") in checkpoint
 assert "FinalReplyRoute.prepareMessages(messages)" in read("lib/core/ai/deepseek_client.dart")
