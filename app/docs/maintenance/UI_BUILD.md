@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +440。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.15 镇民开关与旧端配对
+
+主 App [小鲸鱼山谷页](../../lib/features/valley/valley_link_page.dart)在允许游戏决策后单独确认镇民用途、资料和费用。关闭可离线进行。仅打开页面、取消、换人、切到后台不能代为授权。山谷联动页只展示上次连接状态，旧端缺字段时使用本地台词。核对[窄屏与授权测试](../../test/r29915_valley_npc_page_test.dart)、[使用说明](../LLM_VALLEY_PLAN.md#r29915-镇民对话)及[配对验收](VERIFICATION.md#山谷联动验收)。+639 和 +8 均未包含开关。
+
 ## R29.9.14 山谷联动设置入口
 
 山谷设置按「小鲸鱼联动、存档管理、游戏设置、控制台与费用」排列。用户点「去主 App 核对联动」才通过[受保护的入口](../../android/app/src/main/AndroidManifest.xml)打开[联动页](../../lib/features/valley/valley_link_page.dart)。[原生入口](../../android/app/src/main/kotlin/com/aicompanion/localfirst/MainActivity.kt)不接收授权参数，[Flutter 导航](../../lib/features/valley/valley_settings_launch.dart)消费一次且保留原页面。旧主 App 可手动打开。核对冷启动、热返回、任务历史、窄屏大字与解绑可达性。

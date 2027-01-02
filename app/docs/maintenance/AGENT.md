@@ -2,6 +2,14 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.15 镇民交谈和第一通道计量
+
+[居民决策](../../lib/core/valley/valley_decision.dart)继续走用户选定的第一通道。独立的[镇民输入](../../lib/core/valley/valley_npc_turn.dart)只接受限定字段、空消息和空工具，重新组织两人的游戏对话。回复可见当下情境，整理只读旧摘要及待整理记录。禁止拼接主聊、个性、记忆、笔记、图片、工具或其他来访者的记录。镇民回复不能执行工具。
+
+[第一通道路由](../../lib/core/ai/first_channel_route.dart)单用 Flash，关闭思考，不继承主控的 Pro 或模型冷却，不修改主控选择。已发请求仅在订阅明确拒绝额度、官方可用时允许转官方，断线不重投。[流式计量](../../lib/core/ai/deepseek_client.dart)有动态来源校验时先验权，发送后才开始登记，断线保留一次，后续用量以同一 ID 更新。对照[官方](../../lib/core/diagnostics/daily_spend.dart)和[订阅](../../lib/core/diagnostics/model_usage_telemetry.dart)的 `byValleyUse`，区分 `valley_decision`、`valley_npc_reply`、`valley_npc_summary`，总数不重复相加。
+
+[行为说明](../LLM_VALLEY_PLAN.md#r29915-镇民对话) · [验证入口](VERIFICATION.md#山谷联动验收)
+
 ## R29.9.14 建镇和主控身份
 
 [决策入口](../../lib/core/valley/valley_decision.dart)仍按已授权的存档与居民工作。姓名、外观、建镇首位和性格预览都不参与授权。实际性格和关系由主 App 提供，预览仅展示两个精简标签。旧模型和镇民 AI 勾选不能产生新权限。涉及授权说明时同步[自查](../../lib/core/agent/agent_self_reader.dart)和[帮助](../../lib/features/settings/capability_help_page.dart)。

@@ -28,6 +28,12 @@ python3 tools/validate_v04268_deep_web.py
 
 先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。R29.9.6～.8 的识图、回放和配图已进入源码，专项入口见下文。
 
+**R29.9.15 镇民对话。** [行为与费用](../LLM_VALLEY_PLAN.md#r29915-镇民对话) · [实施证据](../ledger/AI_Companion_总账_v4.md#r29915-镇民对话)
+
+- 在 `app/` 先跑 `flutter test test/r29915_valley_npc_test.dart test/r29915_valley_npc_page_test.dart`。再跑 `flutter test test/*valley*_test.dart test/r2981_autonomous_play_test.dart test/agent_self_reader_v0416_test.dart test/first_*_test.dart test/m_plan_quota_test.dart test/daily_balance_spend_test.dart test/r10_usage_test.dart`。核对默认关、旧档、换绑、撤权后重开、窄屏、私聊隔离、异常工具、订阅余额不足、发送前拒绝与断线不重发。
+- 山谷根目录运行 `node checks/npc-bridge.mjs`、`node checks/link-ui.mjs` 和 `bash checks/verify-session.sh`。另在游戏目录运行 `node --test src/verify/valley-npc.test.ts src/verify/valley-pause.test.ts src/verify/p4-3-resident-social.ts`。用临时档核对原三轮、旧端本地台词、余量不足不整理、待交付识图优先、同分钟暂停及续玩。拒绝错档、过期授权与未确认请求。
+- 配对真机待验。先用未授权临时档和旧端组合检查没有新增镇民费用。再分别核对手动和自主交谈、长记录、切后台、撤权及重新绑定。对照主 App 诊断分项与服务商账单，山谷预留次数不直接换算为费用。已发未确认时先核对原任务，不重复提交。
+
 **R29.9.14 创建与联动设置。** [使用与费用边界](../LLM_VALLEY_PLAN.md#r29914-创建与联动设置) · [本轮验证记录](../ledger/AI_Companion_总账_v4.md#r29914-创建与联动设置)
 
 - 主仓从 `app/` 运行 `flutter test test/*valley*_test.dart test/r2981_autonomous_play_test.dart test/agent_self_reader_v0416_test.dart`。在 [R29.9.14 专项](../../test/r29914_valley_profile_test.dart)核对只读权限、30 种选择、缺项、转移与待恢复状态、单次跳转和原页面保留。检查窄屏下解绑和授权入口。
