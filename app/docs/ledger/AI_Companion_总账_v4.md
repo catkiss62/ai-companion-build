@@ -4,6 +4,8 @@
 
 ## 当前接班快照
 
+- 2027-01-02 · **第一通道兜底原则与联网排期开工（仅文档）。** 从主 App 分支 `agent/v042107-review-recovery` 的 `eb7c1720` 接手，[文档 #732](https://github.com/catkiss62/ai-companion-build/actions/runs/53203908199) 与[范围 #2456](https://github.com/catkiss62/ai-companion-build/actions/runs/53203908202) 通过。核对当场查证、自主整理和正文换通道时能保留的资料，补充架构原则与排期。沿用 +639 / 山谷 +8 真机待验状态，本次不改业务代码、不构建。
+
 - 2027-01-02 · **R29.9.13 双端回归通过，+639 / +8 已构建，待配对真机验证。** 主 App `agent/v042107-review-recovery` [ae485a57](https://github.com/catkiss62/ai-companion-build/commit/ae485a57584159e653d36b6421daadb2aaca2b63)，[0.42.395+639 测试包](https://github.com/catkiss62/ai-companion-build/actions/runs/53197900994/artifacts/18426158289) / schema 67。山谷 `main` [14150be4](https://github.com/catkiss62/little-whale-valley/commit/14150be42de5454f9bb9c188616804afdadaa1ed)，[0.2.0-r29.9.13 +8 已签名 ARM64 包](https://github.com/catkiss62/little-whale-valley/actions/runs/53199466150/artifacts/18426075313)。两端保留原应用和存档，解压后覆盖安装。先在临时档验证后台、旁观、暂停、续玩和接管。详见[本轮复查与交付](#r29913-旁观接管与双端测试包)。
 - **下一轮待确认 R29.9.14 创建与联动设置。** 先看[排期](#山谷后台运行与-ai-伴侣专用化)、[操作边界](../LLM_VALLEY_PLAN.md#r29913-旁观与后台续玩)和[验收入口](../maintenance/VERIFICATION.md#山谷联动验收)。创建页、旧密钥入口和三种模式仍在，镇民对话与综合复查留给 R29.9.15、R29.9.16。鱼缸岛、模型对谈与悬浮窗维持后续队列。
 
