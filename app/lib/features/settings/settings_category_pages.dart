@@ -1521,7 +1521,7 @@ class _ModelNetworkSettingsPageState
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         title: const Text('允许 DeepSeek 官方补查网页'),
-                        subtitle: const Text('当 App 查证或自主找资料遇到故障时，向官方发送公开搜索词或缺失网页的网址。需要官方密钥，可能另行计费，不使用订阅额度。QQ 不受影响。'),
+                        subtitle: const Text('当 App 查证或自主找资料遇到故障时，向官方发送公开搜索词或缺失网页的网址。需要官方密钥，可能另行计费，不使用订阅额度。仅限本机，回档保留本机选择。QQ 不受影响。'),
                         value: _deepSeekWebRecovery,
                         onChanged: _savingWebRecovery ? null : (value) async {
                           setState(() => _savingWebRecovery = true);

@@ -54,7 +54,12 @@ assert "provider_health_events" not in export_section
 
 for source, label in ((WEB, "autonomous search"), (TOOLS, "user-turn search")):
     require(source, "ProviderHealth.webSearchEvent", label)
-    require(source, "ProviderHealth.webCompactionEvent", label + " compaction")
+    require(source, "ProviderHealth.webExtractionEvent", label + " extraction")
+require(WEB, "ProviderHealth.webCompactionEvent", "autonomous compaction")
+instant = TOOLS.split("Future<AgentToolResult> _searchWeb(", 1)[1].split("Future<AgentToolResult> _readRules", 1)[0]
+require(instant, "WebTrace.record", "user-turn search stage outcomes")
+assert "ProviderHealth.webCompactionEvent" not in instant, "no fictitious compaction for an original-only read"
+require(REPORT, "'webStageHistory': await WebTrace.recent(db)", "per-request web diagnostics")
 
 require(CHAT, "context: 'chat_image'", "chat vision telemetry")
 require(ALBUM, "context: 'album_discovery'", "album telemetry")

@@ -211,6 +211,38 @@ void main() {
     },
   );
   test(
+    'restoring an archive cannot grant or revoke local paid web consent',
+    () async {
+      const key = WebTrace.recoverySetting;
+      final rescue = WebTrace.recovery(db, config);
+      final source = await db.exportPortableState();
+      final tables = source['tables'] as Map;
+      final rows = tables['settings'] as List;
+      tables['settings'] = [
+        ...rows,
+        {'key': key, 'value': '1'},
+      ];
+      await db.importAll(source);
+      expect(await rescue.allowed(), isFalse, reason: 'fresh device');
+      await db.setSetting(key, '0');
+      await db.importAll(source);
+      expect(await db.getSetting(key), '0', reason: 'previously revoked');
+      await db.setSetting(key, '1');
+      final portable = await db.exportPortableState();
+      final settings = (portable['tables'] as Map)['settings'] as List;
+      expect(settings.map((row) => row['key']), isNot(contains(key)));
+      tables['settings'] = [
+        ...rows,
+        {'key': key, 'value': '0'},
+      ];
+      await db.importAll(source);
+      expect(await rescue.allowed(), isTrue, reason: 'local opt-in');
+      await db.importAll(portable);
+      expect(await rescue.allowed(), isTrue, reason: 'archive without key');
+    },
+  );
+
+  test(
     'the paid route is off by default and observes revocation, with separate prompt-free notices',
     () async {
       final rescue = WebTrace.recovery(db, config);

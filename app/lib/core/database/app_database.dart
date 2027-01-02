@@ -22146,6 +22146,9 @@ class AppDatabase {
   static const _localWeatherSettings = {
     'weather_enabled', 'weather_api_host', 'weather_config_revision_v1',
   };
+  // Paid web tools use this device's official key. Never import an opt-in
+  // from another device or restore an earlier grant after revocation.
+  static const webRecoveryConsentKey = 'public_web_deepseek_recovery_enabled';
   static const _weatherCacheSettings = {
     'weather_lat', 'weather_lon', 'weather_cached_city', 'weather_updated_at',
     'weather_observation',
@@ -22229,7 +22232,8 @@ class AppDatabase {
         if (table == 'settings') {
           result[table] = (await SqliteSettingsReader.readAll(txn))
               .where((r) => r['key'] != _legacyRulesChecked)
-              .where((r) => !portable || (!_localWeatherSettings.contains(r['key']) &&
+              .where((r) => !portable || (r['key'] != webRecoveryConsentKey &&
+                  !_localWeatherSettings.contains(r['key']) &&
                   !_weatherCacheSettings.contains(r['key'])))
               .where((r) => !const {_outboundPhase, singingAuthorityRevisionKey, 'qq_master_enabled_v2', 'qq_master_owner_v2', 'bili_video_current_v1', 'video_chat_thread_v1', 'video_share_receipt_v1'}.contains(r['key']) && !(r['key'] as String).startsWith('video_response_v1:')
                   && !(r['key'] as String).startsWith(planAttemptPrefix)
@@ -22388,6 +22392,7 @@ class AppDatabase {
       ];
       final localKeys = <String>{
         ..._localWeatherSettings,
+        webRecoveryConsentKey,
         if (preserveFirstModels) ..._firstModelSettings,
       };
       await txn.delete('pending_media_owners');

@@ -10,7 +10,7 @@ import 'provider_health.dart';
 /// One entry per lookup. Only enumerated labels, timings and counts survive.
 /// Do not use the turn id, search term, address or raw service error as a key.
 abstract final class WebTrace {
-  static const recoverySetting = 'public_web_deepseek_recovery_enabled';
+  static const recoverySetting = AppDatabase.webRecoveryConsentKey;
   static const _key = 'web_stage_history_v1';
   static const _labels = {
     'search': '搜索',
