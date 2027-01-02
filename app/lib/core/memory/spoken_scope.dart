@@ -48,7 +48,7 @@ class SpokenScope {
   static SpokenScope resolve(String raw, DateTime now, {bool qqLookup=false}) {
     // Apply the owner's refusal before resolving any date. An empty window
     // alone would mean an unrestricted query to some callers.
-    if (ReadInstruction(raw).noMemory) return const SpokenScope._(SpokenScopeKind.declined);
+    if (ReadInstruction(raw).noChatHistory) return const SpokenScope._(SpokenScopeKind.declined);
     final q = raw.trim();
     final outside = qqLookup || QqContextEvidence.archiveRequest(q) ||
         SpokenWindow.outside(q) ||

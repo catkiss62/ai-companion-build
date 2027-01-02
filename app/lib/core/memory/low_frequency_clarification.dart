@@ -63,7 +63,7 @@ class LowFrequencyClarification {
     return true;
   }
 
-  Future<String> offer({required String query, required DateTime now}) async {
+  Future<String> offer({required String query, required DateTime now, bool allowMemory = true}) async {
     if (query.trim().isEmpty || await db.getSetting('personality_learning_enabled') == '0') return '';
     final fence = await db.captureBrainWorkFence(settingKeys: [stateKey]);
     if (fence == null) return '';
@@ -93,7 +93,7 @@ class LowFrequencyClarification {
               '已有支持证据：${_clip(support['evidence_text'])}\n'
               '已有反向证据：${_clip(contradict['evidence_text'])}'));
     }
-    if (opportunities.isEmpty) {
+    if (allowMemory && opportunities.isEmpty) {
       final memories = await db.listMemories(limit: 80);
       for (final inference in memories.where((item) => item.isInference)) {
         final fact = memories.where((item) => eligibleMemory(inference, item, query)).firstOrNull;

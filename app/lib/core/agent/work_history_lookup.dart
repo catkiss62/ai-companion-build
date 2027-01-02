@@ -17,28 +17,88 @@ class WorkHistoryLookup {
       ReadInstruction.negative + r'(?:看|查|打开|念|读[取出]?)(?:文件的?|报告的?)?(?:内容|正文|全文|原文)');
   static String _excludedTitle(String clause, RegExpMatch denial) {
     final object = clause.substring(denial.end).trim();
-    return _filename.firstMatch(object)?[0] ?? object.replaceFirst(RegExp(r'^(?:工作区的?)?(?:那份|这份)?'), '')
+    // “别读 B” and “B 先别读” exclude the same file.
+    return _filename.firstMatch(object)?[0] ?? _filename.firstMatch(clause)?[0] ??
+        object.replaceFirst(RegExp(r'^(?:工作区的?)?(?:那份|这份)?'), '')
         .replaceFirst(RegExp(r'[了吧啊啦]+$'), '');
   }
-  static String _scope(String raw) {
+
+  static final _reported = RegExp(
+    r'(?:^|[，,。；;！!？?\n])\s*(?:她|他|别人|群友|有人)(?:说|问)\s*[，,:：]',
+  );
+  // Only a courtesy attached to a file request and a condition on replying
+  // can be set aside. A future permission is never supplied by the planner.
+  static final _courtesy = RegExp(
+    r'(?:如果|若|要是|假如)(?:你|您)?方便(?:的话)?\s*[，,]?\s*',
+  );
+  static final _feedback = RegExp(
+    r'[，,]?\s*(?:如果|若|要是|假如)([^，,。；;！!？?\n]+?)[，,]?\s*'
+    r'(?:就|才|再|请|你|直接|麻烦|帮我|给我|跟我|和我)*'
+    r'(?:告诉我|提醒我|跟我说|说一声|指出来?|标出来?|反馈|回复|说|提出来?)'
+    r'(?:一下|给我|就行|吧|哦|呀|啊|了|也行|\s)*(?=[，,。；;！!？?\n]|$)',
+  );
+  static final _conditionAction = RegExp(
+    r'□|读|念|打开|查询|同意|授权|允许|确认|禁止|不要|取消|工具|转发|转述|翻译|如果|假如|要是',
+  );
+  static bool _workCommand(String clause) {
+    final text = clause.trim();
+    if (_continue.hasMatch(text)) return true;
+    return (text.contains('□') || text.contains('工作区')) &&
+        RegExp(r'^(?:请|你|麻烦|先|再|帮我|替我|给我|顺便|另外|也|只|在工作区里?|\s)*'
+            r'(?:读|念|看|查|找|打开|确认|核对|(?:把|将).*(?:读|念|看|查|打开))').hasMatch(text);
+  }
+
+  /// Only for matching read scopes. Keep the full original message for reply.
+  static String readRequest(String raw) {
+    if (!RegExp(r'如果|若|要是|假如').hasMatch(raw)) return raw;
     final instruction = ReadInstruction(raw);
+    if (_reported.hasMatch(instruction.instructionText)) return raw;
+    var text = instruction.text;
+    for (final match in _courtesy.allMatches(instruction.instructionText).toList().reversed) {
+      if (text.substring(0,match.start).split(ReadInstruction.split).last.trim().isNotEmpty) continue;
+      final next = instruction.instructionText.substring(match.end).split(ReadInstruction.split).first;
+      if (_workCommand(next)) text = text.replaceRange(match.start,match.end,'');
+    }
+    final masked = ReadInstruction.maskWorkspaceNames(text);
+    for (final match in _feedback.allMatches(masked).toList().reversed) {
+      final condition = match[1]!;
+      if (_conditionAction.hasMatch(condition) || ReadInstruction.deniesRead(condition)) continue;
+      final before = masked.substring(0,match.start).split(ReadInstruction.split).last;
+      if (_workCommand(before)) text = text.replaceRange(match.start,match.end,'');
+    }
+    return text == instruction.text ? raw : text;
+  }
+
+  // “我同意了，请读” grants a current read. “等我同意才读” does not.
+  // Waiting for confirmation to *reply* does not delay an earlier read.
+  static const _approval = r'(?:同意|允许|授权|确认|批准|许可|答应)';
+  static final _deferred = RegExp(
+    '(?:(?:等到?|待)(?:我|你|他|她).{0,8}$_approval(?:了|之后|后)?|'
+    '我$_approval(?:之后|后)|明天|后天|下周|改天|到时候)'
+    r'\s*[，,]?\s*(?:你|请|再|才|就|帮我|继续|接着|可以|能)*'
+    r'(?:读|看|查|念|打开|(?:把|将)□+|[。！!]?$)',
+  );
+  static String _scope(String raw) {
+    final instruction = ReadInstruction(readRequest(raw));
     final command = instruction.instructionText;
-    if (instruction.noTools || RegExp(r'假设|假如|如果|举例|开玩笑|比如|能否实现|误判|进入工作模式|设计成|转述|转告|带话').hasMatch(command) ||
-        RegExp(r'(?:别|不要|不用|不必|先不|停止|取消)(?:再)?(?:继续|接着|往下|续)读|(?:^|[，。！？,])\s*算了[。！!\s]*$').hasMatch(command)) return '';
+    if (instruction.noTools || _deferred.hasMatch(command) || _reported.hasMatch(command) ||
+        RegExp(r'假设|假如|如果|要是|(?<!仿)若(?!干)|举例|开玩笑|比如|能否实现|误判|进入工作模式|设计成|转述|转告|带话').hasMatch(command) ||
+        RegExp(r'(?:别|不要|不用|不必|先不|停止|取消)(?:再)?(?:继续|接着|往下|续)读|(?:^|[，。！？,])\s*算了[吧啊啦]?[。！!\s]*$').hasMatch(command)) {
+      return '';
+    }
     final parts = <String>[];
     for (final clause in instruction.text.split(ReadInstruction.split)) {
       // The mask preserves offsets, so exclusions still use the real file name.
       final masked = ReadInstruction.maskWorkspaceNames(clause);
       final denial = _decline.firstMatch(masked);
       if (denial != null) {
-        final object = clause.substring(denial.start);
         if (_namesOnly.hasMatch(masked.substring(denial.start))) continue;
-        final denied = _filename.firstMatch(object)?[0];
+        final title = _excludedTitle(clause,denial);
+        final denied = _filename.hasMatch(clause) ? title : null;
         // A different, explicitly named exclusion leaves the requested file intact.
         if (denied != null && parts.any((p)=>_filename.hasMatch(p) && !p.contains(denied))) {
           parts.removeWhere((p)=>p.contains(denied));
         } else {
-          final title = _excludedTitle(clause,denial);
           if (denied != null || title.length<2 || parts.any((p)=>p.contains(title)) ||
               RegExp(r'工作区|文件|报告|原文|正文|内容').hasMatch(title)) parts.clear();
         }
@@ -186,7 +246,11 @@ class WorkHistoryLookup {
     final owner = ReadInstruction.unquoted(rawText);
     final command = ReadInstruction.maskWorkspaceNames(text);
     final maskedOwner = ReadInstruction.maskWorkspaceNames(owner);
-    final namesOnly = _namesOnly.hasMatch(maskedOwner);
+    // A request to check for a file does not imply a request for its contents
+    // or the answers in old workspace conversations about that file.
+    final existence = command.contains('□') && RegExp(r'还在|是否存在|存在吗').hasMatch(command) &&
+        !RegExp(r'读|念|打开|正文|原文|内容|第.{1,3}段').hasMatch(command);
+    final namesOnly = existence || _namesOnly.hasMatch(maskedOwner);
     final exclusions = <String>[
       for (final clause in owner.split(ReadInstruction.split))
         if (_decline.firstMatch(ReadInstruction.maskWorkspaceNames(clause)) case final match?)
@@ -198,11 +262,15 @@ class WorkHistoryLookup {
         [row['goal'],row['orderGoal'],row['answer'],..._artifacts(row)].whereType<String>().every(allowed);
     Map? previous;
     String? anchor;
-    final saved = messageId.isEmpty ? null : await _saved(db);
+    final requestedWork = explicit(rawText);
+    if (!requestedWork && (exclusions.isNotEmpty || !followup(rawText) || messageId.isEmpty)) {
+      return result('未请求工作区资料',{},found:false);
+    }
     final continuing = _continue.hasMatch(command);
     final label = _paragraph.firstMatch(command)?[1];
-    if (!explicit(rawText)) {
-      if (exclusions.isNotEmpty || !followup(rawText) || messageId.isEmpty) return result('未请求工作区资料',{},found:false);
+    final needsCursor = !requestedWork || continuing || args.containsKey('offset');
+    final saved = needsCursor && messageId.isNotEmpty ? await _saved(db) : null;
+    if (!requestedWork) {
       if (saved != null && await _adjacent(db,rawText,messageId,saved)) {
         previous=saved;
         anchor = saved['file'] as String?;
@@ -237,7 +305,10 @@ class WorkHistoryLookup {
     }
     if (namesOnly) {
       if (exact!=null && messageId.isNotEmpty) await db.setSetting(anchorKey,jsonEncode({'turn':messageId,'file':exact,'location':location}));
-      return result('仅核对工作区文件名',{'matching_files':exact == null ? files.take(80).toList() : [exact]});
+      return result('仅核对工作区文件名',{
+        if (existence) 'file':exact,
+        'matching_files':exact == null ? files.take(80).toList() : [exact],
+      });
     }
     if(exact==null && range == null &&
         RegExp(r'做(?:过|了)?(?:些|点)?(?:什么|啥|哪些)|有哪些(?:工作|任务|委托|交付)|(?:工作|任务|委托).{0,5}(?:进度|怎么样)').hasMatch(text) &&
@@ -262,11 +333,15 @@ class WorkHistoryLookup {
     final referenced = datedRows?.expand(_artifacts).toSet() ?? <String>{};
     final names = files.where((n)=>range == null || referenced.contains(n)).toList();
     if (exact != null && !names.contains(exact)) return result('指定时间没有该文件',{},found:false);
-    final scoped = _decline.hasMatch(maskedOwner) || owner!=rawText.trim();
-    final query = scoped ? text : args['query'] ?? text;
+    final scoped = ownerClause != null || _decline.hasMatch(maskedOwner) || owner!=rawText.trim();
+    // A planner may disambiguate a matching title, never nominate a file
+    // solely by rewriting a request for another file's contents.
+    final query = scoped || wantsBody ? text : args['query'] ?? text;
     final ranked = [for(final n in names) (name:n, rank:score(query,n))]..sort((a,b)=>b.rank.compareTo(a.rank));
     final wanted = scoped ? '' : args['name'] ?? '';
-    final target = exact ?? (wanted.isNotEmpty && names.contains(wanted) && score(text,wanted)>0 ? wanted :
+    final useWanted = wanted.isNotEmpty && names.contains(wanted) && score(text,wanted)>0 &&
+        (!wantsBody || score(text,wanted) == ranked.first.rank);
+    final target = exact ?? (useWanted ? wanted :
         ranked.isNotEmpty && ranked.first.rank>0 && (ranked.length==1 || ranked.first.rank>ranked[1].rank) ? ranked.first.name : null);
     if (target != null && names.contains(target)) {
       if (wantsBody) {

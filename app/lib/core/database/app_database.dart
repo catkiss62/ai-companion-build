@@ -212,8 +212,9 @@ class AppDatabase {
     DatabaseFactory factory, {
     String path = inMemoryDatabasePath,
     bool reopenExisting = false,
+    LocalSemanticIndex? index,
   }) async {
-    final instance = AppDatabase._();
+    final instance = AppDatabase._(index: index);
     final opened = await factory.openDatabase(path,
         options: OpenDatabaseOptions(singleInstance: !reopenExisting));
     if (!reopenExisting) await instance._createSchema(opened);
@@ -8692,7 +8693,7 @@ class AppDatabase {
     void Function()? onCommitAccepted,
     Future<void> Function()? verifyIslandBinding,
     Future<void> Function()? verifyValleyRead,
-    Future<void> Function(DatabaseExecutor)? verifyValleyNotes,
+    Future<void> Function(DatabaseExecutor)? verifyLocalReads,
     String? answeredVideoKey,
     Future<void> Function(DatabaseExecutor)? commitVideoTurn,
     Map<String, Object?>? recallSnapshot,
@@ -8967,8 +8968,8 @@ class AppDatabase {
         await verifyIslandBinding();
         requireTurnNotCancelled(isCancelled);
       }
-      if (verifyValleyNotes != null) {
-        await verifyValleyNotes(txn);
+      if (verifyLocalReads != null) {
+        await verifyLocalReads(txn);
         requireTurnNotCancelled(isCancelled);
       }
       if (verifyValleyRead != null) {
@@ -11972,19 +11973,25 @@ class AppDatabase {
     return {...latin, ...chinese};
   }
 
-  Future<List<CompanionThought>> activeThoughts({int limit = 20}) async =>
-      activeThoughtsInTransaction(await database, limit: limit);
+  Future<List<CompanionThought>> activeThoughts({int limit = 20, bool includeMemory = true}) async =>
+      activeThoughtsInTransaction(await database, limit: limit, includeMemory: includeMemory);
 
   Future<List<CompanionThought>> activeThoughtsInTransaction(
-      DatabaseExecutor db, {int limit = 20, String? onlyId}) async {
+      DatabaseExecutor db, {int limit = 20, String? onlyId, bool includeMemory = true}) async {
     final rows = await db.query(
       'thoughts',
       where: "lifecycle_state IN ('active','fixation','acted','residual') AND ${TurnContextSource.thought}"
+          "${includeMemory ? '' : " AND source NOT LIKE 'self_drive/memory%'"}"
           "${onlyId == null ? '' : ' AND id = ?'}",
       whereArgs: onlyId == null ? null : [onlyId],
       orderBy: 'strength DESC, updated_at DESC',
       limit: limit + 12,
     );
+    if (!includeMemory) {
+      // Do not dereference the private memory proof for a declined source.
+      return rows.map(CompanionThought.fromDb)
+          .where((t) => t.provenance != ThoughtProvenance.memory).take(limit).toList();
+    }
     return _filterThoughtMemories(db, rows, limit);
   }
 

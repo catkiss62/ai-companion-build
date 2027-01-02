@@ -104,13 +104,17 @@ assert "readOnlySnapshot" in phone
 for forbidden in ("refreshIfDue(", "markNotesRead(", "markAlbumRead("):
     assert forbidden not in phone_reader, forbidden
 for token in (
-    "SimulatedPhoneReader(db).search",
-    "SimulatedPhoneReader(db).read",
+    "SimulatedPhoneReader(db, guard: current).search",
+    "SimulatedPhoneReader(db, guard: current).read",
     "_confirmAttachmentSaved",
     "_findAndSaveWebImage",
     "TERMINAL SUCCESS",
 ):
     assert token in runner, token
+for method in ("search", "read"):
+    call = runner.partition(f"SimulatedPhoneReader(db, guard: current).{method}(")[2].partition(");")[0]
+    assert "scope: limits.phoneScope" in call, method
+assert "readOnlySnapshot(sections: selected)" in phone_reader
 assert "saveUserRequestedWebImage" in album_engine
 assert "forceSave: true" in album_engine
 assert "final shouldSave = observation.albumSave || explicitlyRequested" in chat

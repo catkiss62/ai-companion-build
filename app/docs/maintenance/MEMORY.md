@@ -2,6 +2,14 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R30.2 区分长期检索与旧聊天
+
+[本轮指令](../../lib/core/agent/read_instruction.dart)取自用户输入。拒绝长期检索后，[召回入口](../../lib/core/memory/memory_brain.dart)跳过长期候选、历史状态、推断、证据扩展和未完成线索，相关候选不会送去重排或刷新召回记录。保留当前近文、基础身份和独立获准的来源。不要把拒绝当成删除或遗忘。
+
+只拒绝旧聊天时，[原文范围](../../lib/core/memory/spoken_scope.dart)排除旧原文、摘要和关联目录，已整理事实与偏好仍可正常参与自动召回。不能借另一工具替代被拒绝的查询。本人另行明确查资料时，单独开放该来源。允许旧聊天而拒绝长期检索时，目录不能按记忆 ID 取证。提问“为什么查”不会推翻前一分句的拒绝。
+
+[正文组装](../../lib/core/ai/prompt_builder.dart)核对已取工具结果与念头来源，限制也传到[低频澄清](../../lib/core/memory/low_frequency_clarification.dart)和[反思](../../lib/core/reflection/deep_reflection_store.dart)。检查时用[主聊测试](../../test/r302_source_turn_test.dart)同时核对 SQL、模拟请求、统计与近文，单看输出文字不足以证明没有查询。
+
 ## R29.9.5 主聊约定
 
 [整理器](../../lib/core/ai/memory_extractor.dart)复用自动记忆整理，按[采集约束](../../lib/core/valley/valley_note_capture.dart)处理建议、共同计划、约定、偏好、经验、印象。用户原话为必要依据，约定和共同计划还要核实助手引文。保留当轮可见索引，检查点只记引文位置、摘要与本机版本，不能从模型输出取得权限或自造目标编号。写入前再查自动记忆许可、工作状态、任务所有权和消息对。整理不回填旧聊，已删除或被撤回项目不能靠重跑恢复。

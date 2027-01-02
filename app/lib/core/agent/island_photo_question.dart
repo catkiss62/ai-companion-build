@@ -106,10 +106,24 @@ class IslandPhotoQuestion {
     '给我看|让我看|我想看|我要看|发(?:给我|我|来|过来|一下|一张|张)|再发|重发|传(?:来|给我|过来)|给我发|分享给我',
   );
 
+  // A rating can be the only request or a separate restriction. Only the
+  // complete owner utterance can authorize a score (DshOwner.ratesPhoto).
+  static const _negative =
+      r'(?:不用|不必|不要|别|无需|不需要|不许|不准|请勿|禁止|(?:^|(?<=[，,。；;！!？?\s])|先|暂时|这次)不)';
+  static final _noLook = RegExp(
+    '$_negative' r'(?:再|去|帮我|自己)*(?:看(?!评分|分数)|识|读图|分析)',
+  );
+  static final _noRating = RegExp(
+    '$_negative' r'(?:再|给它|给我)*(?:看(?:评分|分数)|评分|打分|评星|评价|点评|打个?[1-5一二两三四五]颗?[星分])[了吧]?',
+  );
+  static final _score = RegExp(r'评分|打分|评星|[1-5一二两三四五]颗?星|(?:打|评|给)个?[1-5一二两三四五]分');
+  static final _barePhoto = RegExp('(?:${_image.pattern})' r'[，,。；;！!？?\s]*$');
+  static final _ratingPrefix = RegExp('^(?:请|先|你)*${_noRating.pattern}' r'[，,。；;！!？?\s]+');
+
   // Only the owner's unquoted instruction can withhold outgoing media.
   // A negative vision decision may still leave the planner an album tool.
   static final _noSend = RegExp(
-    r'(?:不用|不必|不要|别|无需|不需要)(?:再|给我|向我|把(?:这|那)?张(?:照片|图))*(?:发(?!言|现|车|起|布|私信|消息)|传|分享|给我看)|'
+    '$_negative' r'(?:再|给我|向我|把(?:这|那)?张(?:照片|图))*(?:转发|发(?!言|现|车|起|布|私信|消息)|传|分享|给我看)|'
     r'(?:只(?:要|需)?(?:你)?(?:自己)?看(?:看)?|(?:你|自己)看看?就(?:行|好))(?:[了吧哦啊]*[，,。！!？?\s]|$)',
   );
   static bool declinesSend(DshOwner owner) => _noSend.hasMatch(owner.header);
@@ -126,8 +140,9 @@ class IslandPhotoQuestion {
     final text = owner.header;
     if (!candidate(owner, hasNewImage: hasNewImage, hasOtherRecentImage: hasOtherRecentImage,
             recentPhotoId: recentPhotoId, inIslandThread: inIslandThread) ||
+        islandPhotoScore(text) != null ||
         RegExp(
-          '别看|不用看|不要看|别识|不用识|不要识|别分析|不用分析|(?:帮我|去|想)拍|拍(?:一张|张|合照)|(?:有什么|有哪些|都有啥|多少|列表|目录)(?:照片|图片|合影|合照)|照片列表|相册列表|相册目录|相册(?:里|中)?(?:都有|有)(?:啥|哪些|什么)|几张照片|照片有几张|拍了(?:什么|哪些|多少)|照片(?:洗好|好了|拍好|做完|出来)|评分|打分|[0-9一二三四五]星',
+          '(?:帮我|去|想)拍|拍(?:一张|张|合照)|(?:有什么|有哪些|都有啥|多少|列表|目录)(?:照片|图片|合影|合照)|照片列表|相册列表|相册目录|相册(?:里|中)?(?:都有|有)(?:啥|哪些|什么)|几张照片|照片有几张|拍了(?:什么|哪些|多少)|照片(?:洗好|好了|拍好|做完|出来)',
         ).hasMatch(text)) {
       return null;
     }
@@ -137,9 +152,13 @@ class IslandPhotoQuestion {
       RegExp(r'(?:给我(?:发|分享|传|晒)(?:过来|过|来)?|(?:发|分享|传)(?:给我|来|我|过来))(?:的|(?=[这那]张))'),
       '的',
     );
-    final question = request.replaceAll(_send, '');
+    final question = request.replaceAll(_send, '').replaceAll(_noRating, '');
     final send = _send.hasMatch(request) && !declinesSend(owner);
-    final reference = owner.albumRequest;
+    // A standalone restriction before “你刚发的那张” is not a location or
+    // name. The original, unmodified reference still governs album selection.
+    final reference = _ratingPrefix.hasMatch(text)
+        ? owner.albumRequest.replaceFirst(_ratingPrefix, '')
+        : owner.albumRequest;
     final pointer = !send && _assistantPhoto.hasMatch(reference)
         ? reference.replaceAll(RegExp(r'(?:鱼缸岛|鲸鱼岛|岛)[上内里]?(?:的)?(?=那张|这张|合影|合照|照片|相片|图)'), '')
         : reference;
@@ -148,12 +167,18 @@ class IslandPhotoQuestion {
     // The intent decision answers "look at pixels?". It cannot select a
     // different attachment, trigger a send, or override a literal refusal.
     final focused = _detail.hasMatch(question) || !send && _look.hasMatch(question);
-    final implied = !send && (chat ? hint == 'chat' && recentPhotoId != null : hint == 'album') &&
+    final implied = !send &&
+        (view == true || (chat ? hint == 'chat' && recentPhotoId != null : hint == 'album')) &&
         RegExp(r'(?:张.{0,4}|照片|相片|合照|合影|图片|岛照)呢|瞅|瞧|欣赏|点评|认得|认出来|注意到').hasMatch(question);
-    final inspect = view ?? (focused || implied);
+    // A rating alone never needs pixels, even with a mistaken view hint.
+    // Conversely, a refusal to rate does not cancel a request for the image.
+    final ratingOnly = !focused && !implied &&
+        (_score.hasMatch(question) || _noRating.hasMatch(request) && _barePhoto.hasMatch(question));
+    final inspect = !_noLook.hasMatch(text) && !ratingOnly && (view ?? (focused || implied));
     if (!inspect && !send) return null;
-    if (send && !inspect && !chat && !IslandPhotoLibrary.hasPhotoTarget(text))
+    if (send && !inspect && !chat && !IslandPhotoLibrary.hasPhotoTarget(text)) {
       return null;
+    }
     final mixed = RegExp(
       '然后|顺便|同时|另外|还要|再去|也去|去一趟|开车|私信|打招呼|约.{0,6}见面',
     ).hasMatch(text);

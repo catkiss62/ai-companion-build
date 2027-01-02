@@ -129,7 +129,7 @@ void main() {
     final running = (await db.claimGenerationJob(job.id))!;
     await expectLater(db.completeGenerationJobIfCurrent(jobId: job.id, runToken: running.runToken,
         assistant: ChatMessage(id:'late', role:'assistant', content:'旧笔记', createdAt:DateTime.now()),
-        verifyValleyNotes: (txn) => requireCurrentSource(() => book.current(snapshot, txn: txn))),
+        verifyLocalReads: (txn) => requireCurrentSource(() => book.current(snapshot, txn: txn))),
         throwsA(isA<GenerationSuspendedByRuntimeGateException>()));
     expect(await db.messageById('late'), isNull);
   });

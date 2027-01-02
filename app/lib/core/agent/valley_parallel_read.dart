@@ -33,7 +33,7 @@ class ValleyParallelRead {
             !GameRecordQuery.sources(raw).contains(GameSource.valley))) {
       return const [];
     }
-    final owner = ReadInstruction(raw);
+    final owner = ReadInstruction(WorkHistoryLookup.readRequest(raw));
     if (owner.noTools || GameRecordQuery.cancelledRead(raw)) return const [];
     final clauses = owner.text
         .split(GameRecordQuery.viewParts)
@@ -103,11 +103,11 @@ class ValleyParallelRead {
               'query': parsed.query,
           }),
         );
-      } else if (!owner.noMemory &&
+      } else if (!owner.blocks('memory.search') &&
           request.memoryRequest &&
           words.contains('记忆')) {
         tasks.add(ValleyParallelRead._(part, 'memory.search'));
-      } else if (!owner.noMemory &&
+      } else if (!owner.blocks('chat_history.search') &&
           (request.memoryRequest ||
               _prior.hasMatch(words) &&
                   RegExp(r'写|聊|说|发过|回复').hasMatch(words))) {

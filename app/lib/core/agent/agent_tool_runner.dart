@@ -52,6 +52,7 @@ import '../phone/companion_album_search_policy.dart';
 import '../phone/companion_album_agent_reader.dart';
 import '../phone/companion_album_discovery_engine.dart';
 import '../phone/simulated_phone_reader.dart';
+import '../phone/simulated_phone_repository.dart' show SimulatedPhoneRepository;
 import '../history/room_history_reader.dart';
 import 'work_history_lookup.dart';
 import 'valley_fishing_tool.dart';
@@ -358,7 +359,7 @@ class AgentToolRunner {
     PendingMediaOwner? pendingMediaOwner,
   }) async {
     cancellationToken?.throwIfCancelled();
-    if (origin == AgentToolOrigin.userTurn && ReadInstruction(latestUserText).blocks(call.toolId)) {
+    if (origin == AgentToolOrigin.userTurn && ReadInstruction(latestUserText).blocksCall(call.toolId, call.arguments)) {
       return AgentToolResult(toolId:call.toolId, status:AgentToolStatus.blocked,
           errorCode:'user_declined_tool', displayText:'已按本轮要求跳过',
           promptData:'用户已明确排除此操作，未执行。不要改写参数重试。');
@@ -596,17 +597,33 @@ class AgentToolRunner {
         resultCount:data.isEmpty?0:1,displayText:data.isEmpty?'未找到这条分享':'已回看分享的视频',promptData:data.isEmpty?'此视频记录不可用。':data,
         submittedArguments:{'handle':id});
     }
-    if (call.toolId == AgentToolRegistry.phoneSearch.id) {
+    if (call.toolId == AgentToolRegistry.phoneSearch.id || call.toolId == AgentToolRegistry.phoneRead.id) {
+      final limits = ReadInstruction(latestUserText);
+      final scope = limits.phoneScope;
+      final section = call.arguments['section'] ?? 'all';
+      if (scope.countsOnly.contains(section) ||
+          section == 'all' && scope.countsOnly.length == scope.sections.length) {
+        final repository = SimulatedPhoneRepository(db);
+        final current = await repository.readGuard();
+        final counts = await repository.unreadCounts(
+          section == 'all' ? scope.countsOnly : {section}, guard: current);
+        if (counts == null) return _phoneUnavailable(call.toolId, PhoneReadFailure.changed);
+        return AgentToolResult(toolId:call.toolId,
+          status:counts.isEmpty ? AgentToolStatus.noResult : AgentToolStatus.succeeded,
+          phoneCurrent:current,
+          resultCount:counts.length, displayText:'仅核对模拟手机未读数',
+          promptData:counts.isEmpty ? '该栏目没有可核对的未读数。' :
+            '模拟手机未读数（未标记已读）：${counts.entries.map((e) => '${e.key}=${e.value}').join('，')}');
+      }
+      if (call.toolId == AgentToolRegistry.phoneRead.id) return _readPhone(limits, call.arguments);
       return _searchPhone(
+        limits,
         call.arguments['query'] ?? '',
-        call.arguments['section'] ?? 'all',
+        section,
         day: call.arguments['day'] ?? '',
         subject: call.arguments['subject'] ?? 'all',
         activity: call.arguments['activity'] ?? 'all',
       );
-    }
-    if (call.toolId == AgentToolRegistry.phoneRead.id) {
-      return _readPhone(call.arguments);
     }
     if (call.toolId == AgentToolRegistry.cedarToyListGames.id) {
       return _cedarListGames(toolChainScopeId, cancellationToken, attempt: attempt);
@@ -1836,20 +1853,35 @@ ${CedarToyClient.redactSecrets(outcome.text)}''',
     );
   }
 
-  Future<AgentToolResult> _searchPhone(String query, String section, {
+  AgentToolResult _phoneUnavailable(String toolId, PhoneReadFailure failure) {
+    final message = switch (failure) {
+      PhoneReadFailure.outsideScope => '本次指定的栏目或句柄超出读取范围，未读取。',
+      PhoneReadFailure.disabled => '模拟手机已关闭，未读取。',
+      PhoneReadFailure.changed => '模拟手机已关闭或开关已变更，没有采用先前结果。',
+    };
+    return AgentToolResult(toolId:toolId, status:AgentToolStatus.blocked,
+      errorCode:'phone_${failure.name}', displayText:message,promptData:message);
+  }
+
+  Future<AgentToolResult> _searchPhone(ReadInstruction limits, String query, String section, {
     String subject = 'all', String activity = 'all', String day = '',
   }) async {
-    final matches = await SimulatedPhoneReader(db).search(
+    PhoneReadFailure? unavailable;
+    final current = await SimulatedPhoneRepository(db).readGuard();
+    final matches = await SimulatedPhoneReader(db, guard: current).search(
       _bounded(query.trim(), 160),
+      scope: limits.phoneScope, onUnavailable: (failure) => unavailable = failure,
       section: _bounded(section.trim(), 24),
       day: day,
       subject: subject, activity: activity,
       limit: 6,
     );
+    if (unavailable case final failure?) return _phoneUnavailable('phone.search', failure);
     final album = section.trim().toLowerCase() == 'album';
     if (matches.isEmpty) {
       return AgentToolResult(
         toolId: 'phone.search',
+        phoneCurrent: current,
         submittedArguments: {if (album) 'section': 'album'},
         status: AgentToolStatus.noResult,
         displayText: '查手机里没有找到匹配内容',
@@ -1860,9 +1892,10 @@ ${CedarToyClient.redactSecrets(outcome.text)}''',
         '- handle=${_oneLine(item.handle, 160)} | section=${item.section} | '
         'time=${item.createdAt.toLocal().toIso8601String()} | '
         'title=${_oneLine(item.title, 160)} | '
-        'preview=${_oneLine(item.body, 320)} | facts=${jsonEncode(item.facts)}');
+        '${limits.phoneScope.directoryOnly.contains(item.section) ? '仅目录' : 'preview=${_oneLine(item.body, 320)} | facts=${jsonEncode(item.facts)}'}');
     return AgentToolResult(
       toolId: AgentToolRegistry.phoneSearch.id,
+      phoneCurrent: current,
       submittedArguments: {if (album) 'section': 'album'},
       status: AgentToolStatus.succeeded,
       displayText: '从查手机找到 ${matches.length} 条内容',
@@ -1876,19 +1909,24 @@ ${_phoneRecordContract}
     );
   }
 
-  Future<AgentToolResult> _readPhone(Map<String, String> arguments) async {
-    final item = await SimulatedPhoneReader(db).read(
+  Future<AgentToolResult> _readPhone(ReadInstruction limits, Map<String, String> arguments) async {
+    PhoneReadFailure? unavailable;
+    final current = await SimulatedPhoneRepository(db).readGuard();
+    final item = await SimulatedPhoneReader(db, guard: current).read(
+      scope: limits.phoneScope, onUnavailable: (failure) => unavailable = failure,
       handle: _bounded(arguments['handle']?.trim() ?? '', 220),
       day: arguments['day'] ?? '',
       section: _bounded(arguments['section']?.trim() ?? 'all', 24),
       query: _bounded(arguments['query']?.trim() ?? '', 160),
       subject: arguments['subject'] ?? 'all', activity: arguments['activity'] ?? 'all',
     );
+    if (unavailable case final failure?) return _phoneUnavailable('phone.read', failure);
     if (item == null) {
       final album = arguments['section']?.trim().toLowerCase() == 'album' ||
           (arguments['handle'] ?? '').trim().startsWith('phone:album:');
       return AgentToolResult(
         toolId: 'phone.read',
+        phoneCurrent: current,
         submittedArguments: {if (album) 'section': 'album'},
         status: AgentToolStatus.noResult,
         displayText: '查手机里没有这条内容',
@@ -1897,6 +1935,7 @@ ${_phoneRecordContract}
     }
     return AgentToolResult(
       toolId: AgentToolRegistry.phoneRead.id,
+      phoneCurrent: current,
       submittedArguments: {if (item.section == 'album') 'section': 'album'},
       status: AgentToolStatus.succeeded,
       displayText: '已读取查手机中的一条${item.section}内容',
@@ -2583,6 +2622,7 @@ summary=${_oneLine(candidate.summary, 500)}
           '${expanded ? "以下是同义检索候选，仍须对照用户原始问题核对人物、归属、时间与事件；歧义时确认，不能拼接成同一件事。" : ""}\n'
           '$directory\n$ordinary\n${context.qqContext}',
       memoryToolLines: trace.toolLinesIn(ordinary),
+      memoryWithoutChat: !spoken.admit,
       qqEvidence:context.qqEvidence,
       resultCount: context.stableUser.length + context.aiSelf.length +
           context.preferences.length + context.relevant.length +

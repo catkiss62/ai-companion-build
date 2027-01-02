@@ -69,13 +69,16 @@ class PhoneHistoryStore {
   /// unrelated settings. An exact handle is resolved through its owner row.
   static Future<List<Map<String, Object?>>> lookup(DatabaseExecutor db, {
     required String kind, String day = '', String needle = '', String id = '',
+    bool directoryOnly = false,
   }) async {
     if (!legacy.containsKey(kind) || (day.isEmpty && needle.isEmpty && id.isEmpty)) {
       return const [];
     }
     if (day.isNotEmpty && !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(day)) return const [];
     final start = '$prefix$kind:${day.isEmpty ? '' : '$day:'}';
-    final byText = id.isEmpty && day.isEmpty;
+    // Raw JSON also contains the body. For title-only requests use the
+    // bounded page for this section and let the reader rank visible fields.
+    final byText = !directoryOnly && id.isEmpty && day.isEmpty;
     final literal = jsonEncode(needle);
     final rows = await db.query('settings', columns: ['key', 'value'],
       where: [

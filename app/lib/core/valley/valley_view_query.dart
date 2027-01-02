@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../agent/game_record_query.dart';
 import '../agent/read_instruction.dart';
+import '../agent/work_history_lookup.dart';
 import '../ai/deepseek_client.dart' show DeepSeekToolCall;
 import '../database/qq_context_evidence.dart';
 import '../memory/valley_memory_origin.dart';
@@ -87,7 +88,7 @@ class ValleyViewQuery {
         WorldBookTurnContext.decode(user.worldBookContextJson).hasRoleplay) {
       return null;
     }
-    final direct = GameRecordQuery.directText(user.content);
+    final direct = GameRecordQuery.directText(WorkHistoryLookup.readRequest(user.content));
     if (direct.isEmpty || _outside.hasMatch(direct) || ReadInstruction(direct).noTools ||
         GameRecordQuery.cancelledRead(direct) || QqContextEvidence.personalText(user.content) != user.content) {
       return null;

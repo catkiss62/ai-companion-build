@@ -77,7 +77,10 @@ assert "preambleSource?.model == replySource?.model" in runner
 # Valley reads can be revoked while the reply is streaming. Restored
 # checkpoints must withhold these as well as planning and island prose.
 # See r2991_valley_read_guard_test.dart for the interrupted turn.
-assert "final privateRead = hasValleyRead();" in runner
+assert "bool hasPrivateRead() => hasValleyRead() || hasPhoneRead();" in runner
+assert "final privateRead = hasPrivateRead();" in runner
+assert "if (!inTransaction && phone != null && !await phone(null)) return false;" in runner
+assert "if (phone != null && !await phone(txn)) throw const GenerationSourceChangedException();" in runner
 assert "if (!privateRead && emitDeltas)" in runner
 checkpoint = " ".join(runner.split())
 # A scoped selection can see a private directory before a view exists.

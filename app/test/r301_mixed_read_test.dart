@@ -555,6 +555,9 @@ void main() {
 
   for (final (request, lookup, body) in [
     ('顺便读$_file', true, true),
+    ('请读「$_file」，如果有错再告诉我', true, true),
+    ('如果方便，请读$_file', true, true),
+    ('等我同意了再读$_file', false, false),
     ('查一下$_file还在吗', true, false),
     ('我读过$_file', false, false),
   ]) {

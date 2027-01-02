@@ -438,6 +438,7 @@ class ConversationHistoryReader {
     if (result == null) return _empty(tool,'状态已切换，目录读取作废');
     final entries = result['entries'] as List;
     return AgentToolResult(toolId:tool,status:entries.isEmpty ? AgentToolStatus.noResult : AgentToolStatus.succeeded,
+      fromMemoryEvidence: memoryId.isNotEmpty,
       historyHandles: [for (final item in entries) if (item['handle'] is String) item['handle'] as String],
       displayText:'找到 ' + entries.length.toString() + ' 段聊天线索',resultCount:entries.length,
       promptData:'【普通聊天目录】$contract\n' + jsonEncode(result) +
@@ -469,7 +470,7 @@ class ConversationHistoryReader {
       if ((args['memory_id'] ?? '').isNotEmpty) {
         final found = await search({'memory_id':args['memory_id']!},cancellation:cancellation);
         return AgentToolResult(toolId:tool,status:found.status,displayText:found.displayText,
-          resultCount:found.resultCount,promptData:found.promptData);
+          fromMemoryEvidence:true,resultCount:found.resultCount,promptData:found.promptData);
       }
       return _empty(tool,'请先查目录，或提供记忆关联的真实source_id；不默认读取最近聊天');
     }

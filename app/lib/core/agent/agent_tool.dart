@@ -1,3 +1,4 @@
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 import '../autonomy/web_page_evidence.dart';
 import '../models/message_attachment.dart';
 import '../memory/turn_recall_trace.dart' show MemoryToolLine;
@@ -165,10 +166,13 @@ class AgentToolResult {
     this.historySources = const <QualifiedConversationSource>[],
     this.historyHandles = const [],
     this.memoryToolLines = const [],
+    this.memoryWithoutChat = false,
+    this.fromMemoryEvidence = false,
     this.webEvidence = const [],
     this.valleyFish,
     this.valleyDetails = const [],
     this.valleyCurrent,
+    this.phoneCurrent,
     this.qqEvidence,
     this.goalSatisfied,
   });
@@ -182,6 +186,8 @@ class AgentToolResult {
   final List<String> valleyDetails;
   // Live proof only. Never serialize it into a tool call, log or durable job.
   final Future<bool> Function({required bool inTransaction})? valleyCurrent;
+  // On final commit, use the active transaction instead of reentering the DB.
+  final Future<bool> Function(DatabaseExecutor? txn)? phoneCurrent;
   final int resultCount;
   final String errorCode;
   /// Null is legacy/unknown, not proof that a multi-step user goal finished.
@@ -208,6 +214,11 @@ class AgentToolResult {
   /// to authorize a follow-up read.
   final List<String> historyHandles;
   final List<MemoryToolLine> memoryToolLines;
+  /// Only set by the constrained reader, never inferred from the result text.
+  final bool memoryWithoutChat;
+  /// Directory located through a long-term memory, even if the tool name
+  /// is chat_history. Do not carry the private memory ID into telemetry.
+  final bool fromMemoryEvidence;
   // Only live, authorized page reads for this generation. Never persisted.
   final List<WebPageSource> webEvidence;
   final QqContextEvidence? qqEvidence;

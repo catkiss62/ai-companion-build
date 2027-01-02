@@ -10,6 +10,19 @@
 
 例如对照“山谷支持看图吗”“你先看看能不能看到山谷里的画面”和“不要取图，只说支持哪些视角”。核对模型能否理解完整意图、实际有没有读取及反馈是否属实。用例供验证，不把例句写成运行时触发词，也不要求每轮必须规划或调用工具。
 
+## R30.2 本轮读取范围
+
+在 app 目录运行 `flutter test --no-pub test/r302_read_scope_test.dart test/r302_source_turn_test.dart test/r302_phone_test.dart test/r302_workspace_test.dart test/r302_island_photo_test.dart test/r301_mixed_read_test.dart`。真实 SQLite 与主聊执行器使用虚构资料，模型请求由本机测试替身接收。
+
+| 范围 | 验收重点 |
+| --- | --- |
+| [读取限制](../../test/r302_read_scope_test.dart)与[主聊](../../test/r302_source_turn_test.dart) | 拒绝长期检索时跟踪记忆表 SQL、请求、旧结果、念头及统计。只拒旧聊天与正常提问对照。覆盖轻量判断误判、缺失、换正文、恢复授权和按需入口 |
+| [模拟手机](../../test/r302_phone_test.dart) | 探针检查实际快照键、归档与句柄。解释不查，拒读日记仍可查便签，未读数不带预览，关后重开不能提交旧结果 |
+| [工作区](../../test/r302_workspace_test.dart)和[混合请求](../../test/r301_mixed_read_test.dart) | 读后反馈可先查，延后授权不查。核对名称不能打开正文，另一目标不能扩大范围 |
+| [鱼缸岛照片](../../test/r302_island_photo_test.dart) | 查看背景、评星、发送各自核验。包含照片缺失、错图、拒绝与转述。另跑 fishbowl_dsh_process_test.dart 检查离线岛服适配 |
+
+真机再看两种正文通道、实际授权切换和岛照来源。自动化通过不代表真机或真实服务已验证。
+
 ## R30.1 主聊山谷画面与独立读取
 
 从 app 目录运行。以下对真实主聊和本地 SQLite 使用合成会话，设备、模型及计费采用替身。先看模型实际获得的选项，再比对读取次数、请求体、写入和失败回执。不能只看最后一句是否顺口。

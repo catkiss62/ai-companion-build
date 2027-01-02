@@ -1,4 +1,5 @@
 import 'valley_memory_origin.dart';
+import '../agent/read_instruction.dart';
 import '../fishbowl/island_identity.dart';
 import '../fishbowl/island_recall.dart';
 import '../fishbowl/island_service.dart';
@@ -40,7 +41,12 @@ class MemoryBrain {
     final valleyTopic = ValleyMemoryOrigin.admits(ownerText ?? query, query, retrievalMode);
     final scope = IslandRecallScope(mode: retrievalMode,
         ownerText: ownerText ?? query, service: island);
-    final admitted = (await db.relevantMemories(
+    // Apply the owner's source boundary before candidate selection or any
+    // embedding, ranking, usage accounting or expansion of a retrieved fact.
+    final limits = retrievalMode == 'userTurn' || retrievalMode.startsWith('explicitRecall')
+        ? ReadInstruction(ownerText ?? query) : null;
+    final skipStored = limits?.noLongTerm == true;
+    final admitted = skipStored ? const <MemoryItem>[] : (await db.relevantMemories(
       query,
       limit: relevantLimit,
       retrievalMode: retrievalMode,
@@ -79,24 +85,24 @@ class MemoryBrain {
         .where((item) => !stableIds.contains(item.id))
         .toList(growable: false);
 
-    final inferences = (await db.relevantMemoryInferences(query, limit: 2, islandScope: scope, valleyTopic: valleyTopic))
+    final inferences = skipStored ? const <MemoryItem>[] : (await db.relevantMemoryInferences(query, limit: 2, islandScope: scope, valleyTopic: valleyTopic))
         .where((item)=>_allowedDuringPersonalityLearningObservation(item) &&
           !excludedAssistantSources.contains(item.sourceAssistantMessageId))
         .toList(growable: false);
-    final history = (await db.relevantHistoricalMemories(query, limit: 2, islandScope: scope, valleyTopic: valleyTopic))
+    final history = skipStored ? const <MemoryItem>[] : (await db.relevantHistoricalMemories(query, limit: 2, islandScope: scope, valleyTopic: valleyTopic))
         .where((item)=>_allowedDuringPersonalityLearningObservation(item) &&
           !excludedAssistantSources.contains(item.sourceAssistantMessageId))
         .toList(growable: false);
 
     final qq=retrievalMode=='proactive'?null:await (await db.database).transaction((txn)=>QqContextEvidence.read(txn,query,now:now,ownerText:ownerText,previousQuestion:previousQuestion,history:qqHistory));
-    final spoken = spokenScope != null && !(qq?.lookedUp ?? false)
+    final spoken = limits?.noChatHistory != true && spokenScope != null && !(qq?.lookedUp ?? false)
         ? spokenScope
         : SpokenScope.resolve(ownerText ?? query, now ?? DateTime.now(),
             qqLookup: qq?.lookedUp ?? false);
     final window = spoken.window;
     final cutoff = window != null && (summaryBefore == null || window.until.isBefore(summaryBefore))
         ? window.until : summaryBefore;
-    final experienceSources = retrievalMode == 'proactive' || !spoken.admit
+    final experienceSources = skipStored || retrievalMode == 'proactive' || !spoken.admit
         ? <ChatMessage>[]
         : await db.recallExperienceSources(admitted.where((item) =>
             MemoryRetrievalPolicy.evaluate(query: query, item: item,
@@ -121,7 +127,7 @@ class MemoryBrain {
             !m.createdAt.isBefore(summary.fromAt) && !m.createdAt.isAfter(summary.toAt)))
         .toList(growable: false);
 
-    final threads = query.trim().isEmpty
+    final threads = skipStored || query.trim().isEmpty
         ? const <UnfinishedThread>[]
         : await db.relevantActiveUnfinishedThreads(query, limit: 3);
 

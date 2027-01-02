@@ -1,3 +1,4 @@
+import '../phone/phone_history_request.dart' show PhoneReadScope;
 import '../memory/original_policy.dart' show SpokenWindow;
 
 /// Explicit limits on this user's turn. Never derive permission from a
@@ -13,7 +14,7 @@ class ReadInstruction {
   late final String instructionText = maskWorkspaceNames(text);
 
   static final _quotes = RegExp(r'「[^」]*」|“[^”]*”|『[^』]*』|‘[^’]*’|"[^"]*"|`[^`]*`');
-  static final _instruction = RegExp(r'查|读|请念|帮我念|给我念|念给|念出|念一下|翻|搜索|检索|回看|核对|检查|看看|调用|联网|上网|说了|聊了|说过|聊过|谁|有哪些|什么|原文|原话|第.{1,3}段|别再|不用|不要|请你');
+  static final _instruction = RegExp(r'查|读|请念|帮我念|给我念|念给|念出|念一下|翻|搜索|检索|回看|核对|检查|看看|调用|联网|上网|说了|聊了|说过|聊过|谁|有哪些|什么|原文|原话|第.{1,3}段|别再|别用|不用|不要|请你|使用|提取|动用|调阅|访问');
   static String unquoted(String raw) => raw
       .replaceAll(RegExp(r'^\s*>[^\n]*', multiLine:true), '')
       .replaceAllMapped(_quotes, (m) {
@@ -47,7 +48,9 @@ class ReadInstruction {
     return denied;
   }
 
-  static final _memory = RegExp(r'记忆|以前聊过|之前说过|聊天(?:原文|记录)|(?:昨天|前天|昨日|昨晚|当天|那天|之前|以前)的?记录|普通聊天|我们.{0,10}(?:说过|聊过)');
+  static final _stored = RegExp(r'记忆(?!力|测试)|长期(?:资料|事实|偏好)');
+  static final _chat = RegExp(r'以前聊过|之前说过|旧聊天|聊天(?:原文|记录)|(?:昨天|前天|昨日|昨晚|当天|那天|之前|以前)的?记录|普通聊天|我们.{0,10}(?:说过|聊过)');
+  static final _memory = RegExp('${_stored.pattern}|${_chat.pattern}');
   static final _room = RegExp(r'对谈|模型对话室|沉浸房间|两个模型');
   static final _otherLookup = RegExp(r'QQ|群聊|群里|私聊|工作区|对谈|沉浸房间|相册|网页|上网|网上|联网|网站|记忆力|记忆测试',caseSensitive:false);
   static final _lookup = RegExp(r'查|检索|搜|翻|找|读|回看|看看|核对|调取');
@@ -61,33 +64,56 @@ class ReadInstruction {
   static final _nonRequest = RegExp(r'^(?:如果|假如|假设|比如|举例|他说|她说|转述|转告)|功能|按钮|误判|怎么设置|如何实现|设计成');
   bool get discussion => _nonRequest.hasMatch(instructionText);
 
+  // Mentions, hypotheticals and questions about how retrieval works
+  // cannot undo a refusal. Require a fresh request for that source.
+  static final _declineMemoryUse = RegExp('(?:$negative|先不|不|停止|取消)'
+      r'(?:继续|再)?(?:调用|使用|用|提取|调阅|动用|访问|从.+(?:查|搜|找|读|提取))|(?:不用|无需)(?:我的|你的)?长期记忆');
+  static final _requestAgain = RegExp(
+      r'^(?:这次|现在|不过|还是|那|但|请|你|再|帮我|替我|改为|改成|改|允许|可以|先|只|麻烦|直接|重新|顺便|然后|另外|去|给我|也)*'
+      r'(?:查|检索|搜|翻|找|读|回看|看看|核对|调取|打开|调用|使用|提取)');
   // A source-specific refusal must survive re-planning with different arguments.
   // "别查记忆，查模型对谈" still permits the second, independent read.
-  bool _denied(RegExp source, {bool room = false}) {
-    var denied = false;
+  // Null means the owner has not separately requested or refused this source.
+  // Reopening one source never erases the boundary on the other.
+  ({bool? stored, bool? chat}) _readMemoryScope() {
+    bool? stored, chat;
     var otherSource = false;
     for (final raw in instructionText.split(split)) {
-      final clause = room ? raw.replaceAll(_excludedView, ' ') : raw;
-      var named = source.hasMatch(clause);
-      if (!room) {
-        // Dated original words can refer to App chat, but cannot switch an
-        // explicitly named archive or reopen App chat from another source.
-        if (named) {
-          otherSource = false;
-        } else if (_room.hasMatch(clause) || _otherLookup.hasMatch(clause) || SpokenWindow.outside(clause)) {
-          otherSource = true;
-        } else if (!otherSource && clause.contains('原话')) {
-          named = clause.contains('聊天原话') || SpokenWindow.hasDate(clause);
-        }
+      final clause = raw.replaceAll(RegExp(r'\s+'), '');
+      final facts = _stored.hasMatch(clause);
+      var history = _chat.hasMatch(clause);
+      if (facts || history) {
+        otherSource = false;
+      } else if (_room.hasMatch(clause) || _otherLookup.hasMatch(clause) || SpokenWindow.outside(clause)) {
+        otherSource = true;
+      } else if (!otherSource && clause.contains('原话')) {
+        history = clause.contains('聊天原话') || SpokenWindow.hasDate(clause);
       }
-      if (_stop.hasMatch(clause) || (named && _denyRead.hasMatch(clause))) {
+      if (!facts && !history) {
+        if (_stop.hasMatch(clause)) stored = chat = false;
+        continue;
+      }
+      final denied = _denyRead.hasMatch(clause) || _declineMemoryUse.hasMatch(clause);
+      if (!denied && (!_requestAgain.hasMatch(clause) || _nonRequest.hasMatch(clause))) continue;
+      if (facts) stored = !denied;
+      if (history) chat = !denied;
+    }
+    return (stored:stored, chat:chat);
+  }
+
+  bool _deniesRoom() {
+    var denied = false;
+    for (final raw in instructionText.split(split)) {
+      final clause = raw.replaceAll(_excludedView, ' ');
+      if (_stop.hasMatch(clause) || _room.hasMatch(clause) && _denyRead.hasMatch(clause)) {
         denied = true;
-      } else if (named && _lookup.hasMatch(clause)) {
+      } else if (_room.hasMatch(clause) && _lookup.hasMatch(clause)) {
         denied = false;
       }
     }
     return denied;
   }
+
   // Public lookups are independent of model transport and local evidence.
   // A second clause must explicitly reopen this source, not just ask to
   // look up something else. Never use planner text to infer that permission.
@@ -137,12 +163,19 @@ class ReadInstruction {
     return denied;
   }
 
-  late final bool noMemory = _denied(_memory);
-  late final bool noRoom = _denied(_room, room: true) ||
+  late final phoneScope = PhoneReadScope.parse(instructionText);
+  late final _sources = _readMemoryScope();
+  bool get noLongTerm => _sources.stored == false;
+  // Do not replace declined recall with an unrequested archive search.
+  bool get noChatHistory => _sources.chat == false || noLongTerm && _sources.chat == null;
+  // Legacy callers ask whether ordinary chat archives may be consulted.
+  bool get noMemory => noChatHistory;
+  late final bool noRoom = _deniesRoom() ||
       (_roomScope.excludesOriginal && !_positiveView.hasMatch(_roomScope.words));
-  bool get memoryRequest => !noTools && !noMemory && !discussion &&
+  bool get memoryRequest => !noTools && !discussion &&
       instructionText.split(split).any((c) => _memoryCommand.hasMatch(c) && !_denyRead.hasMatch(c) &&
-          !_otherLookup.hasMatch(c));
+          !_otherLookup.hasMatch(c) && (_stored.hasMatch(c) && !noLongTerm ||
+              _chat.hasMatch(c) && !noChatHistory));
 
   // Only explicit wording can override a suggested view. Excluding a view
   // (e.g. "不要摘要") is different from declining the entire lookup.
@@ -199,11 +232,17 @@ class ReadInstruction {
     return null;
   }
 
+  bool blocksCall(String id, Map<String,String> args) => blocks(id) ||
+      (noLongTerm && id.startsWith('chat_history.') && (args['memory_id'] ?? '').isNotEmpty) ||
+      (id.startsWith('phone.') && !phoneScope.allows(args['section'] ?? 'all'));
+
   bool blocks(String id) => noTools ||
       (id == 'public_web.read' && (webSummaryOnly || webEngineOnly == '百度')) ||
       (noWeb && (id.startsWith('public_web.') || id == 'image.find_and_save' || id == 'image.web_send')) ||
       (id == 'system_self.read' && noSystem) ||
-      ((id == 'memory.search' || id.startsWith('chat_history.')) && noMemory) ||
+      (id == 'memory.search' && (noLongTerm || noChatHistory && _sources.stored != true)) ||
+      (id.startsWith('chat_history.') && noChatHistory) ||
+      ((id.startsWith('phone.') || id.startsWith('album.')) && phoneScope.blocks(id)) ||
       (id.startsWith('room_history.') && noRoom);
 }
 

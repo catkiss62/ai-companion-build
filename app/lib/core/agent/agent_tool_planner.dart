@@ -70,7 +70,7 @@ class AgentToolPlanner {
       },
       reasonTag:'room_history_recall')]);
     final image = ImageRequest.parse(latestUserText);
-    final phoneHistory = PhoneHistoryRequest.parse(text);
+    final phoneHistory = PhoneHistoryRequest.parse(limits.instructionText);
     if (phoneHistory != null && !_isExplicitAlbumImageSend(image)) {
       return AgentToolPlan(calls: [AgentToolCall(
         toolId: phoneHistory.detailed ? AgentToolRegistry.phoneRead.id : AgentToolRegistry.phoneSearch.id,
@@ -147,11 +147,11 @@ class AgentToolPlanner {
     ).hasMatch(limits.text);
     final explicitSystemSelf =
         explicitRecentOutcomes || explicitSystemFacts || explicitGrowthStatus;
-    final phoneSection = _phoneSection(text);
-    final explicitPhone = RegExp(
+    final phoneSection = _phoneSection(limits.phoneScope.request);
+    final explicitPhone = limits.phoneScope.allows(phoneSection) && RegExp(
       r'((查|搜|找|看|读|打开).{0,12}(你的|自己|查)?手机.{0,12}(日记|随笔|心情|愿望|购物车|塔罗|浏览器|相册|内容))|'
       r'((日记|随笔|心情|愿望|购物车|塔罗).{0,12}(查手机|你的手机|自己手机))',
-    ).hasMatch(text);
+    ).hasMatch(limits.phoneScope.request);
     final phoneSearchRequested = explicitPhone &&
         RegExp(r'(查|搜|找|检索)').hasMatch(text);
     final explicitAttachmentSave = image.saveAttachment;
@@ -396,14 +396,15 @@ class AgentToolPlanner {
     toolIds.remove(ValleyFishingTool.id);
     toolIds.remove(ValleyFishingTool.factsId);
     toolIds.remove(AgentToolRegistry.arcadeRecent.id);
-    toolIds.removeWhere(ReadInstruction(text).blocks);
+    final limits = ReadInstruction(text);
+    toolIds.removeWhere(limits.blocks);
     if (text.trimLeft().startsWith(InspectionSections.command)) {
       toolIds.remove(AgentToolRegistry.systemSelfRead.id);
     }
     if (toolIds.isEmpty) return const <Map<String, Object?>>[];
     return AgentToolRegistry.userTurnModelCallable
           .where((tool) => toolIds.contains(tool.id))
-          .map(_nativeDefinition)
+          .map((tool) => _nativeDefinition(tool, limits: limits))
           .toList(growable: false);
   }
 
@@ -424,6 +425,7 @@ class AgentToolPlanner {
     // Some lightweight routes intentionally return const sets. The active
     // Cedar session augments this call-local allowlist, never the shared route
     // result itself.
+    final limits = origin == AgentToolOrigin.userTurn ? ReadInstruction(latestUserText) : null;
     final allowedForCurrentText = <String>{..._routeToolIds(latestUserText)};
     if (deepThinking) allowedForCurrentText.add('creative_work.commission');
     if (semanticTaskToolIds != null) {
@@ -496,6 +498,8 @@ class AgentToolPlanner {
         // The executor will return a bounded no-result/blocked response when a
         // required argument is absent. Never repair malformed arguments by guess.
       }
+      if (limits != null && (toolId == 'memory.search' || toolId.startsWith('chat_history.') ||
+          toolId.startsWith('phone.')) && limits.blocksCall(toolId, arguments)) continue;
       final call = AgentToolCall(
         nativeCallId: native.id,
         validationError: validationError,
@@ -536,7 +540,7 @@ class AgentToolPlanner {
   static String nativeNameForToolId(String toolId) =>
       FishbowlTools.owns(toolId) ? FishbowlTools.native(toolId) : _nativeNameByToolId[toolId] ?? '';
 
-  static Map<String, Object?> _nativeDefinition(AgentToolDefinition tool) {
+  static Map<String, Object?> _nativeDefinition(AgentToolDefinition tool, {ReadInstruction? limits}) {
     final name = nativeNameForToolId(tool.id);
     final properties = <String, Object?>{};
     final required = <String>[];
@@ -812,11 +816,25 @@ class AgentToolPlanner {
         '用户说暂停、暂离、先忙或让你先玩别的时使用本机活动管理，不得用远端 leave/resign 代替。只有用户明确要求认输、离席或永久退出对局时才使用游戏指南里的远端动作。',
       _ => '',
     };
+    if (limits != null && tool.id.startsWith('phone.')) {
+      final choices = (_phoneSectionProperty['enum'] as List<String>)
+          .where(limits.phoneScope.allows).toList();
+      properties['section'] = {..._phoneSectionProperty, 'enum': choices,
+        'description': '只查本轮允许的栏目。all 仅包含这些栏目。'};
+    }
+    var description = '${tool.description}$decisionBoundary';
+    if (limits?.noLongTerm == true && tool.id.startsWith('chat_history.')) {
+      properties.remove('memory_id');
+      if (tool.id == AgentToolRegistry.chatHistorySearch.id) {
+        properties['cursor'] = const {'type':'string', 'description':'保持原关键词和日期，使用目录返回的 next_cursor 续查。'};
+        description = '仅按原文关键词或实际发言日期查普通聊天目录。目录不能代替逐字原话，功能讨论不调用。';
+      }
+    }
     return <String, Object?>{
       'type': 'function',
       'function': <String, Object?>{
         'name': name,
-        'description': '${tool.description}$decisionBoundary',
+        'description': description,
         'parameters': <String, Object?>{
           'type': 'object',
           'properties': properties,

@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R30.2 本轮读取与提交校验
+
+[数据库](../../lib/core/database/app_database.dart)沿用回复提交事务，原笔记本检查和模拟手机开关版本在同一连接复验。检查失败须回滚。拒绝检索时，查询活跃念头不解引用关联记忆。可替换的检索探针仅用于测试。沿用原有手机开关键与切换时间键，不写入新许可，不改 schema、迁移、导出或恢复流程。按基线 `9b4e9a9` 核对差异后更新[受保护文件校验](../../tools/validate_v04280_connection_retirement.py)中的数据库指纹。复跑[手机切换](../../test/r302_source_turn_test.dart)与[笔记本回滚](../../test/r2995_valley_notebook_test.dart)。
+
 ## R29.9.16 存档升级与授权失效
 
 [读取绑定](../../lib/core/valley/valley_fishing.dart)、[分享许可](../../lib/core/valley/valley_sharing.dart)和[自主许可](../../lib/core/valley/valley_play.dart)沿用本机存储。确认期间换人、换分支或重新绑定同一人均使旧许可失效。中断回滚时核对本次写入的独立值。旧操作不能删新许可。[本机回归](../../test/r29916_valley_grants_test.dart) · [页面回归](../../test/r29916_valley_control_test.dart)

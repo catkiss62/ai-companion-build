@@ -2,6 +2,14 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R30.2 读取范围、工作区与岛照
+
+[本人指令](../../lib/core/agent/read_instruction.dart)约束[工具清单和提议](../../lib/core/agent/agent_tool_planner.dart)及[实际执行](../../lib/core/agent/agent_tool_runner.dart)。主规划、按需补查和独立读取都从用户原话取范围。工具参数能缩小范围，不能撤销用户的拒绝。另见[记忆](MEMORY.md#r302-区分长期检索与旧聊天)和[模拟手机](PHONE.md#r302-按栏目读取)。
+
+[工作区](../../lib/core/agent/work_history_lookup.dart)先区分读后反馈、礼貌条件和等待授权。只为定位委托处理紧邻分句，保留原话给正文判断如何反馈。仅查有无文件不取正文，标题、段号、续读位置及排除的文件分别核对。与山谷同问时也由[独立读取](../../lib/core/agent/valley_parallel_read.dart)按本人要求选工具。不要为了解决“如果有错再说”而全局删除条件。
+
+[岛照](../../lib/core/agent/island_photo_question.dart)只在识别查看请求时分离拒评语句。定位仍以本人给的照片指向、时间及实际可见来源为准。发原图和评分分别核验，不根据看图意图推断。没有找到或读取失败须保留实际结果。见[复跑入口](VERIFICATION.md#r302-本轮读取范围)。
+
 ## R30.1 主聊保存点画面与独立读取
 
 [主聊执行器](../../lib/core/ai/durable_generation_runner.dart)只在本人可用的主聊中受理山谷查看。先区分当前存档画面、回放、战绩及独立的本地读取。相邻追问仍须核对 15 分钟、问答凭证和同一绑定。附件、转述和扮演台词不带来取图授权。普通闲聊不会因此多一次模型判断。

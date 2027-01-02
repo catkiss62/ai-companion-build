@@ -154,7 +154,7 @@ class NsfwContextRouter {
     final owner = recent.where((m) => m.isUser && m.id == turnId).lastOrNull;
     final causes = <String, Map<String, Object>>{};
     if (moodEnabled && roleplaySessionId.isEmpty &&
-        !ReadInstruction(owner?.content ?? latestUserText).noMemory) {
+        !ReadInstruction(owner?.content ?? latestUserText).noChatHistory) {
       for (final cause in await mood.pendingCauses(moodNow)) {
         if (!cause.id.startsWith('user:')) continue;
         final id = cause.id.substring(5);

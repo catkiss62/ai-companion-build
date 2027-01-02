@@ -227,6 +227,17 @@ class PromptBuilder {
     // or a planner's rewritten search query.
     final ownerText = responseUserText ?? latestUserText;
     final limits = mode == PromptGenerationMode.userTurn ? ReadInstruction(ownerText) : null;
+    final allowStored = limits?.noLongTerm != true;
+    final allowHistory = limits?.noChatHistory != true;
+    if (!allowStored) {
+      // Also cover callers that prepared a thought list before this turn.
+      thoughts = thoughts.where((t) => t.provenance != ThoughtProvenance.memory).toList();
+    }
+    if (!allowStored || !allowHistory) {
+      agentToolResults = agentToolResults.where((r) =>
+          !(r.toolId == 'memory.search' && (!allowStored || !r.memoryWithoutChat)) &&
+          !(r.toolId.startsWith('chat_history.') && (!allowHistory || !allowStored && r.fromMemoryEvidence))).toList();
+    }
     var latestUserMessageId = '';
     if (mode == PromptGenerationMode.userTurn) {
       for (final message in recent.reversed) {
@@ -309,7 +320,6 @@ class PromptBuilder {
         : baseQuery;
     final spokenScope = SpokenScope.resolve(historyQuery, instant,
         qqLookup: memoryContext?.qqLookup ?? false);
-    final allowHistory = limits?.noMemory != true;
     final requestedHistoryDay = allowHistory && mode == PromptGenerationMode.userTurn &&
             retrievalQuery == null && !freshTopicSourceOnly && !worldBookContext.hasRoleplay
         ? spokenScope.window?.from
@@ -374,7 +384,7 @@ class PromptBuilder {
     final relationshipAge = await db.relationshipAge(now: instant);
     final deepReflection = mode == PromptGenerationMode.userTurn &&
         !freshTopicSourceOnly && !worldBookContext.hasRoleplay
-        ? await DeepReflectionStore(db).context(now: instant) : null;
+        ? await DeepReflectionStore(db).context(now: instant, allowMemory: allowStored) : null;
     final wishContext = !freshTopicSourceOnly && !worldBookContext.hasRoleplay
         ? await WishStore(db).prompt(now: instant, includeCompleted: true) : '';
     // Keep all attachment observations in the full prompt. Only the user's
@@ -383,7 +393,7 @@ class PromptBuilder {
       latestUserText: responseUserText ?? latestUserText,
       proactive: mode == PromptGenerationMode.proactive,
     );
-    final backgroundRecall = allowHistory && !freshTopicSourceOnly && !worldBookContext.hasRoleplay && nsfwActive != true &&
+    final backgroundRecall = allowStored && allowHistory && !freshTopicSourceOnly && !worldBookContext.hasRoleplay && nsfwActive != true &&
         dialogueExpressionPlan.mode == DialogueResponseMode.casual
         ? await BackgroundRecallStore(db).select(now: instant) : null;
     final dreamContext = await DreamStore(db).prompt(
@@ -544,7 +554,8 @@ class PromptBuilder {
     final clarification = mode == PromptGenerationMode.userTurn &&
             !worldBookContext.hasRoleplay && !freshTopicSourceOnly &&
             agentToolResults.isEmpty && nsfwActive != true
-        ? await LowFrequencyClarification(db).offer(query: latestUserText, now: instant)
+        ? await LowFrequencyClarification(db).offer(
+            query: latestUserText, now: instant, allowMemory: allowStored)
         : '';
     final context = StringBuffer()
       ..writeln(_groundingSection(grounding, mode, directVideoShare: directVideoShare))
@@ -626,7 +637,7 @@ class PromptBuilder {
     try {
       await db.setSetting('memory_prompt_admission_v042120', jsonEncode({
         'at': instant.millisecondsSinceEpoch,
-        'provided_to_prompt': !freshTopicSourceOnly,
+        'provided_to_prompt': !freshTopicSourceOnly && allowStored,
         'ai_self_count': memoryContext?.aiSelf.length ?? 0,
         'related_count': memoryContext?.relevant.length ?? 0,
       }));

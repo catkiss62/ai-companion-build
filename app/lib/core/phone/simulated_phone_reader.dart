@@ -1,5 +1,6 @@
 import '../database/app_database.dart';
 import 'phone_history_store.dart';
+import 'phone_history_request.dart';
 import 'simulated_phone_policy.dart';
 import 'simulated_phone_repository.dart';
 
@@ -23,9 +24,13 @@ class SimulatedPhoneReadItem {
   final Map<String, Object?> facts;
 }
 
+enum PhoneReadFailure { outsideScope, disabled, changed }
+
 /// Side-effect-free read adapter for the companion's simulated phone.
 class SimulatedPhoneReader {
-  SimulatedPhoneReader(this.db);
+  SimulatedPhoneReader(this.db, {this.guard});
+
+  final PhoneReadGuard? guard;
 
   final AppDatabase db;
 
@@ -36,22 +41,12 @@ class SimulatedPhoneReader {
     String activity = 'all',
     String day = '',
     int limit = 6,
+    PhoneReadScope scope = PhoneReadScope.unrestricted,
+    void Function(PhoneReadFailure)? onUnavailable,
   }) async {
     if (!_validDay(day)) return const [];
-    final snapshot = await SimulatedPhoneRepository(db).readOnlySnapshot();
-    if (!snapshot.enabled) return const [];
-    final normalizedSection = _normalizeSection(section);
     final needle = _semanticQuery(query);
-    final archived = await _history(normalizedSection, day: day, needle: needle);
-    final candidates = _items(snapshot, includeCart: normalizedSection == 'cart', archived: archived)
-        .where(
-          (item) =>
-              normalizedSection == 'all' || item.section == normalizedSection,
-        )
-        .where((item) => day.isEmpty || item.facts['local_day'] == day)
-        .where((item) => subject == 'all' || item.section != 'tarot' || item.facts['subject'] == subject)
-        .where((item) => activity != 'writing' || const {'diary', 'note'}.contains(item.section))
-        .toList(growable: false);
+    final candidates = await _collect(scope, section, day, subject, activity, onUnavailable, needle: needle);
     final terms = _tokens(needle);
     final ranks = <String, int>{};
     final matched = <SimulatedPhoneReadItem>[];
@@ -88,25 +83,71 @@ class SimulatedPhoneReader {
     String subject = 'all',
     String activity = 'all',
     String day = '',
+    PhoneReadScope scope = PhoneReadScope.unrestricted,
+    void Function(PhoneReadFailure)? onUnavailable,
   }) async {
     if (!_validDay(day)) return null;
-    final normalizedHandle = handle.trim();
-    if (normalizedHandle.isNotEmpty) {
-      final snapshot = await SimulatedPhoneRepository(db).readOnlySnapshot();
-      if (!snapshot.enabled) return null;
-      final writing = RegExp(r'^phone:(diary|note):(.+)$').firstMatch(normalizedHandle);
-      final archived = writing == null ? const <SimulatedPhoneEntry>[] :
-          await _history(writing[1]!, day: day, id: writing[2]!);
-      for (final item in _items(snapshot, includeCart: normalizedHandle.startsWith('phone:cart:'), archived: archived)) {
-        if (item.handle == normalizedHandle &&
-            (section == 'all' || item.section == section) &&
-            (day.isEmpty || item.facts['local_day'] == day) &&
-            (subject == 'all' || item.section != 'tarot' || item.facts['subject'] == subject)) return item;
-      }
+    final target = handle.trim();
+    final kind = target.isEmpty ? section : target.split(':').elementAtOrNull(1);
+    if (scope.directoryOnly.contains(kind) || scope.blocks('phone.read')) {
+      onUnavailable?.call(PhoneReadFailure.outsideScope);
       return null;
     }
-    final matches = await search(query, section: section, subject: subject, activity: activity, day: day, limit: 1);
-    return matches.isEmpty ? null : matches.first;
+    if (target.isNotEmpty) {
+      final matches = await _collect(scope, section, day, subject, activity, onUnavailable, handle: target);
+      return matches.firstOrNull;
+    }
+    final matches = await search(query, section: section, subject: subject,
+        activity: activity, day: day, limit: 1, scope: scope, onUnavailable: onUnavailable);
+    final first = matches.firstOrNull;
+    return scope.directoryOnly.contains(first?.section) ? null : first;
+  }
+
+  // Resolve the owner-approved sections before opening the phone or archive.
+  // A handle can narrow a request, never replace its section or widen a search.
+  Future<List<SimulatedPhoneReadItem>> _collect(PhoneReadScope scope,
+      String section, String day, String subject, String activity,
+      void Function(PhoneReadFailure)? onUnavailable,
+      {String needle = '', String handle = ''}) async {
+    final kind = section.trim().toLowerCase();
+    final target = RegExp(r'^phone:([a-z]+):(.+)$').firstMatch(handle);
+    final selected = <String>{
+      for (final entry in scope.sections)
+        if (!scope.countsOnly.contains(entry) &&
+            (kind == 'all' || kind == entry) &&
+            (handle.isEmpty || target?[1] == entry) &&
+            (activity != 'writing' || PhoneHistoryStore.legacy.containsKey(entry)) &&
+            (entry != 'cart' || kind == 'cart' || target?[1] == 'cart'))
+          entry,
+    };
+    if (selected.isEmpty) {
+      onUnavailable?.call(PhoneReadFailure.outsideScope);
+      return const [];
+    }
+    final repository = SimulatedPhoneRepository(db);
+    final current = guard ?? await repository.readGuard();
+    final snapshot = await repository.readOnlySnapshot(sections: selected);
+    if (!snapshot.enabled) {
+      onUnavailable?.call(PhoneReadFailure.disabled);
+      return const [];
+    }
+    final archived = await _history(selected, directoryOnly: scope.directoryOnly, day: day, needle: needle, id: target?[2] ?? '', current: current);
+    if (!await current()) {
+      onUnavailable?.call(PhoneReadFailure.changed);
+      return const [];
+    }
+    return _items(snapshot, includeCart: selected.contains('cart'), archived: archived)
+        .where((item) => selected.contains(item.section) &&
+            (handle.isEmpty || item.handle == handle) &&
+            (day.isEmpty || item.facts['local_day'] == day) &&
+            (subject == 'all' || item.section != 'tarot' || item.facts['subject'] == subject))
+        // Directory access covers titles and dates, including for search
+        // ranking. Never let a hidden body match a keyword or reach a tool.
+        .map((item) => scope.directoryOnly.contains(item.section)
+            ? SimulatedPhoneReadItem(handle: item.handle, section: item.section,
+                title: item.title, createdAt: item.createdAt, body: '')
+            : item)
+        .toList(growable: false);
   }
 
   static bool _validDay(String day) {
@@ -115,15 +156,16 @@ class SimulatedPhoneReader {
     return parsed != null && SimulatedPhonePolicy.localDay(parsed) == day;
   }
 
-  Future<List<SimulatedPhoneEntry>> _history(String section, {
-    required String day, String needle = '', String id = '',
+  Future<List<SimulatedPhoneEntry>> _history(Set<String> sections, {
+    required Set<String> directoryOnly, required Future<bool> Function() current, required String day, String needle = '', String id = '',
   }) async {
     if (day.isEmpty && needle.isEmpty && id.isEmpty) return const [];
     final archived = <SimulatedPhoneEntry>[];
     for (final kind in PhoneHistoryStore.legacy.keys) {
-      if (section != 'all' && section != kind) continue;
+      if (!sections.contains(kind)) continue;
+      if (!await current()) break;
       final rows = await PhoneHistoryStore.lookup(await db.database,
-          kind: kind, day: day, needle: needle, id: id);
+          kind: kind, day: day, needle: needle, id: id, directoryOnly: directoryOnly.contains(kind));
       for (final row in rows) {
         try {
           archived.add(SimulatedPhoneEntry.fromJson(row));
@@ -224,22 +266,6 @@ class SimulatedPhoneReader {
       ));
     }
     return result;
-  }
-
-  static String _normalizeSection(String value) {
-    final normalized = value.trim().toLowerCase();
-    const allowed = <String>{
-      'all',
-      'diary',
-      'note',
-      'mood',
-      'wish',
-      'cart',
-      'tarot',
-      'album',
-      'browser',
-    };
-    return allowed.contains(normalized) ? normalized : 'all';
   }
 
   static Set<String> _tokens(String value) {

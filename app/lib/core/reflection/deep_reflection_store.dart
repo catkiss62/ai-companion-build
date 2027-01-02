@@ -118,15 +118,17 @@ class DeepReflectionStore {
   Future<DeepReflectionContext?> context({
     DateTime? now,
     bool invite = false,
+    bool allowMemory = true,
   }) async {
     try {
-      return await _context(now: now, invite: invite);
+      return await _context(now: now, invite: invite, allowMemory:allowMemory);
     } catch (_) {
       return null;
     } // Corrupt optional state must not block chat.
   }
 
   Future<DeepReflectionContext?> _context({
+    required bool allowMemory,
     DateTime? now,
     bool invite = false,
   }) async {
@@ -139,6 +141,7 @@ class DeepReflectionStore {
         topic['reset'] != reset ||
         topic['id'] is! String ||
         topic['question'] is! String ||
+        !allowMemory && (topic['source_id'] ?? '').toString().startsWith('memory:') ||
         !await topicAvailable(await db.database, topic))
       return null;
     final at = now ?? DateTime.now();

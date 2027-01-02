@@ -402,7 +402,10 @@ class DurableGenerationRunner {
     final notebook = ValleyNotebook(db);
     ValleyNotebookSnapshot? attachedNotes;
     ValleyVisionSession? visualRead;
+    // Phone results share the existing live check on requests, retries and commit.
+    bool hasPhoneRead() => agentToolResults.any((r) => r.phoneCurrent != null);
     bool hasValleyRead() => visualRead != null || attachedNotes != null || agentToolResults.any((result) => result.valleyCurrent != null);
+    bool hasPrivateRead() => hasValleyRead() || hasPhoneRead();
     final preparedAgentAttachments = <MessageAttachment>[];
     final preparedAgentMediaUsageKeys = <String>[];
     final visibleTranscript = VisibleReasoningTranscript();
@@ -438,7 +441,9 @@ class DurableGenerationRunner {
             previous.isEmpty ? null : previous.last.createdAt,
         now: user.createdAt,
       );
-      final availableThoughts = await db.activeThoughts(limit: 18);
+      final readLimits = ReadInstruction(user.content);
+      final availableThoughts = await db.activeThoughts(
+          limit: 18, includeMemory: !readLimits.noLongTerm);
       // Use the same per-turn list in the planner and the prompt's background
       // thoughts. A skipped topic has not been acted on or resolved.
       final thoughts = sessionId.isNotEmpty
@@ -567,7 +572,7 @@ class DurableGenerationRunner {
       var cedarCatalog = await cedarActivityStore.loadCatalog();
       final actionTurn = !songOnly && !islandDirect && gameQuery == null &&
           !user.content.trimLeft().startsWith(InspectionSections.command) &&
-          !ReadInstruction(user.content).noTools;
+          !readLimits.noTools;
       final controlReview = GameControlReview(text:user.content, state:cedarState, catalog:cedarCatalog);
       final initialTask = taskIntent;
       if (actionTurn && cedarConfigured && (TurnTaskQuestionSet.needsReview(taskIntent,
@@ -687,12 +692,14 @@ class DurableGenerationRunner {
 
       // The last result may be another game. Keep every successful projection
       // (including an authorized empty result) bound to its original save.
-      Future<bool> valleyReadsCurrent({bool inTransaction = false}) async {
+      Future<bool> privateReadsCurrent({bool inTransaction = false}) async {
         final view = visualRead;
         if (view != null && !await view.current(inTransaction: inTransaction)) return false;
         final notes = attachedNotes;
         if (!inTransaction && notes != null && !await notebook.current(notes)) return false;
         for (final result in agentToolResults) {
+          final phone = result.phoneCurrent;
+          if (!inTransaction && phone != null && !await phone(null)) return false;
           final check = result.valleyCurrent;
           if (check != null && !await check(inTransaction: inTransaction)) return false;
         }
@@ -1344,7 +1351,7 @@ class DurableGenerationRunner {
           } catch (_) { /* Diagnostics must not fail generation. */ }
         }
         if (!await thoughtCurrent()) throw StateError('memory_thought_changed');
-        final privateRead = hasValleyRead();
+        final privateRead = hasPrivateRead();
         await recordRequest('waiting');
         try {
           await for (final delta in client.streamChat(
@@ -1365,7 +1372,7 @@ class DurableGenerationRunner {
             finalReplyRoute: allowThird ? finalRoute : null,
             thirdCancellationToken: allowThird ? takeover.secondChannelToken(effectiveCancellation) : null,
             thirdChannelSecure: secureConfig,
-            sourceCurrent: privateRead ? () => valleyReadsCurrent() : null,
+            sourceCurrent: privateRead ? () => privateReadsCurrent() : null,
             thirdChannelCurrent: () async => await db.isGenerationRunCurrent(job.id, runToken: job.runToken) && await db.brainWorkAllowed() && await thoughtCurrent(),
           )) {
             if (usageLane == 'final_reply') {
@@ -1514,7 +1521,7 @@ class DurableGenerationRunner {
               charsAtCheckpoint = chars;
             }
           }
-          if (privateRead && !await valleyReadsCurrent()) {
+          if (privateRead && !await privateReadsCurrent()) {
             throw const GenerationSourceChangedException();
           }
           streamEndedMs = requestClock.elapsedMilliseconds;
@@ -1613,7 +1620,7 @@ class DurableGenerationRunner {
           final checkpointed = await db.checkpointGenerationJob(
             job.id,
             runToken: job.runToken,
-            partialReasoning: hasValleyRead() ? '' : visibleTranscript.snapshot(),
+            partialReasoning: hasPrivateRead() ? '' : visibleTranscript.snapshot(),
             partialContent: '',
           );
           if (!checkpointed) {
@@ -1858,7 +1865,7 @@ class DurableGenerationRunner {
         // Never send its optional entry or sticker instructions to the planner.
         final exchanges = <Map<String,Object?>>[...completedEntryHistory];
         final entryKeys=<String>{};
-        final limits = ReadInstruction(user.content);
+        final limits = readLimits;
         while(true) {
           final offer=gameQuery == null && !songOnly && !limits.noTools && !agentProgress.stalled && agentPlanningRounds<planningRoundLimit() &&
               agentToolCalls<toolCallLimit();
@@ -2221,7 +2228,7 @@ $finalGenerationReminder
         // prior tool exchanges or any write definitions to its planner.
         for (final task in sideReads) {
           final result = await task.answer(
-            owner: ReadInstruction(user.content), plan: scopedPlan, canRead: canReadMore,
+            owner: readLimits, plan: scopedPlan, canRead: canReadMore,
             execute: (call) async {
               if (!await currentRead()) throw const GenerationSuspendedException('查询已停止');
               if (AgentToolRegistry.byId(call.toolId)?.risk != AgentToolRisk.readOnly ||
@@ -2338,11 +2345,11 @@ $finalGenerationReminder
             }
             effectiveCancellation.throwIfCancelled();
             if (!await currentRead()) throw const GenerationSourceChangedException();
-            if (!await valleyReadsCurrent()) {
+            if (!await privateReadsCurrent()) {
               // Only an independent read can survive a failed picture, and
               // only before any draft has been composed using that picture.
               if (otherEvidence.isEmpty || visualRead == null || attachedNotes != null ||
-                  agentToolResults.any((r)=>r.valleyCurrent != null)) {
+                  hasPhoneRead() || agentToolResults.any((r)=>r.valleyCurrent != null)) {
                 throw const GenerationSourceChangedException();
               }
               repeatViewChoice = null;
@@ -3304,13 +3311,17 @@ $finalGenerationReminder
           onCommittedSource: (source) => committedMoeSource = source,
           secondChannelReply: finalTextFromGemini,
           replySource: replySource,
-          verifyValleyNotes: attachedNotes == null ? null : (txn) async {
-            if (!await notebook.current(attachedNotes!, txn: txn)) {
+          verifyLocalReads: attachedNotes == null && !hasPhoneRead() ? null : (txn) async {
+            for (final result in agentToolResults) {
+              final phone = result.phoneCurrent;
+              if (phone != null && !await phone(txn)) throw const GenerationSourceChangedException();
+            }
+            if (attachedNotes != null && !await notebook.current(attachedNotes!, txn: txn)) {
               throw const GenerationSourceChangedException();
             }
           },
           verifyValleyRead: !hasValleyRead() ? null : () async {
-            if (!await valleyReadsCurrent(inTransaction: true)) {
+            if (!await privateReadsCurrent(inTransaction: true)) {
               throw const GenerationSourceChangedException();
             }
           },
@@ -3539,9 +3550,9 @@ $finalGenerationReminder
       takeover.seal();
       // Draft confirmation is a later turn with no live projection proof.
       // Preserve the user's question for retry, never the private partial text.
-      if (hasValleyRead()) {
+      if (hasPrivateRead()) {
         final failed = await db.failGenerationJob(job.id, runToken: job.runToken,
-            error: 'valley_reply_incomplete', recoverable: false);
+            error: hasPhoneRead() ? 'phone_reply_incomplete' : 'valley_reply_incomplete', recoverable: false);
         return GenerationRunResult(status: failed?.status ?? 'suspended');
       }
       final envelope = EmotionEnvelope.parse(e.content);
@@ -3626,7 +3637,7 @@ $finalGenerationReminder
       await db.cancelGenerationJobByUser(job.id);
       return GenerationRunResult(status: 'cancelled_by_user', error: e);
     } on GenerationSourceChangedException {
-      const reason = '山谷读取授权或存档已变化，请重新查询。';
+      final reason = hasPhoneRead() ? '读取授权或数据来源已变化，请重新查询。' : '山谷读取授权或存档已变化，请重新查询。';
       final failed = await db.failGenerationJob(job.id, runToken: job.runToken,
           error: reason, recoverable: false);
       return GenerationRunResult(status: failed?.status ?? 'suspended', error: reason);
@@ -3646,7 +3657,7 @@ $finalGenerationReminder
       return GenerationRunResult(status: 'suspended', error: e);
     } catch (e) {
       // A provider error may quote the request body.
-      final safeError = hasValleyRead() ? '山谷回复生成失败' : e;
+      final safeError = hasPrivateRead() ? '本次读取后的回复生成失败' : e;
       final failed = await db.failGenerationJob(
         job.id,
         runToken: job.runToken,

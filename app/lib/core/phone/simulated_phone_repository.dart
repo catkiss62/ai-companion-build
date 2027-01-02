@@ -141,6 +141,8 @@ class SimulatedPhoneSnapshot {
   final int diaryUnread;
 }
 
+typedef PhoneReadGuard = Future<bool> Function([DatabaseExecutor? txn]);
+
 /// A privacy boundary and local projection store for the simulated phone.
 ///
 /// Reading the phone never creates Perception, Thought, Memory, Emotion or
@@ -179,6 +181,7 @@ class SimulatedPhoneRepository {
   static const cartGenerationEnabled = false;
 
   static const enabledKey = 'simulated_phone_enabled';
+  static const _switchKey = 'simulated_phone_switch_changed_at';
   static const _leaseKey = 'simulated_phone_refresh_lease_until';
   static const _diaryKey = IllustrationJob.diaryEntriesKey;
   static const _diaryAttemptAtKey = 'simulated_phone_diary_attempt_at';
@@ -202,11 +205,22 @@ class SimulatedPhoneRepository {
   Future<bool> isEnabled() async => (await db.getSetting(enabledKey)) != '0';
 
   Future<void> setEnabled(bool value) async {
-    await db.setSetting(enabledKey, value ? '1' : '0');
-    await db.setSetting(
-      'simulated_phone_switch_changed_at',
-      DateTime.now().millisecondsSinceEpoch.toString(),
-    );
+    final previous = int.tryParse(await db.getSetting(_switchKey) ?? '') ?? 0;
+    await db.setSettingsAtomically({
+      enabledKey: value ? '1' : '0',
+      _switchKey: max(DateTime.now().millisecondsSinceEpoch, previous + 1).toString(),
+    });
+  }
+
+  // The same switch revision follows the result through retries and commit.
+  // A commit must use the caller's transaction, never re-enter db.database.
+  Future<PhoneReadGuard> readGuard() async {
+    final version = await db.getSetting(_switchKey) ?? '';
+    return ([DatabaseExecutor? txn]) async {
+      if (txn == null) return await isEnabled() && (await db.getSetting(_switchKey) ?? '') == version;
+      return await BrainWorkFence.value(txn, enabledKey) != '0' &&
+          await BrainWorkFence.value(txn, _switchKey) == version;
+    };
   }
 
   Future<SimulatedPhoneSnapshot> load({
@@ -255,39 +269,54 @@ class SimulatedPhoneRepository {
 
   /// Pure Agent/diagnostic read. Unlike [load], this never refreshes generated
   /// projections, marks anything read, prunes album files, or writes settings.
-  Future<SimulatedPhoneSnapshot> readOnlySnapshot() async {
-    final tarot = await _readList(_tarotKey);
-    final notes = await _readList(_notesKey);
-    final notesSeenAt = int.tryParse(
-          await db.getSetting('simulated_phone_notes_seen_at') ?? '',
-        ) ??
-        0;
-    final albumItems = await db.companionAlbumItems();
+  /// Without [sections] diagnostics retain their complete snapshot. A tool
+  /// request never needs the badge counters or their underlying source lists.
+  Future<SimulatedPhoneSnapshot> readOnlySnapshot({Set<String>? sections}) async {
+    final enabled = await isEnabled();
+    final full = sections == null;
+    bool include(String kind) => full || enabled && sections.contains(kind);
+    final tarot = include('tarot') ? await _readList(_tarotKey) : const <SimulatedPhoneEntry>[];
+    final notes = include('note') ? await _readList(_notesKey) : const <SimulatedPhoneEntry>[];
+    final notesSeenAt = full
+        ? int.tryParse(await db.getSetting('simulated_phone_notes_seen_at') ?? '') ?? 0
+        : 0;
     return SimulatedPhoneSnapshot(
-      enabled: await isEnabled(),
-      diary: await _readList(_diaryKey),
+      enabled: enabled,
+      diary: include('diary') ? await _readList(_diaryKey) : const [],
       notes: notes,
-      moods: await _readList(_moodKey),
-      wishes: await _readList(_wishesKey),
-      completedWishes: await _readList(_completedWishesKey),
-      archivedWishes: await _readList(WishStore.archivedKey),
-      cart: await _readList(_cartKey),
+      moods: include('mood') ? await _readList(_moodKey) : const [],
+      wishes: include('wish') ? await _readList(_wishesKey) : const [],
+      completedWishes: include('wish') ? await _readList(_completedWishesKey) : const [],
+      archivedWishes: include('wish') ? await _readList(WishStore.archivedKey) : const [],
+      cart: include('cart') ? await _readList(_cartKey) : const [],
       tarotSelf: _firstWhereOrNull(tarot, (entry) => entry.state == 'self'),
       tarotUser: _firstWhereOrNull(tarot, (entry) => entry.state == 'user'),
-      albumItems: albumItems,
-      browserVisits: await db.companionBrowserVisits(),
-      albumUnread: await db.companionAlbumUnreadCount(),
+      albumItems: include('album') ? await db.companionAlbumItems() : const [],
+      browserVisits: include('browser') ? await db.companionBrowserVisits() : const [],
+      albumUnread: full ? await db.companionAlbumUnreadCount() : 0,
       notesUnread: notesSeenAt <= 0
           ? 0
-          : notes
-              .where(
-                (entry) =>
-                    entry.createdAt.millisecondsSinceEpoch > notesSeenAt,
-              )
-              .length,
-      wishesUnread: await _unreadWishes(),
-      diaryUnread: await _unreadSince(_diaryKey, _diarySeenAtKey),
+          : notes.where((entry) => entry.createdAt.millisecondsSinceEpoch > notesSeenAt).length,
+      wishesUnread: full ? await _unreadWishes() : 0,
+      diaryUnread: full ? await _unreadSince(_diaryKey, _diarySeenAtKey) : 0,
     );
+  }
+
+  /// A count is not permission to open the corresponding records. Reuse
+  /// the existing badge definitions without producing a full snapshot.
+  Future<Map<String, int>?> unreadCounts(Set<String> sections, {PhoneReadGuard? guard}) async {
+    final current = guard ?? await readGuard();
+    if (!await current()) return null;
+    final counts = {
+      if (sections.contains('note'))
+        'note': await _unreadSince(_notesKey, 'simulated_phone_notes_seen_at'),
+      if (sections.contains('diary'))
+        'diary': await _unreadSince(_diaryKey, _diarySeenAtKey),
+      if (sections.contains('wish')) 'wish': await _unreadWishes(),
+      if (sections.contains('album')) 'album': await db.companionAlbumUnreadCount(),
+    };
+    if (!await current()) return null;
+    return counts;
   }
 
   Future<void> markNotesRead() async {
