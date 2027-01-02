@@ -24,6 +24,8 @@ import 'features/system/system_page.dart';
 import 'features/system/preflight_diagnostics_page.dart';
 import 'features/system/real_device_checkpoint_page.dart';
 import 'features/transfer/transfer_page.dart';
+import 'features/valley/valley_link_page.dart';
+import 'features/valley/valley_settings_launch.dart';
 import 'widgets/companion_bottom_navigation.dart';
 
 class AiCompanionApp extends StatelessWidget {
@@ -109,6 +111,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _updateBackdrop() { if (mounted) setState(() {}); }
   int index = 0;
   final _chatKey = GlobalKey<ChatPageState>();
+  final _valleyLaunch = ValleySettingsLaunch((_) => const ValleyLinkPage());
   StreamSubscription<void>? _openChatSubscription;
   late final StreamSubscription<bool?> _restoredAppearance;
 
@@ -131,8 +134,12 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   Future<void> _consumeOpenChatLaunch() async {
     final requested = await AndroidBridge.instance.consumeOpenChatLaunch();
-    if (!mounted || !requested) return;
-    _openChat();
+    if (!mounted) return;
+    if (requested) {
+      _openChat();
+    } else {
+      await _valleyLaunch.consume(context);
+    }
   }
 
   @override

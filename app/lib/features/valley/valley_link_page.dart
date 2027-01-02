@@ -582,8 +582,8 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
           scrollable:true,
           title:const Text('允许小鲸鱼自主游玩？'),
           content:const Text('小鲸鱼可以选择山谷、游戏厅或休息。选择山谷后，整座小镇最多推进至次晨。'
-            '请允许山谷显示运行通知。绑定居民由第一通道决定行动，即使模拟模式也可能产生费用。'
-            '在线或混合模式还可能使用山谷的模型。每日游戏日上限不能限制费用。'),
+            '请允许山谷显示运行通知。绑定居民由第一通道决定行动，可能多次调用模型并产生费用。'
+            '使用旧版山谷时还请核对原有在线设置。每日游戏日上限不能限制费用。'),
           actions:[
             TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('取消')),
             FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('确认允许')),
@@ -620,7 +620,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
   Widget _playPanel(BuildContext context) {
     final state=_progress;
     final label=switch(state?.status) {
-      'disabled'=>'请在新版山谷的「控制台与费用」单独授权。',
+      'disabled'=>'请在山谷「小鲸鱼联动」单独授权。旧版入口在「控制台与费用」。',
       'starting'=>'已请求开始，尚未确认进度',
       'running'=>'游玩中。可打开新版山谷旁观。',
       'paused'=>'已暂停。续玩将沿用原任务。',
@@ -665,7 +665,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
             if (_armed)
               TextButton(onPressed:_busy?null:()=>_control('disable'),child:const Text('关闭自主游玩')),
           ]),
-          const Text('在山谷「控制台与费用」设置每天可玩的游戏日。手动游玩结束后请保存并返回标题，给她留出自主开局的机会。'
+          const Text('在山谷「小鲸鱼联动」设置每天可玩的游戏日，旧版在「控制台与费用」。手动游玩结束后请保存并返回标题，给她留出自主开局的机会。'
             '一次最多玩到次晨，续玩同一任务不重复扣日，手动推进不占自主额度。'),
           if (_armed) const Text('新版山谷中，旁观和离开都不会接管。想让她稍后接着玩，请在这里暂停。'
             '在山谷中暂停或接管后，由你手动继续。'),
@@ -792,11 +792,10 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
             const SizedBox(height: 24),
             Text('怎样联动', style: theme.textTheme.titleMedium),
             const SizedBox(height: 10),
-            const Text('在同一部手机的山谷中打开存档，进入「存档设置 → 小鲸鱼联动」，'
-                '选择居民并确认授权，再回到这里绑定。\n\n'
-                '默认只查授权后保存的最近一竿。要查日程、约定、聊天、日记或日常结果，可在新版山谷选择「最近一竿和生活记录」。已有授权需先关闭再选。\n\n'
-                '生活记录包括现有存档节选。普通聊天问到时，相关节选会提供给聊天模型。查询不启动游戏，也不消耗游戏模型额度。\n\n'
-                '换档、回溯或重新授权后，请重新核对。要彻底停止提供记录，可在山谷中关闭联动。'),
+            const Text('新版山谷建镇后先暂停。绑定前可只读显示已采用的性格与相处方式简介。改名、换装或预览都不会开启联动。\n\n'
+                '在山谷「设置 → 小鲸鱼联动」（旧版「存档设置」）选居民并授权，再回这里绑定。默认只查授权后保存的最近一竿。\n\n'
+                '另选「最近一竿和生活记录」可查日程、约定、聊天、日记和日常结果。问到时，相关存档节选会发给聊天模型。查询不启动游戏。\n\n'
+                '换档、回溯或重新授权后须核对。更改范围时先在山谷关闭联动。'),
           ],
         ),
       ),

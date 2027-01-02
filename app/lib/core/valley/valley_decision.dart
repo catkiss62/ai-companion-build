@@ -23,8 +23,8 @@ import 'valley_play.dart';
 
 typedef _Json = Map<String, Object?>;
 
-// Only the decision model sees the adopted traits and scoped, short notes.
-// Neither the original chat nor the notebook is returned to the game.
+// ValleyProfileProvider projects only the two adopted catalog descriptions.
+// Neither the original chat nor the scoped notebook is returned to the game.
 List<_Json> _residentTurn(List<_Json> messages, Map<String, String> settings, bool automatic,
     ValleyNotebookSnapshot? notes, ValleyGameViews? visual) {
   final base = PersonalityCatalog.base(settings['personality_base_key'] ?? '');

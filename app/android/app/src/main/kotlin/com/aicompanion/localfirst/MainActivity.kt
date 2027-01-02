@@ -29,7 +29,23 @@ class MainActivity : FlutterActivity() {
     private var nativeMemoryGalaxyChannel: MethodChannel? = null
     private var pendingMemoryGalaxyResult: MethodChannel.Result? = null
 
+    // The permission-protected alias carries no payload. Never interpret extras,
+    // deep links or chat-launch flags from this entry, including on warm starts.
+    private var pendingValleySettings = false
+
+    private fun captureValleySettings(request: Intent?, restored: Boolean = false): Boolean {
+        val alias = request?.component
+        val matches = request != null && alias != null && alias.packageName == packageName &&
+            alias.className == "com.aicompanion.localfirst.ValleyLinkSettings"
+        pendingValleySettings = matches && !restored && android.os.Build.VERSION.SDK_INT >= 31 &&
+            (request.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+        return matches
+    }
+
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        if (captureValleySettings(intent, savedInstanceState != null)) {
+            setIntent(Intent(this, MainActivity::class.java))
+        }
         super.onCreate(savedInstanceState)
         // Volume buttons should adjust the stream used by both voice and cues,
         // including the interval before a new AudioTrack starts playing.
@@ -105,7 +121,11 @@ class MainActivity : FlutterActivity() {
         ChatMemoryExam.bind(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai_companion/task_navigation")
             .setMethodCallHandler { call, result ->
-                if (call.method == "background") {
+                if (call.method == "consumeValleySettings") {
+                    val pending = pendingValleySettings
+                    pendingValleySettings = false
+                    result.success(pending)
+                } else if (call.method == "background") {
                     if (wordSliceHost?.onBack() != true) moveTaskToBack(true)
                     result.success(null)
                 } else result.notImplemented()
@@ -207,6 +227,12 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        if (captureValleySettings(intent)) {
+            val clean = Intent(this, MainActivity::class.java)
+            super.onNewIntent(clean)
+            setIntent(clean)
+            return
+        }
         super.onNewIntent(intent)
         // Flutter keeps a single Activity for overlay launches. Retain the
         // newest intent so Dart can consume the requested destination after

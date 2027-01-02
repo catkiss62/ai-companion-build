@@ -102,6 +102,24 @@ internal class ValleyDecisionChannel(
     }
 }
 
+private const val PERMISSION = "com.aicompanion.localfirst.permission.VALLEY_DECIDE"
+
+// Shared only by the two reverse IPC entry points. This checks app identity,
+// never a gameplay grant, an active session or permission to call a model.
+@Suppress("DEPRECATION")
+internal fun Context.trustedValleyCaller(uid: Int): Boolean {
+    val pkg = ValleyFishingContract.PACKAGE
+    if (uid < 0 || Build.VERSION.SDK_INT < 31 ||
+        checkPermission(PERMISSION, -1, uid) != PackageManager.PERMISSION_GRANTED ||
+        packageManager.getPackagesForUid(uid)?.singleOrNull() != pkg) return false
+    val info = packageManager.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+    if (info.applicationInfo?.uid != uid || info.sharedUserId != null) return false
+    val signer = info.signingInfo?.apkContentsSigners?.singleOrNull() ?: return false
+    return ValleyFishingContract.trustedSigner(
+        MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()),
+    )
+}
+
 /** Reverse, asynchronous local IPC. Binder carries metadata and read-only
  * anonymous shared-memory handles, never the model credentials or a file path. */
 class ValleyDecisionService : Service() {
@@ -148,20 +166,6 @@ class ValleyDecisionService : Service() {
         disconnect("service_destroyed")
         if (ValleyDecisionChannel.service === this) ValleyDecisionChannel.service = null
         super.onDestroy()
-    }
-
-    @Suppress("DEPRECATION")
-    private fun trusted(uid: Int): Boolean {
-        val pkg = ValleyFishingContract.PACKAGE
-        if (uid < 0 || Build.VERSION.SDK_INT < 31 ||
-            checkPermission(PERMISSION, -1, uid) != PackageManager.PERMISSION_GRANTED ||
-            packageManager.getPackagesForUid(uid)?.singleOrNull() != pkg) return false
-        val info = packageManager.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
-        if (info.applicationInfo?.uid != uid || info.sharedUserId != null) return false
-        val signer = info.signingInfo?.apkContentsSigners?.singleOrNull() ?: return false
-        return ValleyFishingContract.trustedSigner(
-            MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()),
-        )
     }
 
     private fun lossReason(p: Peer): String? = when {
@@ -267,7 +271,7 @@ class ValleyDecisionService : Service() {
         val callback = msg.replyTo ?: return
         val uid = msg.sendingUid
         if (uid < 0) return
-        if (!runCatching { trusted(uid) }.getOrDefault(false)) {
+        if (!runCatching { trustedValleyCaller(uid) }.getOrDefault(false)) {
             val p = peer
             if (p != null && uid == p.uid && callback == p.callback) disconnect("auth_lost")
             return
@@ -325,7 +329,7 @@ class ValleyDecisionService : Service() {
                             override fun success(result: Any?) {
                                 if (request !== r || peer !== p) return trace(p, "reply", "late_callback", r)
                                 if (!current(p.endpoint, id)) return disconnect(lossReason(p) ?: "request_deadline")
-                                if (!runCatching { trusted(p.uid) }.getOrDefault(false)) return disconnect("auth_lost")
+                                if (!runCatching { trustedValleyCaller(p.uid) }.getOrDefault(false)) return disconnect("auth_lost")
                                 runCatching {
                                     val body = (result as String).toByteArray(Charsets.UTF_8)
                                     require(body.size in 1..MAX_REPLY)
@@ -373,7 +377,6 @@ class ValleyDecisionService : Service() {
     }
 
     private companion object {
-        const val PERMISSION = "com.aicompanion.localfirst.permission.VALLEY_DECIDE"
         const val VERSION = 1
         const val HELLO = 1
         const val PULSE = 2

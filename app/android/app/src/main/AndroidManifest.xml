@@ -44,6 +44,10 @@
         android:usesCleartextTraffic="false">
 
         <meta-data android:name="com.google.ar.core" android:value="optional" />
+        <provider android:name=".ValleyProfileProvider"
+            android:authorities="com.aicompanion.localfirst.valley.profile"
+            android:permission="com.aicompanion.localfirst.permission.VALLEY_DECIDE"
+            android:exported="true" android:grantUriPermissions="false" />
         <service android:name=".ValleyDecisionService" android:exported="true"
             android:permission="com.aicompanion.localfirst.permission.VALLEY_DECIDE" />
         <service android:name=".VideoCacheExpiryService" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
@@ -79,6 +83,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity-alias
+            android:name=".ValleyLinkSettings"
+            android:targetActivity=".MainActivity"
+            android:permission="com.aicompanion.localfirst.permission.VALLEY_DECIDE"
+            android:exported="true" />
 
         <activity
             android:name=".NativeFateWheelActivity"
