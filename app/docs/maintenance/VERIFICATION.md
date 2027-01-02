@@ -28,6 +28,13 @@ python3 tools/validate_v04268_deep_web.py
 
 先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。R29.9.6～.8 的识图、回放和配图已进入源码，专项入口见下文。
 
+**R29.9.14 创建与联动设置。** [使用与费用边界](../LLM_VALLEY_PLAN.md#r29914-创建与联动设置) · [本轮验证记录](../ledger/AI_Companion_总账_v4.md#r29914-创建与联动设置)
+
+- 主仓从 `app/` 运行 `flutter test test/*valley*_test.dart test/r2981_autonomous_play_test.dart test/agent_self_reader_v0416_test.dart`。在 [R29.9.14 专项](../../test/r29914_valley_profile_test.dart)核对只读权限、30 种选择、缺项、转移与待恢复状态、单次跳转和原页面保留。检查窄屏下解绑和授权入口。
+- 山谷仓运行 `bash checks/verify-session.sh`、`python3 checks/provider.py`、`node checks/handset-layout.mjs`。重点重跑 `node checks/valley-setup.mjs`、`node checks/whale-profile.mjs`、`node checks/link-ui.mjs` 和 `node checks/lifecycle-android.mjs`。用临时目录和本地模拟服务验证旧密钥、旧页面、旧存档、乱序回执、标题和错档、折叠时撤画面、手动后台与自主分离。
+- 合包后用正式签名双端交叉验证。新建与快速体验均先暂停，改首位姓名和外观，给另一人同款外观，确认预览和只读不代办。切换主 App 已采用的性格再返回，测试无主 App、旧版、冷启动、前台重复打开与从历史恢复。再按档核对绑定、独立决策、回放、分享和配图。旧档检查原居民、日记、关系、物品、进度、权限、实际请求及账单。保留原档副本，勿用真实付费请求试探失败。
+- 已发 +639 和 +8 仍按下方旧包入口验收。本轮不改 APK 版本。
+
 **R29.9.13 旁观与后台续玩。** [操作和边界](../LLM_VALLEY_PLAN.md#r29913-旁观与后台续玩)
 
 - 主仓从 `app/` 执行 `flutter test test/r2981_autonomous_play_test.dart test/r2981_valley_consent_test.dart test/r2993_valley_decision_test.dart`。核对派发前离开、已受理后离开、绑定或授权变化、手动计量和暂停回执。

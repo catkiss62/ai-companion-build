@@ -2,6 +2,12 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.14 建镇和主控身份
+
+[决策入口](../../lib/core/valley/valley_decision.dart)仍按已授权的存档与居民工作。姓名、外观、建镇首位和性格预览都不参与授权。实际性格和关系由主 App 提供，预览仅展示两个精简标签。旧模型和镇民 AI 勾选不能产生新权限。涉及授权说明时同步[自查](../../lib/core/agent/agent_self_reader.dart)和[帮助](../../lib/features/settings/capability_help_page.dart)。
+
+[双端设置](../LLM_VALLEY_PLAN.md#r29914-创建与联动设置) · [验证入口](VERIFICATION.md#山谷联动验收)
+
 ## R29.9.13.1 联网查证与按需阅读
 
 [即时入口](../../lib/core/agent/agent_tool_runner.dart) · [来源](../../lib/core/autonomy/public_web_topic.dart) · [分层搜索](../../lib/core/autonomy/layered_public_web_provider.dart) · [补查](../../lib/core/autonomy/deepseek_web_recovery.dart) · [诊断](../../lib/core/diagnostics/web_trace.dart) · [验收](VERIFICATION.md#联网查证与原文交接)

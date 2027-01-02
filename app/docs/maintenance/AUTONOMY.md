@@ -2,6 +2,12 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.14 分开核对自主、后台和分享
+
+新镇暂停进入。手动后台、自主额度、居民决策和分享由各自的操作决定。旧在线档先停用旧设置再核对自主。山谷仅提示可提供的分享来源，实际绑定、[分享范围](../../lib/core/valley/valley_sharing.dart)和[配图许可](../../lib/core/valley/valley_share_pictures.dart)由主 App 核对。打开页面、读性格或切回前台都不触发游玩、分享、重发或重新授权。
+
+[双端设置](../LLM_VALLEY_PLAN.md#r29914-创建与联动设置) · [验证入口](VERIFICATION.md#山谷联动验收)
+
 ## R29.9.13.1 自主发现整理和判断
 
 [自主发现](../../lib/core/autonomy/public_web_discovery_engine.dart)、[历史页刷新](../../lib/core/autonomy/public_web_read_service.dart)和[分享前复读](../../lib/core/autonomy/public_web_share_coordinator.dart)保留各自的授权、版本和预算。Agnes 默认模型为 `agnes-3.0-flash`。已保存的旧模型无法区分手选和历史默认时只提示核对，保留地址和密钥。刷新发送原公开主题，不把本轮私聊当作整理题目。
