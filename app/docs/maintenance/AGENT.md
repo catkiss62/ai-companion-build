@@ -2,6 +2,10 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.16 判断调用与经历来源
+
+[自查](../../lib/core/agent/agent_self_reader.dart)、[帮助](../../lib/features/settings/capability_help_page.dart)和[进度页](../../lib/features/valley/valley_link_page.dart)都区分游戏侧预留、实际模型投递与扣费。只凭预留次数不能推断成功、失败或费用。旁观画面不进入过往经历。识图、回放及图文分享要分别核对保存点或事件与帧。旧版搭配见[双端测试](../LLM_VALLEY_PLAN.md#r29916-双端综合复查)。
+
 ## R29.9.15 镇民交谈和第一通道计量
 
 [居民决策](../../lib/core/valley/valley_decision.dart)继续走用户选定的第一通道。独立的[镇民输入](../../lib/core/valley/valley_npc_turn.dart)只接受限定字段、空消息和空工具，重新组织两人的游戏对话。回复可见当下情境，整理只读旧摘要及待整理记录。禁止拼接主聊、个性、记忆、笔记、图片、工具或其他来访者的记录。镇民回复不能执行工具。

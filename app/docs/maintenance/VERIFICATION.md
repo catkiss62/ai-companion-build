@@ -28,6 +28,13 @@ python3 tools/validate_v04268_deep_web.py
 
 先看[后续轮次与验收](../LLM_VALLEY_PLAN.md#后续轮次与验收)和[复查修正记录](../ledger/AI_Companion_总账_v4.md#r2991-综合复查修正)。R29.9.1～R29.9.3 的主 App 回归从以下命令开始。山谷仓库另跑 `node checks/saved-facts.mjs` 和 `bash checks/verify-session.sh`。用临时档、模拟模型和受控时钟，单列正式签名双包与真机证据。R29.9.6～.8 的识图、回放和配图已进入源码，专项入口见下文。
 
+**R29.9.16 双端综合复查。** [新旧端组合](../LLM_VALLEY_PLAN.md#r29916-双端综合复查) · [复现与结果](../ledger/AI_Companion_总账_v4.md#r29916-双端综合复查)
+
+- 主仓在 `app/` 先运行 `flutter test test/r29916_valley_control_test.dart test/r29916_valley_grants_test.dart test/r2981_valley_consent_test.dart test/r29910_valley_freshness_test.dart`。再跑下方 R29.9.15 的扩大回归，加上 `test/backup_restore_summary_v591_test.dart` 和 `test/sqlite_settings_backup_v04255_test.dart`。检查许可落盘、切后台与同人重绑，钓鱼或旧日常在最后核对时跨过 24 小时，记事本回溯与重绑，识图及回放撤权、错帧和图文入库防重。
+- 山谷根目录运行 `bash checks/verify-session.sh`。重点看 `node checks/checkpoint.mjs`、`node checks/lifecycle-android.mjs` 和 `node checks/controlled-resident.mjs`，复查后台保存后立即绑定、换会话、旧档续玩、原队列与未知请求。另跑 `python3 checks/provider.py` 和 `node checks/handset-layout.mjs`。只有主机侧环境时用 `--host-only`，不要登记为完整 Android 检查。
+- 单独检查旧档用 `(cd game && node ../checks/save-roundtrip.mjs --android-source)`。指定 `VALLEY_ORIGINAL_GAME` 为准备好依赖的原版或 +8 游戏目录。覆盖同目录三种旧档，核对原档可读、旧模型零请求、停用后不复活和新槽重导。正式 APK 用解出的引擎再跑。
+- 真机用临时档，测试主 App +639、山谷 +8 与新端交叉组合、覆盖安装和重启。分别走手动后台开关、息屏、旁观、主 App 暂停续玩、山谷接管、进程中断。对照进度、原任务、预留次数、诊断和账单。只看当前画面后不能声称回看过历史。用同地不同事件检查分享图片归属。
+
 **R29.9.15 镇民对话。** [行为与费用](../LLM_VALLEY_PLAN.md#r29915-镇民对话) · [实施证据](../ledger/AI_Companion_总账_v4.md#r29915-镇民对话)
 
 - 在 `app/` 先跑 `flutter test test/r29915_valley_npc_test.dart test/r29915_valley_npc_page_test.dart`。再跑 `flutter test test/*valley*_test.dart test/r2981_autonomous_play_test.dart test/agent_self_reader_v0416_test.dart test/first_*_test.dart test/m_plan_quota_test.dart test/daily_balance_spend_test.dart test/r10_usage_test.dart`。核对默认关、旧档、换绑、撤权后重开、窄屏、私聊隔离、异常工具、订阅余额不足、发送前拒绝与断线不重发。

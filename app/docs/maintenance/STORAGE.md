@@ -2,6 +2,12 @@
 
 核对基线：2026-11-17 / +439。状态为源码入口核对，不等同真机通过。[目录](INDEX.md) · [更新规则](CHANGE_GUIDE.md)
 
+## R29.9.16 存档升级与授权失效
+
+[读取绑定](../../lib/core/valley/valley_fishing.dart)、[分享许可](../../lib/core/valley/valley_sharing.dart)和[自主许可](../../lib/core/valley/valley_play.dart)沿用本机存储。确认期间换人、换分支或重新绑定同一人均使旧许可失效。中断回滚时核对本次写入的独立值。旧操作不能删新许可。[本机回归](../../test/r29916_valley_grants_test.dart) · [页面回归](../../test/r29916_valley_control_test.dart)
+
+旧山谷档按同目录升级、保存退出、重启、停用、换槽重导和旧端读回核对。保留居民、关系、背包、日记与记忆。已载入但尚未开局的世界也要同步用户明确停用的设置。山谷暂停凭据只在本机任务记录中追加，不随游戏存档授权。主数据库 schema 不变。见[验证入口](VERIFICATION.md#山谷联动验收)。
+
 ## R29.9.15 镇民许可与游戏交谈记录
 
 [游戏决策授权](../../lib/core/valley/valley_decision_grant.dart)在本机 `valley-decision-v1.db` 按需创建 `npc_consent`，不改主数据库 schema 67。独立许可绑定当前游戏决策授权，每次允许都换新凭据。关闭镇民许可仅撤该项，关闭或重新授权游戏决策会清除旧许可。换绑后旧凭据不能匹配。旧确认框的撤销不能清掉更新的许可。不要把凭据写入游戏档、备份、诊断或界面。
