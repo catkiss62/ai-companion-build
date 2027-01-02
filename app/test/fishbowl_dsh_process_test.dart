@@ -530,7 +530,19 @@ void main() {
             expect(batch[2]['content'], contains('100鲸币以上再想想体验值不值'));
             expect(batch[2]['content'], contains('每日参考金额和钱包余额是两回事'));
             expect(batch[2]['content'], contains('不用刻意接近或花完参考金额'));
-            expect(batch[2]['content'], contains('遇到特别喜欢的场景也可以多拍'));
+            // Use the week captured by this turn. The two requests can even
+            // straddle midnight in Beijing. Sunday has no later day to save for.
+            final reminder = batch[2]['content'] as String;
+            final week = RegExp(r'本周还剩([1-7])天（含今天）').firstMatch(reminder);
+            expect(week, isNotNull);
+            const choice = '遇到特别喜欢的场景也可以多拍';
+            if (week!.group(1) == '1') {
+              expect(reminder, isNot(contains('之后几天')));
+              expect(reminder, isNot(contains(choice)));
+            } else {
+              expect(reminder, contains('之后几天'));
+              expect(reminder, contains(choice));
+            }
             expect(batch[2]['content'], isNot(matches('吃好喝好|想吃就吃|鲸币可以随心花|可按兴趣超出')));
             expect('偶尔超出也没关系'.allMatches(jsonEncode(batch)), hasLength(1));
             expect(batch[2]['content'], contains('部分日常消费可由岛服用饭票自动补差'));

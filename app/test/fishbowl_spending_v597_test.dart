@@ -156,7 +156,7 @@ void main() {
     expect(guide, contains('1单待核实'));
     expect(guide, contains('北京时间周一零点重置'));
     expect(guide, contains('拍照和绘画单独计次，仍需实际付费，不占日常消费参考。'));
-    expect(guide, isNot(matches('之后几天|抓紧|用完')));
+    expect(guide, isNot(matches('之后几天|抓紧|用完|遇到特别喜欢的场景也可以多拍')));
     expect(guide, isNot(matches('每天最多|每日上限|每天限')));
     expect(guide, contains('合影留念'));
     expect(guide, contains('店铺预设'));
@@ -167,7 +167,9 @@ void main() {
     f.now = f.now.add(const Duration(seconds: 1));
     final next = await f.store.profile('me', at: f.now);
     expect(next['photoPlan'], {'daysLeft': 7, 'done': 0});
-    expect(IslandWallet.creationGuide(next, photoGuide: false), contains('之后几天'));
+    final monday = IslandWallet.creationGuide(next, photoGuide: false);
+    expect(monday, contains('之后几天'));
+    expect(monday, contains('遇到特别喜欢的场景也可以多拍'));
     final exhausted = {...next, 'mediaLeft': {'photo': 0, 'art': 0, 'song': 2}};
     final remaining = IslandWallet.creationGuide(exhausted, photoGuide: false);
     expect(remaining, isNot(contains('之后几天')));
