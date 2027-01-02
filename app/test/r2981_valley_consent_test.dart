@@ -2,7 +2,7 @@ import 'package:ai_companion_localfirst/core/valley/valley_play.dart';
 import 'package:ai_companion_localfirst/features/valley/valley_link_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'valley_fishing_test.dart' show Device;
+import 'valley_fishing_test.dart' show Device, failure;
 
 class Console {
   final d=Device();
@@ -12,6 +12,7 @@ class Console {
   String reason='';
   int sequence=5, used=0, limit=2, releases=0;
   bool cancel=false, disarmAfterStatus=false;
+  void Function()? afterGrantWrite;
   final actions=<String>[];
   late final play=ValleyPlay.inject(d.link,() async {
     final value=permit;
@@ -20,7 +21,10 @@ class Console {
       permit=null;
     }
     return value;
-  },(p) async {permit=p;},(request) async {
+  },(p) async {
+    permit=p;
+    if (p!=null && !p.startsWith('!')) afterGrantWrite?.call();
+  },(request) async {
     expect(request.keys,unorderedEquals(['saveId','branch','residentId','action','task','sequence']));
     final action=request['action'] as String;
     actions.add(action);
@@ -41,6 +45,24 @@ class Console {
 }
 
 void main() {
+  for (final reason in ['background','rebind','newer','interrupted']) {
+    test('autonomous permit cannot survive $reason during publication',() async {
+      final c=Console();
+      await c.d.bind();
+      var foreground=true;
+      c.afterGrantWrite=(){
+        if (reason=='rebind') c.d.token=null;
+        if (reason=='newer') c.permit='!other-stop-marker';
+        if (reason=='interrupted') throw StateError('lost write acknowledgement');
+        if (reason=='background') foreground=false;
+      };
+      await expectLater(c.play.enable(current:() async=>foreground),failure('interrupted'));
+      expect(c.permit,reason=='newer'?'!other-stop-marker':isNull);
+      expect(await c.play.enabled(),isFalse);
+      expect(c.actions,['status']);
+    });
+  }
+
   test('read grants cannot launch games, wrong generation and daily caps block start',() async {
     final c=Console();
     await c.d.bind();

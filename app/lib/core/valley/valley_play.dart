@@ -61,7 +61,14 @@ class ValleyPlayState {
 /// A separate explicit device switch, bound to the random local read-grant
 /// epoch. Never export this switch, a command or a service response to chat.
 class ValleyPlay {
-  ValleyPlay.inject(this.link,this._read,this._write,this._send,{this.release});
+  ValleyPlay._(this.link,this._read,this._write,this._send,{this.release});
+  ValleyPlay.inject(ValleyFishingLink link, Future<String?> Function() read,
+      Future<void> Function(String?) write, PlayCommand send,{Future<void> Function()? release})
+      : this._(link,read,(value,[valid]) async {
+          if (valid!=null && !await valid()) return false;
+          await write(value);
+          return true;
+        },send,release:release);
   final Future<void> Function()? release;
   static Future<void> releaseLocal() async {
     if (!Platform.isAndroid) return;
@@ -71,27 +78,34 @@ class ValleyPlay {
   }
   final ValleyFishingLink link;
   final Future<String?> Function() _read;
-  final Future<void> Function(String?) _write;
+  final Future<bool> Function(String?,[Future<bool> Function()? valid]) _write;
   final PlayCommand _send;
   static const _channel=MethodChannel('cn.littlewhale.companion/valley');
   factory ValleyPlay(AppDatabase db) {
     Future<File> file() async => File((await getApplicationSupportDirectory()).path+'/valley-play-v1');
-    return ValleyPlay.inject(ValleyFishingLink.local(db),() async {
+    return ValleyPlay._(ValleyFishingLink.local(db),() async {
       if (!Platform.isAndroid) return null;
       final f=await file();
       if (!await f.exists()) return null;
       if (await f.length()>128) return null;
       return f.readAsString();
-    },(value) async {
+    },(value,[valid]) async {
       final f=await file();
       if (value==null) {
-        if (await f.exists()) await f.delete();
-        return;
+        if (await f.exists()) {
+          if (valid!=null && !await valid()) return false;
+          await f.delete();
+        }
+        return true;
       }
       final tmp=File(f.path+'.'+const Uuid().v4());
       try {
         await tmp.writeAsString(value,flush:true);
+        // Staging and flushing can outlive the consent screen. Recheck
+        // the owner before the atomic rename exposes a live permit.
+        if (valid!=null && !await valid()) return false;
         await tmp.rename(f.path);
+        return true;
       } finally {
         if (await tmp.exists()) await tmp.delete();
       }
@@ -124,14 +138,20 @@ class ValleyPlay {
   Future<ValleyPlayState> enable({required Future<bool> Function() current}) async {
     final epoch=await link.bindingEpoch();
     if (epoch==null) throw const FishingFailure('unbound');
-    Future<bool> valid() async => await current() && epoch==await link.bindingEpoch();
+    final previous=await _read();
+    Future<bool> valid() async => epoch==await link.bindingEpoch() && await current();
     final identity=await link.playIdentity(valid);
     final p=epoch+'.'+const Uuid().v4();
     final state=await _command(identity,p,'status','',0);
     if (!state.enabled || state.status=='unknown' || state.status=='failed') return state;
-    if (!await valid()) throw const FishingFailure('interrupted');
-    await _write(p);
-    return state;
+    try {
+      if (await _write(p,() async => await _read()==previous && await valid()) &&
+          await _permit()==p && await current()) return state;
+    } catch (_) {
+      // An interrupted publish may have committed. Remove only our nonce.
+    }
+    await _write(null,() async => await _read()==p);
+    throw const FishingFailure('interrupted');
   }
 
   Future<ValleyPlayState> status() async {
@@ -146,7 +166,7 @@ class ValleyPlay {
       final id=await link.playIdentity(() async=>await _read()==marker);
       final state=await _command(id,marker,'status','',0);
       if (state.busy) return ValleyPlayState.unknown;
-      if (await _read()==marker) await _write(null);
+      await _write(null,() async => await _read()==marker);
       return ValleyPlayState.off;
     } on FishingFailure catch (e) {
       if (const {'unbound','changed','disabled','not_installed','unsupported_version'}.contains(e.code)) {
@@ -187,11 +207,11 @@ class ValleyPlay {
         await _command(identity,marker,'pause',state.task,state.sequence);
       }
       if (state.busy) return ValleyPlayState.unknown;
-      if (await _read()==marker) await _write(null);
+      await _write(null,() async => await _read()==marker);
       return ValleyPlayState.off;
     } on FishingFailure catch (e) {
       if (const {'unbound','changed','disabled','not_installed','unsupported_version'}.contains(e.code)) {
-        if (await _read()==marker) await _write(null);
+        await _write(null,() async => await _read()==marker);
         return ValleyPlayState.off;
       }
       return ValleyPlayState.unknown;

@@ -46,7 +46,7 @@ class ValleyShareMedia {
     final now = clock?.call() ?? DateTime.now();
     if (DailyWakeStore.keyFor(now) != DailyWakeStore.keyFor(started)) return false;
     return !(await DailyWakeStore.read(txn,now)).beforeWake(now) &&
-        await sharing.localCurrent(offer);
+        await sharing.deliveryCurrent(offer);
   }
 
   // Only file reads inside the message transaction. Never ask the main

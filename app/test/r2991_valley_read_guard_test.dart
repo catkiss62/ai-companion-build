@@ -98,10 +98,10 @@ void main() {
   test('a pending share cannot advance progress after provider revocation or rollback', () async {
     final directory = await Directory.systemTemp.createTemp('valley-guard-');
     addTearDown(() async { await directory.delete(recursive: true); });
-    final sharing = ValleySharing.inject(d.link, () async => directory);
-    expect(await sharing.enable(includeResults: false, current: current), ValleyShareMode.fishing);
     final stamp = (original['savedAt'] as int) + 1000;
     final now = DateTime.fromMillisecondsSinceEpoch(stamp + 100);
+    final sharing = ValleySharing.inject(d.link, () async => directory, clock:()=>now);
+    expect(await sharing.enable(includeResults: false, current: current), ValleyShareMode.fishing);
     final saved = {...original, 'seq': 2, 'time': 1870, 'at': 1860, 'revision': revision,
         'savedAt': stamp, 'eventSavedAt': stamp};
     d.row = saved;

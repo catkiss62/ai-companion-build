@@ -35,7 +35,7 @@ void main() {
       if (times != null) 'resultTimes':times,
     };
     await d.bind();
-    sharing = ValleySharing.inject(d.link, () async => directory);
+    sharing = ValleySharing.inject(d.link, () async => directory, clock:()=>now);
     expect(await sharing.enable(includeResults:true, current:() async => true),
         ValleyShareMode.results);
     d.row = {...d.row, 'time':1870, 'savedAt':saved,
@@ -44,6 +44,41 @@ void main() {
     times = [old];
   });
   tearDown(() async { await directory.delete(recursive:true); });
+
+  for (final cast in [true, false]) {
+    test('R29.9.16 ${cast ? 'catch' : 'legacy action'} expires inside the final provider check', () async {
+      final first = now.subtract(const Duration(hours:23));
+      final deadline = first.add(_day);
+      if (cast) {
+        d.row = {...d.row, 'eventSavedAt':first.millisecondsSinceEpoch, 'seq':2};
+      } else {
+        // Older providers have no resultTimes. Retain the same lower bound
+        // used at nomination, even when the next save is still recent.
+        times = null;
+        final latest = d.row;
+        d.row = {...original, 'savedAt':first.millisecondsSinceEpoch, 'eventSavedAt':old};
+        await sharing.disable();
+        await sharing.enable(includeResults:true, current:() async => true);
+        d.row = latest;
+      }
+      final offer = (await sharing.offer(now))!;
+      expect(offer.cast != null, cast);
+      expect(offer.details, cast ? isEmpty : [_harvest]);
+      now = deadline.subtract(const Duration(milliseconds:1));
+      expect(await sharing.current(offer), isTrue);
+      expect(await sharing.stageDelivery(offer), isTrue);
+      d.override = () async {
+        now = deadline;
+        return d.row;
+      };
+      expect(await sharing.stageDelivery(offer), isFalse);
+      expect(now, deadline);
+      now = deadline.subtract(const Duration(milliseconds:1));
+      expect(await sharing.current(offer), isFalse);
+      expect(now, deadline);
+      expect(await sharing.offer(now), isNull);
+    });
+  }
 
   test('a resave 49 hours later keeps history readable without reviving candidates', () async {
     expect(await sharing.offer(now), isNull);

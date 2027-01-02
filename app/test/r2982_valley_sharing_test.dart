@@ -39,7 +39,7 @@ void main() {
     late Device d;
     late Directory directory;
     late ValleySharing sharing;
-    ValleySharing fresh() => ValleySharing.inject(d.link, () async => directory);
+    ValleySharing fresh() => ValleySharing.inject(d.link, () async => directory, clock:()=>_now);
     Future<ValleyShareMode> enable({bool results = false}) =>
         sharing.enable(includeResults: results, current: () async => true);
 

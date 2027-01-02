@@ -39,11 +39,12 @@ class ValleyShareOffer {
       this.cast, this.details, this._replay, this._oldestResult);
 
   final int? _oldestResult;
-  bool _freshResults(DateTime now) {
-    final oldest = _oldestResult;
-    if (oldest == null) return true;
-    final age = now.millisecondsSinceEpoch - oldest;
-    return age >= 0 && age < const Duration(hours:24).inMilliseconds;
+  bool _fresh(DateTime now) {
+    final at = now.millisecondsSinceEpoch;
+    bool recent(int? t) => t == null ||
+        t <= at && at - t < const Duration(hours:24).inMilliseconds;
+    return recent(_save.fishing.savedAt) && recent(cast?.eventSavedAt) &&
+        recent(_oldestResult) && (_replay?.fresh(now) ?? true);
   }
 
   final _ReplayOffer? _replay;
@@ -111,8 +112,9 @@ class ValleySharing {
                 columns: ['id'], where: 'id = ? AND is_proactive = 1',
                 whereArgs: [id], limit: 1)).isNotEmpty);
   ValleySharing.inject(this._link, this._directory, {Future<bool> Function(String)? delivered,
-      ValleyVision? vision, ValleySharePlanner? plan})
-      : _delivered = delivered, _vision = vision, _plan = plan;
+      ValleyVision? vision, ValleySharePlanner? plan, DateTime Function()? clock})
+      : _delivered = delivered, _vision = vision, _plan = plan, _now = clock ?? DateTime.now;
+  final DateTime Function() _now;
   final ValleyVision? _vision;
   final ValleySharePlanner? _plan;
 
@@ -138,10 +140,13 @@ class ValleySharing {
     return file.readAsString();
   }
 
-  static Future<void> _write(File file, String value) async {
+  static Future<void> _write(File file, String value, {ViewCheck? beforePublish}) async {
     final tmp = File(file.path + '.' + const Uuid().v4());
     try {
       await tmp.writeAsString(value, flush:true);
+      if (beforePublish != null && !await beforePublish()) {
+        throw const FishingFailure('interrupted');
+      }
       await tmp.rename(file.path);
     } finally {
       if (await tmp.exists()) await tmp.delete();
@@ -200,9 +205,13 @@ class ValleySharing {
     try {
       if (!await valid()) throw const FishingFailure('interrupted');
       await disablePictures();
-      if (!await valid()) throw const FishingFailure('interrupted');
-      await _write(file, raw);
+      await _write(file, raw, beforePublish:valid);
+      if (await _read(file) != raw || await _link.readToken() != token || !await current()) {
+        throw const FishingFailure('interrupted');
+      }
     } catch (_) {
+      // Only withdraw this publication. A later grant owns a new cursor.
+      if (await _read(file) == raw) await file.delete();
       if (await cursor.exists()) await cursor.delete();
       rethrow;
     }
@@ -240,16 +249,21 @@ class ValleySharing {
   Future<bool> localCurrent(ValleyShareOffer offer) async {
     try {
       return await _same(offer._grant, offer._before) &&
-          (offer._replay == null || await _read(await _pictureFile()) == offer._replay!.raw);
+          (offer._replay == null || await _read(await _pictureFile()) == offer._replay.raw);
     } catch (_) { return false; }
   }
+
+  // A provider read or attachment check can cross the original event's
+  // deadline. A later save never renews a catch or a legacy result.
+  Future<bool> deliveryCurrent(ValleyShareOffer offer, {DateTime? now}) async =>
+      await localCurrent(offer) && offer._fresh(now ?? _now());
 
   // A process can die between SQLite commit and advancing the device
   // cursor. Keep one content-free intent per grant. Only the matching chat
   // row proves success, even if the next save contains additional events.
   // The transaction calls this before INSERT. No nested database access.
   Future<bool> stageDelivery(ValleyShareOffer offer) async {
-    if (!offer._freshResults(DateTime.now()) || !await localCurrent(offer)) return false;
+    if (!await deliveryCurrent(offer)) return false;
     try {
       final save = offer._save;
       if (!await _link.matchesRead(
@@ -260,8 +274,7 @@ class ValleySharing {
       if (replay != null && (!replay.prepared || !await replay.check(inTransaction:true))) return false;
       final record = [_digest(offer._before), offer.messageId, _position(offer._save)];
       await _write(_pending(offer._grant.cursor), jsonEncode(record));
-      return await localCurrent(offer) && offer._freshResults(DateTime.now()) &&
-          (replay == null || replay.fresh(DateTime.now()));
+      return await deliveryCurrent(offer);
     } catch (_) { return false; }
   }
 
@@ -314,10 +327,10 @@ class ValleySharing {
           if (at == null || at <= minute || at > clock) continue;
           // A new save cannot renew an old action. For legacy providers
           // only the previous observed save bounds the age of a later turn.
-          final instant = latest.resultTimes?[index];
-          if (instant == 0 || !recent(instant ?? saved)) continue;
+          final instant = latest.resultTimes?[index] ?? saved;
+          if (instant == 0 || !recent(instant)) continue;
           details.add(line);
-          if (instant != null && (oldest == null || instant < oldest)) oldest = instant;
+          if (oldest == null || instant < oldest) oldest = instant;
         }
       }
       final replay = latest == null || minute == null ? null :
@@ -328,30 +341,24 @@ class ValleySharing {
   }
 
   Future<bool> current(ValleyShareOffer candidate, {DateTime? now}) async {
-    if (!await localCurrent(candidate) ||
-        !candidate._freshResults(now ?? DateTime.now())) return false;
+    if (!await deliveryCurrent(candidate, now:now)) return false;
     final replay = candidate._replay;
     if (replay != null) {
       // Reuse the frozen catalogue. Reconstructing another offer would open
       // a second session and check a second book on every model/route guard.
-      final at = now ?? DateTime.now();
       final save = candidate._save;
-      final castAt = candidate.cast?.eventSavedAt;
-      if (!replay.fresh(at) || at.millisecondsSinceEpoch < save.fishing.savedAt ||
-          castAt != null && at.millisecondsSinceEpoch - castAt >=
-              const Duration(hours:24).inMilliseconds) return false;
       return await _link.matchesRead(epoch:candidate._grant.token.split('.').last,
           inTransaction:false, fishing:save.fishing, facts:[save.results!]) &&
-          await replay.check() && await localCurrent(candidate);
+          await replay.check() && await deliveryCurrent(candidate, now:now);
     }
-    final fresh = await offer(now ?? DateTime.now());
+    final fresh = await offer(now ?? _now());
     return fresh != null && fresh._grant.raw == candidate._grant.raw &&
         fresh._before == candidate._before &&
         fresh._save.fishing.revision == candidate._save.fishing.revision &&
         fresh._save.fishing.savedAt == candidate._save.fishing.savedAt &&
         jsonEncode(fresh._save.results?.resultTimes) == jsonEncode(candidate._save.results?.resultTimes) &&
         fresh.messageId == candidate.messageId && fresh._basePrompt == candidate._basePrompt &&
-        await localCurrent(candidate);
+        await deliveryCurrent(candidate, now:now);
   }
 
   Future<void> consume(ValleyShareOffer offer) async {

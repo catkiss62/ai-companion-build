@@ -231,19 +231,26 @@ class FishingFailure implements Exception {
 /// A restore starts a new scope, even when a backup contains the same chat.
 class ValleyFishingLink {
   ValleyFishingLink({required this.query, this.queryFacts, required this.scope,
-      required this.readToken, required this.writeToken});
+      required this.readToken, required Future<void> Function(String?) writeToken})
+      : _write = ((value, valid) async {
+          if (valid == null || await valid()) await writeToken(value);
+        });
+  ValleyFishingLink._local({required this.query, required this.queryFacts,
+      required this.scope, required this.readToken,
+      required Future<void> Function(String?, Future<bool> Function()?) write})
+      : _write = write;
   final FishingQuery query;
   final ValleyFactsQuery? queryFacts;
   final Future<String> Function() scope;
   final Future<String?> Function() readToken;
-  final Future<void> Function(String?) writeToken;
+  final Future<void> Function(String?, Future<bool> Function()?) _write;
 
   static const _channel = MethodChannel('cn.littlewhale.companion/valley');
 
   factory ValleyFishingLink.local(AppDatabase db) {
     Future<File> file() async => File((await getApplicationSupportDirectory()).path +
         '/valley-link-v1');
-    return ValleyFishingLink(
+    return ValleyFishingLink._local(
       query: () => _channel.invokeMapMethod<String, Object?>('latestFishing'),
       queryFacts: (topic) => _channel.invokeMapMethod<String, Object?>('savedFacts', topic),
       scope: () async {
@@ -262,15 +269,16 @@ class ValleyFishingLink {
         if (!await f.exists() || await f.length() > 256) return null;
         return f.readAsString();
       },
-      writeToken: (value) async {
+      write: (value, valid) async {
         final f = await file();
         if (value == null) {
-          if (await f.exists()) await f.delete();
+          if (await f.exists() && (valid == null || await valid())) await f.delete();
           return;
         }
         final temp = File(f.path + '.' + const Uuid().v4());
         try {
           await temp.writeAsString(value, flush: true);
+          if (valid != null && !await valid()) throw const FishingFailure('interrupted');
           await temp.rename(f.path);
         } finally {
           if (await temp.exists()) await temp.delete();
@@ -311,7 +319,7 @@ class ValleyFishingLink {
     try { return await binding() != null; } catch (_) { return false; }
   }
 
-  Future<void> disconnect() => writeToken(null);
+  Future<void> disconnect() => _write(null, null);
 
   /// Re-read exactly the projections used for this prompt. During a chat
   /// transaction the caller already holds the DB work fence, so only consult
@@ -432,8 +440,21 @@ class ValleyFishingLink {
       await check(previous);
       if (fresh.identity != snapshot.identity) throw const FishingFailure('changed');
       final token = [owner, fresh.identity, const Uuid().v4()].join('.');
-      await writeToken(token);
-      await check(token);
+      try {
+        await _write(token, () async {
+          await check(previous);
+          return currentTurn == null || await currentTurn();
+        });
+        await check(token);
+        if (currentTurn != null && !await currentTurn()) {
+          throw const FishingFailure('interrupted');
+        }
+      } catch (_) {
+        // An interrupted write can already have published its binding. Do
+        // not leave it active, or revoke a subsequent confirmation.
+        await _write(null, () async => await readToken() == token);
+        rethrow;
+      }
       return fresh;
     } on FishingFailure {
       rethrow;

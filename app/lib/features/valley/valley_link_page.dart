@@ -130,7 +130,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
         await _stopSharing();
       }
       if (_identity!=null && _play!=null) {
-        final last=await _play!.disable();
+        final last=await _play.disable();
         _armed=false;
         _progress=null;
         if (last.busy) throw const FishingFailure('stopping');
@@ -649,9 +649,19 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
     if (play==null || _busy) return;
     final epoch=_foreground;
     Future<bool> here() async => mounted && epoch==_foreground && ModalRoute.of(context)?.isCurrent==true;
+    // A second binding to the same resident is a new authorization scope.
+    // Pin it before confirmation, without requiring a live link for withdrawal.
+    final identity = _identity;
+    String? binding;
+    Future<bool> sameBinding() async => await here() && identity != null &&
+        _identity == identity && binding != null && await _link.binding() == identity &&
+        await _link.bindingEpoch() == binding && await here();
     setState(() { _busy=true; _playNotice=null; _notice=null; _facts=null; _snapshot=null; });
     try {
       if (action=='enable') {
+        binding = await _link.bindingEpoch();
+        if (!await sameBinding()) throw const FishingFailure('changed');
+        if (!mounted) return;
         setState(() => _confirming=true);
         final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
           scrollable:true,
@@ -665,10 +675,12 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
           ],
         ));
         if (ok!=true || !await here()) return;
+        if (!await sameBinding()) throw const FishingFailure('changed');
+        if (!mounted) return;
         setState(()=>_confirming=false);
       }
       final result = switch(action) {
-        'enable'=> await play.enable(current:here),
+        'enable'=> await play.enable(current:sameBinding),
         'disable'=> await play.disable(),
         'pause'=> await play.pause(),
         'resume'=> await AutonomousPlay(AppDatabase.instance,game:play).resume(_progress!.epoch,here),
@@ -721,7 +733,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
           if (state!=null && state.enabled) ...[
             Text('北京时间 ${state.date} · 已用 ${state.used} / ${state.limit<0?"不限":state.limit} 游戏日'),
             if (state.task.isNotEmpty)
-              Text('游戏第 ${state.day} 天 · 本次推进 ${state.minutes} 分钟 · 发起模型调用 ${state.calls} 次'),
+              Text('游戏第 ${state.day} 天 · 本次推进 ${state.minutes} 分钟 · 游戏侧预留调用 ${state.calls} 次。实际请求见诊断报告。'),
             if (state.exhausted) const Text('今日可用天数已用完。'),
             if (state.reason=='notifications') const Text('请开启山谷的系统通知，再刷新进度。'),
             if (state.reason=='foreground' || state.reason=='busy') const Text('请先保存并返回山谷标题，再切回小鲸鱼。'),
@@ -854,7 +866,7 @@ class _ValleyLinkPageState extends State<ValleyLinkPage> with WidgetsBindingObse
                     enabled: !_busy,
                     onTap: _busy ? null : () => Navigator.of(context).push<void>(
                       MaterialPageRoute<void>(builder: (_) => ValleyNotebookPage(
-                        notebook: _notebook!, identity: _identity!,
+                        notebook: _notebook, identity: _identity!,
                       )),
                     ),
                   ),
